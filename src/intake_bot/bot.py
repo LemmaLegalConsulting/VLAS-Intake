@@ -148,26 +148,6 @@ class StateContextFlowManager(FlowManager):
         await super()._set_node(node_id, cast(NodeConfig, context_node))
         await self._execute_actions(pre_actions=post_context_actions)
 
-    async def _update_llm_context(
-        self,
-        role_message,
-        role_messages,
-        task_messages,
-        functions,
-        strategy=None,
-    ):
-        try:
-            await super()._update_llm_context(
-                role_message,
-                role_messages,
-                task_messages,
-                functions,
-                strategy,
-            )
-        finally:
-            if self._flow_context_ready_event is not None:
-                self._flow_context_ready_event.set()
-
     _node_dependencies: Any = None
     _tts_services: dict[Language, Any] | None = None
     _STATE_CONTEXT_EXCLUDED_TOP_LEVEL_KEYS = frozenset(
@@ -286,13 +266,17 @@ class StateContextFlowManager(FlowManager):
                 for message in effective_task_messages
             ]
 
-        await super()._update_llm_context(
-            role_message,
-            role_messages,
-            effective_task_messages,
-            functions,
-            strategy,
-        )
+        try:
+            await super()._update_llm_context(
+                role_message,
+                role_messages,
+                effective_task_messages,
+                functions,
+                strategy,
+            )
+        finally:
+            if self._flow_context_ready_event is not None:
+                self._flow_context_ready_event.set()
 
 
 class TranscriptHandler:

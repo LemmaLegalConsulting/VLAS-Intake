@@ -219,9 +219,11 @@ async def test_phone_prompt_profile_compacts_role_and_task_messages(monkeypatch)
     flow_manager._llm_prompt_profile = "phone_llm"
     flow_manager._phone_llm_role_message = "compact role"
     flow_manager._llm = SimpleNamespace()
+    flow_manager._flow_context_ready_event = asyncio.Event()
     flow_manager._current_node = None
     flow_manager._state = {}
     flow_manager._context_strategy = SimpleNamespace(strategy=None)
+    flow_manager._flow_context_ready_event.clear()
 
     async def base_update(
         _self, role_message, role_messages, task_messages, functions, strategy
@@ -249,6 +251,7 @@ async def test_phone_prompt_profile_compacts_role_and_task_messages(monkeypatch)
     assert captured["task_messages"] == [
         {"role": "user", "content": "step instructions"}
     ]
+    assert flow_manager._flow_context_ready_event.is_set()
     assert flow_manager._phone_llm_active_tool_names == frozenset({"record_language"})
     assert flow_manager._llm._phone_llm_active_tool_names == frozenset(
         {"record_language"}
