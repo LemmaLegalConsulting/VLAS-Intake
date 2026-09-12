@@ -75,6 +75,8 @@ async def test_rate_limit_check_blocks_excessive(monkeypatch):
 def test_server_has_cors_localhost_origins():
     assert "http://localhost:8765" in _ALLOWED_ORIGINS
     assert "http://127.0.0.1:8765" in _ALLOWED_ORIGINS
+    assert "http://localhost:5174" in _ALLOWED_ORIGINS
+    assert "http://127.0.0.1:5174" in _ALLOWED_ORIGINS
     assert "*" not in _ALLOWED_ORIGINS
 
 

@@ -10,7 +10,7 @@ export default defineConfig(({ mode }) => {
         server: {
             proxy: {
                 '/ws': {
-                    target: env.VITE_BACKEND_WS_URL || 'ws://localhost:8765',
+                    target: env.VITE_BACKEND_WS_URL || 'ws://127.0.0.1:8765',
                     changeOrigin: true,
                 },
             },

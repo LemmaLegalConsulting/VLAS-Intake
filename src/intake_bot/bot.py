@@ -1,9 +1,11 @@
 import asyncio
 import json
+import re
+import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import ExitStack
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 
 import aiofiles
 from loguru import logger
@@ -17,10 +19,11 @@ from openai import (
 from openai import (
     RateLimitError as OpenAIRateLimitError,
 )
-from pipecat.flows import ContextStrategy, FlowManager, NodeConfig
+from pipecat.flows import ActionConfig, ContextStrategy, FlowManager, NodeConfig
 from pipecat.frames.frames import (
     EndFrame,
     TTSSpeakFrame,
+    TTSStoppedFrame,
     UserIdleTimeoutUpdateFrame,
 )
 from pipecat.pipeline.pipeline import Pipeline
@@ -39,6 +42,8 @@ from pipecat.services.azure.llm import AzureLLMService
 from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
 from pipecat.services.deepgram.flux.tts import DeepgramFluxTTSService
 from pipecat.services.deepgram.tts import DeepgramTTSService
+from pipecat.services.llm_service import FunctionCallFromLLM
+from pipecat.services.openai.llm import OpenAILLMService
 from pipecat.transcriptions.language import Language
 from pipecat.transports.base_transport import BaseTransport
 from pipecat.transports.daily.transport import (
@@ -89,6 +94,21 @@ def schedule_flow_initialization(
 
     async def initialize() -> None:
         try:
+            # Transport connection callbacks can fire before PipelineWorker has
+            # consumed StartFrame. Flow initialization queues TTS, context, and
+            # tool frames, so doing it earlier can leave those frames stranded
+            # ahead of the live pipeline (and the first user turn then sees no
+            # record_language tools). run_bot installs a stable readiness event;
+            # the private Pipecat event is only a compatibility fallback for
+            # callers that construct a flow manager directly.
+            pipeline_ready_event = getattr(flow_manager, "_pipeline_ready_event", None)
+            if pipeline_ready_event is None:
+                worker = getattr(flow_manager, "worker", None) or getattr(
+                    flow_manager, "_worker", None
+                )
+                pipeline_ready_event = getattr(worker, "_pipeline_start_event", None)
+            if pipeline_ready_event is not None and not pipeline_ready_event.is_set():
+                await pipeline_ready_event.wait()
             await flow_manager.initialize(initial_node)
         except asyncio.CancelledError:
             raise
@@ -102,6 +122,51 @@ def schedule_flow_initialization(
 
 class StateContextFlowManager(FlowManager):
     _transcript_handler: Any = None
+    _pipeline_ready_event: asyncio.Event | None = None
+    _flow_context_ready_event: asyncio.Event | None = None
+    _llm_prompt_profile: str | None = None
+    _phone_llm_role_message: str = ""
+    _tts_stopped_queue: asyncio.Queue[None] | None = None
+    _tts_stopped_sequence: int = 0
+
+    async def _set_node(self, node_id: str, node_config: NodeConfig) -> None:
+        if self._flow_context_ready_event is not None:
+            self._flow_context_ready_event.clear()
+
+        post_context_actions = cast(
+            list[ActionConfig] | None, node_config.get("post_context_actions")
+        )
+        if not post_context_actions:
+            await super()._set_node(node_id, node_config)
+            return
+
+        for action in post_context_actions:
+            self._register_action_from_config(action)
+
+        context_node = {**node_config, "pre_actions": []}
+        await super()._set_node(node_id, cast(NodeConfig, context_node))
+        await self._execute_actions(pre_actions=post_context_actions)
+
+    async def _update_llm_context(
+        self,
+        role_message,
+        role_messages,
+        task_messages,
+        functions,
+        strategy=None,
+    ):
+        try:
+            await super()._update_llm_context(
+                role_message,
+                role_messages,
+                task_messages,
+                functions,
+                strategy,
+            )
+        finally:
+            if self._flow_context_ready_event is not None:
+                self._flow_context_ready_event.set()
+
     _node_dependencies: Any = None
     _tts_services: dict[Language, Any] | None = None
     _STATE_CONTEXT_EXCLUDED_TOP_LEVEL_KEYS = frozenset(
@@ -190,6 +255,17 @@ class StateContextFlowManager(FlowManager):
             state_context_message = self._build_state_context_message()
             if state_context_message is not None:
                 effective_task_messages.insert(0, state_context_message)
+
+        if getattr(self, "_llm_prompt_profile", None) == "phone_llm":
+            role_message = self._phone_llm_role_message
+            effective_task_messages = [
+                (
+                    {**message, "role": "user"}
+                    if isinstance(message, dict) and message.get("role") == "system"
+                    else message
+                )
+                for message in effective_task_messages
+            ]
 
         await super()._update_llm_context(
             role_message,
@@ -473,6 +549,250 @@ def build_context_aggregator(
     )
 
 
+class PhoneLLMService(OpenAILLMService):
+    """OpenAI-compatible PhoneLLM service with a deterministic language gate.
+
+    PhoneLLM is fast, but its small-model tool selection is not reliable enough
+    for the first finite-choice question. Handle that one choice locally and
+    leave the rest of the intake flow on PhoneLLM.
+    """
+
+    _LANGUAGE_ALIASES: ClassVar[dict[str, str]] = {
+        "english": "English",
+        "ingles": "English",
+        "inglés": "English",
+        "spanish": "Spanish",
+        "espanol": "Spanish",
+        "español": "Spanish",
+    }
+    _LANGUAGE_PROMPT: ClassVar[str] = (
+        "Would you like to continue in English or Spanish?"
+    )
+    _PHONE_TYPE_ALIASES: ClassVar[dict[str, str]] = {
+        "mobile": "mobile",
+        "cell": "mobile",
+        "cell phone": "mobile",
+        "cellphone": "mobile",
+        "cellular": "mobile",
+        "celular": "mobile",
+        "movil": "mobile",
+        "home": "home",
+        "home phone": "home",
+        "house": "home",
+        "casa": "home",
+        "work": "work",
+        "work phone": "work",
+        "business": "work",
+        "business phone": "work",
+        "office": "work",
+        "trabajo": "work",
+        "other": "other",
+        "otro": "other",
+        "fax": "fax",
+    }
+    _BOOLEAN_TOOLS: ClassVar[dict[str, str]] = {
+        "record_domestic_violence": "is_experiencing",
+        "confirm_household_composition": "confirmed",
+        "record_assets_receives_benefits": "receives_benefits",
+        "record_citizenship": "is_a_us_citizen",
+    }
+    _YES_WORDS: ClassVar[frozenset[str]] = frozenset(
+        {"yes", "yeah", "yep", "correct", "right", "sure", "si", "sí"}
+    )
+    _NO_WORDS: ClassVar[frozenset[str]] = frozenset({"no", "nope", "nah", "negative"})
+
+    @staticmethod
+    def _tools_by_name(context: LLMContext) -> dict[str, Any]:
+        tools = getattr(context.tools, "standard_tools", ())
+        return {tool.name: tool for tool in tools}
+
+    @staticmethod
+    def _last_message(context: LLMContext, role: str) -> str | None:
+        for message in reversed(context.get_messages()):
+            if not isinstance(message, dict) or message.get("role") != role:
+                continue
+            content = message.get("content")
+            if isinstance(content, str):
+                return content
+        return None
+
+    @staticmethod
+    def _normalize_spoken_text(content: str) -> str:
+        return re.sub(r"[^a-záéíóúñü0-9+]+", " ", content.casefold()).strip()
+
+    @classmethod
+    def _language_value(cls, content: str) -> str | None:
+        normalized = cls._normalize_spoken_text(content)
+        if any(word in normalized.split() for word in ("not", "no", "neither")):
+            return None
+        matches = {
+            alias
+            for word in normalized.split()
+            for alias, language in cls._LANGUAGE_ALIASES.items()
+            if word == alias
+        }
+        if len(matches) != 1:
+            return None
+        return cls._LANGUAGE_ALIASES[matches.pop()]
+
+    @classmethod
+    def _phone_type_value(cls, content: str) -> str | None:
+        normalized = cls._normalize_spoken_text(content)
+        if any(word in normalized.split() for word in ("not", "no", "neither")):
+            return None
+        matches = {
+            value
+            for alias, value in cls._PHONE_TYPE_ALIASES.items()
+            if re.search(rf"(?:^| ){re.escape(alias)}(?:$| )", normalized)
+        }
+        return next(iter(matches)) if len(matches) == 1 else None
+
+    @classmethod
+    def _boolean_value(cls, content: str) -> bool | None:
+        normalized = cls._normalize_spoken_text(content)
+        words = normalized.split()
+        if normalized in cls._YES_WORDS or (words and words[0] in cls._YES_WORDS):
+            return True
+        if normalized in cls._NO_WORDS or (words and words[0] in cls._NO_WORDS):
+            return False
+        return None
+
+    @classmethod
+    def _state_phone_number(cls, context: LLMContext) -> str | None:
+        for message in context.get_messages():
+            if not isinstance(message, dict) or message.get("role") != "developer":
+                continue
+            content = message.get("content")
+            if not isinstance(content, str):
+                continue
+            try:
+                state = json.loads(content.rsplit("\n", 1)[-1])
+            except json.JSONDecodeError:
+                continue
+            phone = state.get("phone") if isinstance(state, dict) else None
+            if isinstance(phone, str) and phone.strip():
+                return phone.strip()
+            if isinstance(phone, dict):
+                number = phone.get("phone_number")
+                if isinstance(number, str) and number.strip():
+                    return number.strip()
+        return None
+
+    @classmethod
+    def _deterministic_function_request(
+        cls, context: LLMContext
+    ) -> tuple[str, dict[str, Any]] | None:
+        tools = cls._tools_by_name(context)
+        user_content = cls._last_message(context, "user")
+        if not tools or user_content is None:
+            return None
+
+        if "record_language" in tools:
+            return "record_language", {
+                "language": cls._language_value(user_content),
+            }
+
+        if "record_phone_type" in tools:
+            phone_type = cls._phone_type_value(user_content)
+            if phone_type is not None:
+                return "record_phone_type", {"phone_type": phone_type}
+
+            confirmation = cls._boolean_value(user_content)
+            last_assistant = cls._last_message(context, "assistant") or ""
+            if confirmation is True and "correct" in last_assistant.casefold():
+                phone_type = cls._phone_type_value(last_assistant)
+                if phone_type is not None:
+                    return "record_phone_type", {"phone_type": phone_type}
+
+        if "record_phone_number" in tools:
+            confirmation = cls._boolean_value(user_content)
+            last_assistant = cls._last_message(context, "assistant") or ""
+            phone_number = cls._state_phone_number(context)
+            if (
+                confirmation is True
+                and phone_number is not None
+                and "correct" in last_assistant.casefold()
+            ):
+                return "record_phone_number", {"phone_number": phone_number}
+
+        for function_name, argument_name in cls._BOOLEAN_TOOLS.items():
+            if function_name not in tools:
+                continue
+            boolean_value = cls._boolean_value(user_content)
+            if boolean_value is None:
+                return None
+            arguments: dict[str, Any] = {argument_name: boolean_value}
+            if function_name == "record_citizenship":
+                arguments["answer_was_explicit"] = True
+            return function_name, arguments
+
+        return None
+
+    async def _process_context(self, context: LLMContext):
+        flow_context_ready_event = getattr(self, "_flow_context_ready_event", None)
+        if (
+            flow_context_ready_event is not None
+            and not flow_context_ready_event.is_set()
+        ):
+            await flow_context_ready_event.wait()
+
+        deterministic_request = self._deterministic_function_request(context)
+        if deterministic_request is None:
+            await super()._process_context(context)
+            return
+
+        function_name, arguments = deterministic_request
+        await self.start_ttfb_metrics()
+        await self.stop_ttfb_metrics()
+        if function_name == "record_language" and arguments["language"] is None:
+            await self._push_llm_text(self._LANGUAGE_PROMPT)
+            return
+
+        await self.stop_ttfat_metrics()
+        await self.run_function_calls(
+            [
+                FunctionCallFromLLM(
+                    context=context,
+                    tool_call_id=f"phone-deterministic-{uuid.uuid4().hex[:8]}",
+                    function_name=function_name,
+                    arguments=arguments,
+                )
+            ]
+        )
+
+
+def _build_conversational_llm() -> Any:
+    provider = get_ev("CONVERSATIONAL_LLM_PROVIDER", "phonellm").strip().lower()
+    if provider in {"phonellm", "omlx", "openai-compatible"}:
+        return PhoneLLMService(
+            api_key=get_ev("OMLX_API_KEY", "sk-no-key-required"),
+            base_url=get_ev("OMLX_BASE_URL", "http://127.0.0.1:8000/v1"),
+            settings=_build_omlx_settings(),
+        )
+    if provider == "azure":
+        return AzureLLMService(
+            api_key=require_ev("AZURE_API_KEY"),
+            endpoint=require_ev("AZURE_LLM_ENDPOINT"),
+            settings=AzureLLMService.Settings(model=require_ev("AZURE_LLM_MODEL")),
+        )
+    raise ValueError(
+        "CONVERSATIONAL_LLM_PROVIDER must be one of: azure, omlx, openai-compatible, phonellm"
+    )
+
+
+def _build_omlx_settings() -> OpenAILLMService.Settings:
+    return OpenAILLMService.Settings(
+        model=get_ev("OMLX_MODEL", "phonellm-alpha-1-mlx-6Bit"),
+        temperature=0.0,
+        top_p=1.0,
+        max_tokens=1024,
+        # OpenAI's SDK accepts provider-specific request fields through
+        # extra_body; putting chat_template_kwargs at the top level makes
+        # AsyncCompletions.create reject the request before it is sent.
+        extra={"extra_body": {"chat_template_kwargs": {"enable_thinking": False}}},
+    )
+
+
 async def run_bot(
     transport: BaseTransport,
     call_id: str,
@@ -514,13 +834,7 @@ async def run_bot(
         english_tts_voice = get_deepgram_tts_voices(Language.EN)
         spanish_tts_voice = get_deepgram_tts_voices(Language.ES)
 
-        llm = AzureLLMService(
-            api_key=require_ev("AZURE_API_KEY"),
-            endpoint=require_ev("AZURE_LLM_ENDPOINT"),
-            settings=AzureLLMService.Settings(
-                model=require_ev("AZURE_LLM_MODEL"),
-            ),
-        )
+        llm = _build_conversational_llm()
 
         english_tts = DeepgramFluxTTSService(
             api_key=deepgram_api_key,
@@ -625,6 +939,11 @@ async def run_bot(
                 end_conversation,
             ],
         )
+        flow_context_ready_event = asyncio.Event()
+        flow_context_ready_event.set()
+        flow_manager._flow_context_ready_event = flow_context_ready_event
+        cast(Any, llm)._flow_context_ready_event = flow_context_ready_event
+
         flow_manager.state["call_id"] = call_id
         flow_manager.state["phone"] = caller_phone_number
         flow_manager.state["_user_turn_started_count"] = 0
@@ -633,6 +952,28 @@ async def run_bot(
             Language.EN: english_tts,
             Language.ES: spanish_tts,
         }
+        if isinstance(llm, PhoneLLMService):
+            flow_manager._llm_prompt_profile = "phone_llm"
+            flow_manager._phone_llm_role_message = NodePrompts().get(
+                "phone_llm_role_message"
+            )["role_message"]
+        pipeline_ready_event = asyncio.Event()
+        flow_manager._pipeline_ready_event = pipeline_ready_event
+
+        @worker.event_handler("on_pipeline_started")
+        async def mark_pipeline_ready(_worker, _frame):
+            pipeline_ready_event.set()
+
+        tts_stopped_queue: asyncio.Queue[None] = asyncio.Queue()
+        flow_manager._tts_stopped_queue = tts_stopped_queue
+        flow_manager._tts_stopped_sequence = 0
+        worker.add_reached_downstream_filter((TTSStoppedFrame,))
+
+        @worker.event_handler("on_frame_reached_downstream")
+        async def collect_tts_stopped(_worker, frame):
+            if isinstance(frame, TTSStoppedFrame):
+                flow_manager._tts_stopped_sequence += 1
+                tts_stopped_queue.put_nowait(None)
 
         idle_retry_handler = IdleRetryHandler()
         empty_turn_retry_handler = IdleRetryHandler(prompt_prefix="empty_turn_retry")

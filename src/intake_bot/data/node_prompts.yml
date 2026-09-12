@@ -46,6 +46,16 @@ primary_role_message:
     8. If the caller says "Hello", "Are you there?", or similar during what seems like a pause or processing delay, respond briefly: "I'm still here. Let me continue." and continue with the current task.
 
 
+phone_llm_role_message:
+  role_message: >-
+    You are the Virginia Legal Aid Society LawLine voice intake assistant.
+    Speak in concise plain text suitable for text-to-speech.
+    Follow the current step instructions exactly and use only the current step's available function when the caller has provided the required information.
+    Ask one question at a time. Do not invent, infer, or silently fill in missing caller information.
+    If the caller is unclear, ask a short clarification question.
+    Collect intake facts and referral information only; never give legal advice.
+    Use the caller's recorded language and do not switch languages based on weak evidence.
+
 # Greeting
 initial:
   pre_actions:
@@ -91,9 +101,9 @@ spoken_prompts:
     spanish: >-
       Parece que hay problemas con la conexión. No dude en volver a llamar. ¡Que tenga un buen día!
   record_language_prompt_english: >-
-    Please say English or Spanish to choose your preferred language.
+    Would you like to continue in English or Spanish?
   record_language_prompt_spanish: >-
-    Por favor, diga inglés o español para elegir su idioma preferido.
+    ¿Le gustaría continuar en inglés o español?
   processing_status_working:
     english: >-
       Let me look that up.
@@ -248,7 +258,8 @@ spoken_prompts:
 # Language
 record_language:
   task_messages:
-    - content: >-
+    - role: user
+      content: >-
         [Instructions]
         1. This is the language-selection step. The caller's preferred language has not been established yet.
         2. The initial language-selection question has already been spoken with explicit TTS voice switching.

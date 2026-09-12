@@ -28,14 +28,18 @@ class DeduplicatingExternalUserTurnStopStrategy(ExternalUserTurnStopStrategy):
         await super().handle_user_turn_stopped()
         self._has_unprocessed_text = False
 
-    async def _handle_user_started_speaking(self, _):
+    async def _handle_user_started_speaking(self, *, announced_elsewhere: bool):
         self._stop_triggered = False
         self._external_stop_received = False
-        await super()._handle_user_started_speaking(_)
+        await super()._handle_user_started_speaking(
+            announced_elsewhere=announced_elsewhere
+        )
 
-    async def _handle_user_stopped_speaking(self, _):
+    async def _handle_user_stopped_speaking(self, *, announced_elsewhere: bool):
         self._external_stop_received = True
-        await super()._handle_user_stopped_speaking(_)
+        await super()._handle_user_stopped_speaking(
+            announced_elsewhere=announced_elsewhere
+        )
 
     async def _handle_transcription(self, frame: TranscriptionFrame):
         await super()._handle_transcription(frame)

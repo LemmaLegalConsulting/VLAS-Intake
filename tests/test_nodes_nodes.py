@@ -1,3 +1,4 @@
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
@@ -5,6 +6,7 @@ from pipecat.flows import ContextStrategy
 from pipecat.frames.frames import (
     ManuallySwitchServiceFrame,
     TTSSpeakFrame,
+    TTSStoppedFrame,
     TTSUpdateSettingsFrame,
 )
 from pipecat.services.deepgram.flux.tts import DeepgramFluxTTSSettings
@@ -262,12 +264,41 @@ async def test_system_phone_number_queues_bilingual_language_prompt(
     assert queued_frames[7].service is flow_manager._tts_services[Language.EN]
     assert (
         prompt_loader.get_spoken_prompt("record_language_prompt_english")
-        == "Please say English or Spanish to choose your preferred language."
+        == "Would you like to continue in English or Spanish?"
     )
     assert (
         prompt_loader.get_spoken_prompt("record_language_prompt_spanish")
-        == "Por favor, diga inglés o español para elegir su idioma preferido."
+        == "¿Le gustaría continuar en inglés o español?"
     )
+
+
+@pytest.mark.asyncio
+async def test_initial_language_prompt_uses_tts_completion_events(
+    flow_manager,
+):
+    class CompletionQueue(asyncio.Queue):
+        async def get(self):
+            value = await super().get()
+            flow_manager._tts_stopped_sequence = (
+                getattr(flow_manager, "_tts_stopped_sequence", 0) + 1
+            )
+            return value
+
+    tts_stopped = CompletionQueue()
+    for _ in range(3):
+        await tts_stopped.put(TTSStoppedFrame())
+    flow_manager._tts_stopped_sequence = 0
+    flow_manager._tts_stopped_queue = tts_stopped
+    flow_manager.worker.flush_pipeline = AsyncMock()
+    action = node_record_language(include_initial_greeting=True)["pre_actions"][0]
+
+    with patch(
+        "intake_bot.nodes.nodes.get_deepgram_tts_voices",
+        side_effect=["voice-en", "voice-es", "voice-en"],
+    ):
+        await action["handler"](action, flow_manager)
+
+    flow_manager.worker.flush_pipeline.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -330,7 +361,10 @@ async def test_initial_language_prompt_stops_when_caller_starts_speaking(
         for call in flow_manager.worker.queue_frame.await_args_list
         if isinstance(call.args[0], TTSSpeakFrame)
     ]
-    assert spoken_texts == [prompt_loader.get_spoken_prompt("initial_greeting")]
+    assert spoken_texts == [
+        prompt_loader.get_spoken_prompt("initial_greeting"),
+        prompt_loader.get_spoken_prompt("record_language_prompt_english"),
+    ]
     assert (
         flow_manager.worker.queue_frame.await_args_list[-1].args[0].service
         is (flow_manager._tts_services[Language.EN])
@@ -779,6 +813,22 @@ def test_node_start_defaults_to_language_selection(monkeypatch, patch_prompts):
     assert node["pre_actions"][0]["handler"]
     assert node["pre_actions"][0]["welcome_prompt_key"] == "initial_greeting"
     patch_prompts.get_spoken_prompt.assert_not_called()
+
+
+def test_initial_language_node_uses_phone_llm_prompt_layout(
+    monkeypatch, patch_prompts, prompt_loader
+):
+    monkeypatch.delenv("TEST_INITIAL_NODE", raising=False)
+    patch_prompts.get.side_effect = prompt_loader.get
+
+    node = node_start()
+
+    assert (
+        node["role_message"]
+        == prompt_loader.get("primary_role_message")["role_message"]
+    )
+    assert node["context_strategy"].strategy == ContextStrategy.RESET
+    assert node["task_messages"][0]["role"] == "user"
 
 
 def test_node_start_uses_configured_step_builder(monkeypatch):

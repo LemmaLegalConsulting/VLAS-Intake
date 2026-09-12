@@ -176,17 +176,18 @@ async with TextSession(llm=llm, node_dependencies=deps) as session:
 
     Pipecat Cloud handles inbound dial-in webhook lifecycle and room creation for PSTN calls.
 
-Azure OpenAI notes:
+Local oMLX / PhoneLLM notes:
 
-- The bot LLM now uses Azure OpenAI via your deployment name in `AZURE_LLM_MODEL`.
-- `AZURE_LLM_ENDPOINT` should be the Azure resource root such as `https://your-resource-name.openai.azure.com`, not an API path like `/openai/v1/`.
+- The main conversational LLM uses the local OpenAI-compatible oMLX server and the `phonellm-alpha-1-mlx-6Bit` model by default. Set `CONVERSATIONAL_LLM_PROVIDER=azure` to use the Azure conversational path instead.
+- Start oMLX before running the bot. Set `OMLX_BASE_URL`, `OMLX_API_KEY`, and `OMLX_MODEL` in `.env` to override the defaults. Set `OMLX_MODEL` to an Ornith model to benchmark another local model through the same adapter.
+- The PhoneLLM profile uses temperature 0, a 1,024-token output limit, and thinking disabled. Its tokenizer's `qwen3_coder` parser handles XML tool calls at the oMLX boundary.
 - The bot STT uses Deepgram Flux multilingual via `DEEPGRAM_API_KEY` and defaults to `DEEPGRAM_STT_MODEL=flux-general-multi`. The same Flux STT connection handles English and Spanish, with both languages hinted initially and Spanish selected after the caller chooses it.
 - The bot TTS uses Pipecat's `ServiceSwitcher`: English is synthesized by `DeepgramFluxTTSService` with token streaming, while Spanish is synthesized by Aura 2 through `DeepgramTTSService`.
 - `DEEPGRAM_TTS_VOICE_EN` defaults to `flux-alexis-en`; `DEEPGRAM_TTS_VOICE_ES` defaults to `aura-2-olivia-es`.
 - Flux STT owns turn boundaries in both the bot and the scripted websocket client. The pipeline uses explicit external start/stop strategies instead of Pipecat-managed SmartTurn defaults.
 - Silero VAD is still enabled as an optional local signal path for tuning and observability, but it does not decide turn completion for Flux.
 - After the caller chooses Spanish, the bot narrows Flux STT language hints to Spanish and switches TTS to Aura 2 for the remainder of the call.
-- The classifier's Azure providers default to using `AZURE_LLM_MODEL` unless you set model-specific deployment overrides.
+- The classifier remains on Azure and defaults to `AZURE_LLM_MODEL` unless you set model-specific deployment overrides.
 
 The root `server.py` file is only for local websocket testing and is intentionally not copied into the Docker image.
 

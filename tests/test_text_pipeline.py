@@ -4,10 +4,14 @@ from typing import Any
 
 import pytest
 
+from intake_bot.bot import PhoneLLMService
 from intake_bot.nodes.nodes import (
     NodeDependencies,
+    node_record_domestic_violence,
     node_record_language,
+    node_record_phone_type,
     node_record_service_area,
+    node_start,
 )
 from intake_bot.testing.text_pipeline import (
     ScriptedFunctionCall,
@@ -128,6 +132,90 @@ async def test_text_session_captures_scripted_llm_text():
 
     assert turn.assistant_text[-1] == "Please provide more detail."
     assert llm.calls[0].messages
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_handles_phone_type_without_remote_inference():
+    llm = PhoneLLMService(
+        api_key="test-key",
+        base_url="http://127.0.0.1:9/v1",
+    )
+
+    async with TextSession(
+        llm=llm,
+        initial_node=node_record_phone_type("+18665345243"),
+        caller_phone_number="+18665345243",
+        call_id="text-phone-type",
+    ) as session:
+        await session.start()
+        turn = await session.send_user_turn("It's a mobile.")
+
+    assert turn.current_node == "record_name"
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_handles_boolean_choice_without_remote_inference():
+    llm = PhoneLLMService(
+        api_key="test-key",
+        base_url="http://127.0.0.1:9/v1",
+    )
+
+    async with TextSession(
+        llm=llm,
+        initial_node=node_record_domestic_violence(),
+        call_id="text-phone-boolean",
+    ) as session:
+        await session.start()
+        turn = await session.send_user_turn("No.")
+
+    assert turn.current_node == "record_household_composition"
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_handles_language_selection_without_remote_inference():
+    llm = PhoneLLMService(
+        api_key="test-key",
+        base_url="http://127.0.0.1:9/v1",
+    )
+
+    async with TextSession(
+        llm=llm,
+        initial_node=node_start(),
+        call_id="text-phone-language",
+    ) as session:
+        await session.start()
+        unclear = await session.send_user_turn("Yeah.")
+        selected = await session.send_user_turn("English")
+
+    assert unclear.assistant_text == (
+        "Would you like to continue in English or Spanish?",
+    )
+    assert selected.state["language"] == {"language": "English"}
+    assert selected.current_node == "record_phone_number"
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_waits_for_node_context_before_processing_turn():
+    llm = PhoneLLMService(
+        api_key="test-key",
+        base_url="http://127.0.0.1:9/v1",
+    )
+    context_ready = asyncio.Event()
+
+    async with TextSession(
+        llm=llm,
+        initial_node=node_start(),
+        call_id="text-phone-context-barrier",
+    ) as session:
+        await session.start()
+        llm._flow_context_ready_event = context_ready
+        turn_task = asyncio.create_task(session.send_user_turn("Yeah."))
+        await asyncio.sleep(0)
+        assert not turn_task.done()
+        context_ready.set()
+        turn = await turn_task
+
+    assert turn.assistant_text == ("Would you like to continue in English or Spanish?",)
 
 
 @pytest.mark.asyncio

@@ -183,7 +183,7 @@ class WebsocketClientApp {
         return true;
     }
     buildWebsocketUrl() {
-        const configuredUrl = import.meta.env.VITE_BACKEND_WS_URL || 'ws://localhost:8765/ws';
+        const configuredUrl = import.meta.env.VITE_BACKEND_WS_URL || 'ws://127.0.0.1:8765/ws';
         const url = new URL(configuredUrl, window.location.href);
         return url.toString();
     }
@@ -606,6 +606,7 @@ class WebsocketClientApp {
      */
     connect() {
         return __awaiter(this, void 0, void 0, function* () {
+            let transportConnectStarted = false;
             try {
                 const startTime = Date.now();
                 this.isDisconnecting = false;
@@ -613,10 +614,11 @@ class WebsocketClientApp {
                 const phoneNumber = import.meta.env.VITE_CALLER_PHONE_NUMBER || '8665345243';
                 const authToken = import.meta.env.VITE_WS_AUTH_TOKEN;
                 const metadata = Object.assign({ call_id: callId, caller_phone_number: phoneNumber }, (authToken ? { auth_token: authToken } : {}));
+                const websocketUrl = this.buildWebsocketUrl();
                 const ws_opts = {
                     recorderSampleRate: 8000,
                     playerSampleRate: 8000,
-                    wsUrl: this.buildWebsocketUrl(),
+                    wsUrl: websocketUrl,
                 };
                 const pcConfig = {
                     transport: new MetadataWebSocketTransport(ws_opts, metadata),
@@ -659,7 +661,8 @@ class WebsocketClientApp {
                 yield this.rtviClient.initDevices();
                 yield this.refreshDeviceOptions();
                 this.setupMediaTracks();
-                this.log('Connecting to bot...');
+                this.log(`Connecting to bot at ${websocketUrl.split('?')[0]}...`);
+                transportConnectStarted = true;
                 yield this.rtviClient.connect();
                 yield this.applySelectedSpeaker();
                 this.setupMediaTracks();
@@ -671,10 +674,13 @@ class WebsocketClientApp {
             catch (error) {
                 this.log(`Error connecting: ${this.getErrorMessage(error)}`);
                 this.updateStatus('Error');
-                // Clean up if there's an error
-                if (this.rtviClient) {
+                // PipecatClient.connect() already disconnects after a transport
+                // connection failure. Calling disconnect again races that cleanup
+                // and can produce "Cannot read properties of null" errors.
+                const client = this.rtviClient;
+                if (client && (!transportConnectStarted || client.connected)) {
                     try {
-                        yield this.rtviClient.disconnect();
+                        yield client.disconnect();
                     }
                     catch (disconnectError) {
                         this.log(`Error during disconnect: ${this.getErrorMessage(disconnectError)}`);

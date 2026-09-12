@@ -1,14 +1,27 @@
 import asyncio
+from unittest.mock import MagicMock
 
 import pytest
+from pipecat.clocks.system_clock import SystemClock
 from pipecat.frames.frames import (
     TranscriptionFrame,
     UserStartedSpeakingFrame,
     UserStoppedSpeakingFrame,
 )
+from pipecat.processors.frame_processor import FrameProcessorSetup
 from pipecat.utils.asyncio.task_manager import TaskManager
 
 from intake_bot.turn_strategies import DeduplicatingExternalUserTurnStopStrategy
+
+
+def _processor_setup(task_manager):
+    clock = SystemClock()
+    clock.start()
+    return FrameProcessorSetup(
+        clock=clock,
+        task_manager=task_manager,
+        pipeline_worker=MagicMock(),
+    )
 
 
 @pytest.mark.asyncio
@@ -16,7 +29,7 @@ async def test_deduplicating_external_strategy_triggers_once_per_buffered_text()
     task_manager = TaskManager(loop=asyncio.get_running_loop())
 
     strategy = DeduplicatingExternalUserTurnStopStrategy(timeout=0.05)
-    await strategy.setup(task_manager)
+    await strategy.setup(_processor_setup(task_manager))
 
     stop_count = 0
 
@@ -53,7 +66,7 @@ async def test_transcript_free_turn_stop_still_triggers():
     strategy = DeduplicatingExternalUserTurnStopStrategy(
         timeout=0.05, wait_for_transcript=False
     )
-    await strategy.setup(task_manager)
+    await strategy.setup(_processor_setup(task_manager))
 
     stop_count = 0
 

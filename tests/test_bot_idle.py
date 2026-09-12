@@ -9,8 +9,11 @@ from pipecat.frames.frames import EndFrame, TTSSpeakFrame
 from intake_bot.bot import (
     AdaptiveIdleTimeout,
     IdleRetryHandler,
+    PhoneLLMService,
     StateContextFlowManager,
     TranscriptHandler,
+    _build_conversational_llm,
+    _build_omlx_settings,
     schedule_flow_initialization,
 )
 from intake_bot.utils.node_prompts import NodePrompts
@@ -31,6 +34,61 @@ async def test_schedule_flow_initialization_runs_outside_callback():
     assert not task.done()
     await asyncio.wait_for(initialized.wait(), timeout=1.0)
     await task
+
+
+@pytest.mark.asyncio
+async def test_schedule_flow_initialization_waits_for_pipeline_start():
+    initialized = asyncio.Event()
+    pipeline_started = asyncio.Event()
+
+    async def initialize(node):
+        initialized.set()
+
+    flow_manager = SimpleNamespace(
+        initialize=initialize,
+        _pipeline_ready_event=pipeline_started,
+    )
+    task = schedule_flow_initialization(
+        flow_manager, {"id": "record_language"}, "test-call"
+    )
+
+    await asyncio.sleep(0)
+    assert not initialized.is_set()
+    pipeline_started.set()
+    await asyncio.wait_for(initialized.wait(), timeout=1.0)
+    await task
+
+
+def test_conversational_llm_provider_selects_phone_llm(monkeypatch):
+    monkeypatch.setenv("CONVERSATIONAL_LLM_PROVIDER", "phonellm")
+    monkeypatch.setenv("OMLX_BASE_URL", "http://127.0.0.1:8000/v1")
+    monkeypatch.setenv("OMLX_MODEL", "test-phone-model")
+
+    llm = _build_conversational_llm()
+
+    assert isinstance(llm, PhoneLLMService)
+    assert llm._settings.model == "test-phone-model"
+
+
+def test_conversational_llm_provider_selects_azure(monkeypatch):
+    from pipecat.services.azure.llm import AzureLLMService
+
+    monkeypatch.setenv("CONVERSATIONAL_LLM_PROVIDER", "azure")
+    monkeypatch.setenv("AZURE_API_KEY", "test-key")
+    monkeypatch.setenv("AZURE_LLM_ENDPOINT", "https://example.openai.azure.com")
+    monkeypatch.setenv("AZURE_LLM_MODEL", "gpt-4.1")
+
+    llm = _build_conversational_llm()
+
+    assert isinstance(llm, AzureLLMService)
+
+
+def test_omlx_settings_put_chat_template_args_in_extra_body():
+    settings = _build_omlx_settings()
+
+    assert settings.extra == {
+        "extra_body": {"chat_template_kwargs": {"enable_thinking": False}}
+    }
 
 
 def test_idle_retry_handler_progresses_through_prompts():
@@ -128,6 +186,68 @@ async def test_transcript_handler_ignores_blank_assistant_turn():
     )
 
     handler.save_transcript_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_state_context_actions_run_after_context_update(monkeypatch):
+    events = []
+    flow_manager = object.__new__(StateContextFlowManager)
+    flow_manager._initialized = True
+
+    async def base_set_node(_self, _node_id, node_config):
+        events.append(("context", node_config["pre_actions"]))
+
+    async def execute_actions(*, pre_actions=None, post_actions=None):
+        events.append(("actions", pre_actions, post_actions))
+
+    monkeypatch.setattr("pipecat.flows.manager.FlowManager._set_node", base_set_node)
+    flow_manager._register_action_from_config = lambda action: None
+    flow_manager._execute_actions = execute_actions
+    action = {"type": "function", "handler": object()}
+
+    await flow_manager.set_node_from_config(
+        {"pre_actions": [action], "post_context_actions": [action]}
+    )
+
+    assert events == [("context", []), ("actions", [action], None)]
+
+
+@pytest.mark.asyncio
+async def test_phone_prompt_profile_compacts_role_and_task_messages(monkeypatch):
+    captured = {}
+    flow_manager = object.__new__(StateContextFlowManager)
+    flow_manager._llm_prompt_profile = "phone_llm"
+    flow_manager._phone_llm_role_message = "compact role"
+    flow_manager._current_node = None
+    flow_manager._state = {}
+    flow_manager._context_strategy = SimpleNamespace(strategy=None)
+
+    async def base_update(
+        _self, role_message, role_messages, task_messages, functions, strategy
+    ):
+        captured.update(
+            role_message=role_message,
+            role_messages=role_messages,
+            task_messages=task_messages,
+            functions=functions,
+            strategy=strategy,
+        )
+
+    monkeypatch.setattr(
+        "pipecat.flows.manager.FlowManager._update_llm_context", base_update
+    )
+
+    await flow_manager._update_llm_context(
+        "long GPT role",
+        None,
+        [{"role": "system", "content": "step instructions"}],
+        None,
+    )
+
+    assert captured["role_message"] == "compact role"
+    assert captured["task_messages"] == [
+        {"role": "user", "content": "step instructions"}
+    ]
 
 
 def test_state_context_flow_manager_builds_trimmed_state_message():

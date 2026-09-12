@@ -706,8 +706,17 @@ async def _speak_dynamic_prompt(action: dict, flow_manager: FlowManager) -> None
 
 
 async def _queue_tts_frame_and_wait(flow_manager: FlowManager, text: str) -> None:
+    tts_stopped_sequence = getattr(flow_manager, "_tts_stopped_sequence", 0)
     await flow_manager.worker.queue_frame(TTSSpeakFrame(text=text))
-    await flow_manager.worker.flush_pipeline()
+    tts_stopped_queue = getattr(flow_manager, "_tts_stopped_queue", None)
+    if isinstance(tts_stopped_queue, asyncio.Queue):
+        while getattr(flow_manager, "_tts_stopped_sequence", 0) <= tts_stopped_sequence:
+            await tts_stopped_queue.get()
+    else:
+        # Keep lightweight flow-manager tests and callers outside run_bot
+        # compatible. The live pipeline uses TTSStoppedFrame events because a
+        # full pipeline flush can wait indefinitely behind TTS serialization.
+        await flow_manager.worker.flush_pipeline()
 
 
 def _user_turn_started_count(flow_manager: FlowManager) -> int:
@@ -749,16 +758,10 @@ async def _speak_language_selection_prompt(
         welcome_prompt = prompts.get_spoken_prompt(welcome_prompt_key)
         await _log_spoken_text(flow_manager, welcome_prompt)
         await _queue_tts_frame_and_wait(flow_manager, welcome_prompt)
-        if _language_prompt_was_interrupted(flow_manager, initial_user_turn_count):
-            await _select_tts_language(flow_manager, Language.EN)
-            return
 
     english_prompt = prompts.get_spoken_prompt(action["english_prompt_key"])
     spanish_prompt = prompts.get_spoken_prompt(action["spanish_prompt_key"])
 
-    if _language_prompt_was_interrupted(flow_manager, initial_user_turn_count):
-        await _select_tts_language(flow_manager, Language.EN)
-        return
     await _select_tts_language(flow_manager, Language.EN)
     await _log_spoken_text(flow_manager, english_prompt)
     await _queue_tts_frame_and_wait(flow_manager, english_prompt)
@@ -787,9 +790,11 @@ def node_record_language(include_initial_greeting: bool = False) -> NodeConfig:
     return cast(
         NodeConfig,
         {
+            **node_partial_reset_with_state(),
             **prompts.get("record_language"),
             "functions": [record_language],
             "pre_actions": [pre_action],
+            "post_context_actions": [pre_action],
             "respond_immediately": False,
         },
     )

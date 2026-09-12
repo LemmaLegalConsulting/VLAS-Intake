@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock
 import pytest
 from pipecat.frames.frames import (
     InterimTranscriptionFrame,
+    ProposedUserStartedSpeakingFrame,
     TranscriptionFrame,
-    UserStartedSpeakingFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
@@ -76,16 +76,14 @@ async def test_real_flux_final_cancels_interim_fallback():
 
 
 @pytest.mark.asyncio
-async def test_flux_start_of_turn_interrupts_bot_for_barge_in():
+async def test_flux_start_of_turn_proposes_barge_in():
     stt = DeepgramFluxSTTService(api_key="test")
     stt.broadcast_frame = AsyncMock()
-    stt.broadcast_interruption = AsyncMock()
     stt.start_metrics = AsyncMock()
 
     await stt._handle_start_of_turn("hello")
 
-    stt.broadcast_frame.assert_awaited_once_with(UserStartedSpeakingFrame)
-    stt.broadcast_interruption.assert_awaited_once_with()
+    stt.broadcast_frame.assert_awaited_once_with(ProposedUserStartedSpeakingFrame)
     assert stt._user_is_speaking is True
 
 
