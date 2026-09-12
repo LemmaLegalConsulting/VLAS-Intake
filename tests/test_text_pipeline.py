@@ -1,8 +1,10 @@
 import asyncio
 from dataclasses import dataclass
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
+from pipecat.processors.aggregators.llm_context import LLMContext
 
 from intake_bot.bot import PhoneLLMService
 from intake_bot.nodes.nodes import (
@@ -132,6 +134,24 @@ async def test_text_session_captures_scripted_llm_text():
 
     assert turn.assistant_text[-1] == "Please provide more detail."
     assert llm.calls[0].messages
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_uses_registered_tools_when_context_tools_are_missing():
+    llm = PhoneLLMService(
+        api_key="test-key",
+        base_url="http://127.0.0.1:9/v1",
+    )
+    llm._phone_llm_active_tool_names = frozenset({"record_language"})
+    llm.run_function_calls = AsyncMock()
+
+    context = LLMContext(messages=[{"role": "user", "content": "English."}])
+
+    await llm._process_context(context)
+
+    function_calls = llm.run_function_calls.await_args.args[0]
+    assert function_calls[0].function_name == "record_language"
+    assert function_calls[0].arguments == {"language": "English"}
 
 
 @pytest.mark.asyncio

@@ -218,6 +218,7 @@ async def test_phone_prompt_profile_compacts_role_and_task_messages(monkeypatch)
     flow_manager = object.__new__(StateContextFlowManager)
     flow_manager._llm_prompt_profile = "phone_llm"
     flow_manager._phone_llm_role_message = "compact role"
+    flow_manager._llm = SimpleNamespace()
     flow_manager._current_node = None
     flow_manager._state = {}
     flow_manager._context_strategy = SimpleNamespace(strategy=None)
@@ -241,13 +242,17 @@ async def test_phone_prompt_profile_compacts_role_and_task_messages(monkeypatch)
         "long GPT role",
         None,
         [{"role": "system", "content": "step instructions"}],
-        None,
+        SimpleNamespace(standard_tools=[SimpleNamespace(name="record_language")]),
     )
 
     assert captured["role_message"] == "compact role"
     assert captured["task_messages"] == [
         {"role": "user", "content": "step instructions"}
     ]
+    assert flow_manager._phone_llm_active_tool_names == frozenset({"record_language"})
+    assert flow_manager._llm._phone_llm_active_tool_names == frozenset(
+        {"record_language"}
+    )
 
 
 def test_state_context_flow_manager_builds_trimmed_state_message():

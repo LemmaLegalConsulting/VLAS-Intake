@@ -126,6 +126,7 @@ class StateContextFlowManager(FlowManager):
     _flow_context_ready_event: asyncio.Event | None = None
     _llm_prompt_profile: str | None = None
     _phone_llm_role_message: str = ""
+    _phone_llm_active_tool_names: frozenset[str] = frozenset()
     _tts_stopped_queue: asyncio.Queue[None] | None = None
     _tts_stopped_sequence: int = 0
 
@@ -257,6 +258,24 @@ class StateContextFlowManager(FlowManager):
                 effective_task_messages.insert(0, state_context_message)
 
         if getattr(self, "_llm_prompt_profile", None) == "phone_llm":
+            advertised_functions = getattr(functions, "standard_tools", None)
+            if advertised_functions is None:
+                advertised_functions = (
+                    functions if isinstance(functions, (list, tuple)) else ()
+                )
+            active_tool_names = frozenset(
+                name
+                for function in advertised_functions
+                if (
+                    name := getattr(function, "name", None)
+                    or getattr(function, "__name__", None)
+                )
+            )
+            self._phone_llm_active_tool_names = active_tool_names
+            phone_llm = getattr(self, "_llm", None)
+            if phone_llm is not None:
+                cast(Any, phone_llm)._phone_llm_active_tool_names = active_tool_names
+
             role_message = self._phone_llm_role_message
             effective_task_messages = [
                 (
@@ -600,6 +619,8 @@ class PhoneLLMService(OpenAILLMService):
         {"yes", "yeah", "yep", "correct", "right", "sure", "si", "sí"}
     )
     _NO_WORDS: ClassVar[frozenset[str]] = frozenset({"no", "nope", "nah", "negative"})
+    _flow_context_ready_event: asyncio.Event | None = None
+    _phone_llm_active_tool_names: frozenset[str] = frozenset()
 
     @staticmethod
     def _tools_by_name(context: LLMContext) -> dict[str, Any]:
@@ -678,36 +699,45 @@ class PhoneLLMService(OpenAILLMService):
                     return number.strip()
         return None
 
-    @classmethod
     def _deterministic_function_request(
-        cls, context: LLMContext
+        self, context: LLMContext
     ) -> tuple[str, dict[str, Any]] | None:
-        tools = cls._tools_by_name(context)
-        user_content = cls._last_message(context, "user")
-        if not tools or user_content is None:
+        tools = self._tools_by_name(context)
+        for name in getattr(self, "_phone_llm_active_tool_names", frozenset()):
+            tools.setdefault(name, None)
+
+        user_content = self._last_message(context, "user")
+        if not tools:
             return None
 
         if "record_language" in tools:
             return "record_language", {
-                "language": cls._language_value(user_content),
+                "language": (
+                    self._language_value(user_content)
+                    if user_content is not None
+                    else None
+                ),
             }
 
+        if user_content is None:
+            return None
+
         if "record_phone_type" in tools:
-            phone_type = cls._phone_type_value(user_content)
+            phone_type = self._phone_type_value(user_content)
             if phone_type is not None:
                 return "record_phone_type", {"phone_type": phone_type}
 
-            confirmation = cls._boolean_value(user_content)
-            last_assistant = cls._last_message(context, "assistant") or ""
+            confirmation = self._boolean_value(user_content)
+            last_assistant = self._last_message(context, "assistant") or ""
             if confirmation is True and "correct" in last_assistant.casefold():
-                phone_type = cls._phone_type_value(last_assistant)
+                phone_type = self._phone_type_value(last_assistant)
                 if phone_type is not None:
                     return "record_phone_type", {"phone_type": phone_type}
 
         if "record_phone_number" in tools:
-            confirmation = cls._boolean_value(user_content)
-            last_assistant = cls._last_message(context, "assistant") or ""
-            phone_number = cls._state_phone_number(context)
+            confirmation = self._boolean_value(user_content)
+            last_assistant = self._last_message(context, "assistant") or ""
+            phone_number = self._state_phone_number(context)
             if (
                 confirmation is True
                 and phone_number is not None
@@ -715,10 +745,10 @@ class PhoneLLMService(OpenAILLMService):
             ):
                 return "record_phone_number", {"phone_number": phone_number}
 
-        for function_name, argument_name in cls._BOOLEAN_TOOLS.items():
+        for function_name, argument_name in self._BOOLEAN_TOOLS.items():
             if function_name not in tools:
                 continue
-            boolean_value = cls._boolean_value(user_content)
+            boolean_value = self._boolean_value(user_content)
             if boolean_value is None:
                 return None
             arguments: dict[str, Any] = {argument_name: boolean_value}
@@ -737,6 +767,14 @@ class PhoneLLMService(OpenAILLMService):
             await flow_context_ready_event.wait()
 
         deterministic_request = self._deterministic_function_request(context)
+        logger.debug(
+            "PhoneLLM deterministic gate: active_tools={} context_tools={} "
+            "user_message_present={} request={}",
+            sorted(getattr(self, "_phone_llm_active_tool_names", frozenset())),
+            sorted(self._tools_by_name(context)),
+            self._last_message(context, "user") is not None,
+            deterministic_request,
+        )
         if deterministic_request is None:
             await super()._process_context(context)
             return
