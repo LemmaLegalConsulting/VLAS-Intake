@@ -45,6 +45,7 @@ from intake_bot.nodes.nodes import (
     record_citizenship,
     record_date_of_birth,
     record_domestic_violence,
+    record_dv_exclusion,
     record_household_composition,
     record_household_members,
     record_income,
@@ -1579,7 +1580,7 @@ async def test_record_domestic_violence_true(flow_manager, prompt_loader):
     result, next_node = await record_domestic_violence(flow_manager, True)
     assert isinstance(result, dict)
     assert flow_manager.state["domestic_violence"]["is_experiencing"] is True
-    assert "record_household_composition_prompt" in next_node
+    assert "record_dv_exclusion_prompt" in next_node
     assert "pre_actions" not in next_node
     assert next_node.get("respond_immediately", True) is True
 
@@ -3785,3 +3786,142 @@ def test_guided_income_questions_use_recorded_names(flow_manager):
     assert _income_who_receives_question() == (
         "Which members of your household receive income or benefits?"
     )
+
+
+@pytest.mark.asyncio
+async def test_record_dv_exclusion_without_identity_proceeds(flow_manager):
+    result, next_node = await record_dv_exclusion(flow_manager)
+
+    assert result is None
+    assert "record_household_composition_prompt" in next_node
+    assert "people" not in flow_manager.state
+
+
+@pytest.mark.asyncio
+async def test_record_dv_exclusion_registers_excluded_person(flow_manager):
+    result, next_node = await record_dv_exclusion(
+        flow_manager,
+        excluded_person_name="Tommy",
+        excluded_person_relationship="brother",
+    )
+
+    assert result is None
+    assert "record_household_composition_prompt" in next_node
+    people = flow_manager.state["people"]["people"]
+    assert people[0]["full_name"] == "Tommy"
+    assert people[0]["relationship"] == "brother"
+    assert people[0]["roles"] == ["dv_excluded"]
+
+
+@pytest.mark.asyncio
+async def test_record_dv_exclusion_rejects_caller(flow_manager):
+    await record_name(flow_manager, "Jack", "", "Adamson")
+
+    result, next_node = await record_dv_exclusion(
+        flow_manager, excluded_person_name="Jack Adamson"
+    )
+
+    assert result["status"] == Status.ERROR
+    assert "cannot be excluded" in result["error"]
+    assert next_node is None
+
+
+@pytest.mark.asyncio
+async def test_household_composition_requires_explicit_dv_inclusion(
+    flow_manager, patch_validator
+):
+    await record_dv_exclusion(
+        flow_manager,
+        excluded_person_name="Tommy",
+        excluded_person_relationship="brother",
+    )
+    patch_validator.check_household_composition = AsyncMock(return_value=(True, 3))
+    known_members = [{"name": "Tommy", "relationship": "brother"}]
+
+    result, next_node = await record_household_composition(
+        flow_manager,
+        number_of_other_adults=1,
+        number_of_children=1,
+        known_members=known_members,
+    )
+
+    assert result["status"] == Status.ERROR
+    assert "include_dv_excluded" in result["error"]
+    assert next_node is None
+
+    result, next_node = await record_household_composition(
+        flow_manager,
+        number_of_other_adults=1,
+        number_of_children=1,
+        known_members=known_members,
+        include_dv_excluded=True,
+    )
+
+    assert result is None
+    assert "confirm_household_composition_prompt" in next_node
+    people = flow_manager.state["people"]["people"]
+    tommy = next(person for person in people if person["full_name"] == "Tommy")
+    assert tommy["roles"] == ["household_member"]
+
+
+@pytest.mark.asyncio
+async def test_record_household_members_requires_explicit_dv_inclusion(flow_manager):
+    await record_dv_exclusion(
+        flow_manager,
+        excluded_person_name="Tommy",
+        excluded_person_relationship="brother",
+    )
+    flow_manager.state.update(
+        {
+            "names": {
+                "names": [{"first": "Jack", "last": "Adamson", "type": "Legal Name"}]
+            },
+            "household_composition": {
+                "number_of_adults": 2,
+                "number_of_children": 0,
+            },
+        }
+    )
+    members = [
+        {"name": "Jack Adamson", "relationship": "self", "is_caller": True},
+        {"name": "Tommy", "relationship": "brother", "is_caller": False},
+    ]
+
+    result, next_node = await record_household_members(flow_manager, members)
+
+    assert result["status"] == Status.ERROR
+    assert "include_dv_excluded" in result["error"]
+    assert next_node is None
+
+    result, next_node = await record_household_members(
+        flow_manager, members, include_dv_excluded=True
+    )
+
+    assert result["status"] == Status.SUCCESS
+    people = flow_manager.state["people"]["people"]
+    tommy = next(person for person in people if person["full_name"] == "Tommy")
+    assert tommy["roles"] == ["household_member"]
+    assert tommy["is_caller"] is False
+
+
+@pytest.mark.asyncio
+async def test_guided_income_rejects_dv_excluded_person(flow_manager):
+    from intake_bot.nodes.nodes import record_income_who_receives
+
+    await record_name(flow_manager, "Jack", "", "Adamson")
+    await record_dv_exclusion(
+        flow_manager,
+        excluded_person_name="Tommy",
+        excluded_person_relationship="brother",
+    )
+    flow_manager.state["household_members"] = {
+        "members": [{"name": "Jack Adamson", "relationship": "self", "is_caller": True}]
+    }
+
+    result, next_node = await record_income_who_receives(
+        flow_manager, receivers=["Tommy"]
+    )
+
+    assert result.status == Status.ERROR
+    assert "harmed them" in result.error
+    assert next_node is None

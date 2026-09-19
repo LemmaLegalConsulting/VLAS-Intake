@@ -491,6 +491,27 @@ record_domestic_violence:
         - The `is_experiencing` argument should be a boolean (True or False).
         - ALWAYS call the `record_domestic_violence` function after confirming the caller's response.
 
+record_dv_exclusion:
+  task_messages:
+    - content: >-
+        [Instructions]
+        The caller just reported experiencing domestic violence. Ask one short, gentle, optional question about whether the person who caused the harm lives in the household.
+
+        [Opening response]
+        Ask exactly: "Does the person who caused the harm live with you? If so, you can tell me their first name or how they are related, so I don't ask about their income. If you would rather not say, that's okay."
+
+        [After the caller answers]
+        - If the person does not live with the caller, or the caller declines to say, call `record_dv_exclusion` with no arguments.
+        - If the caller gives a first name, set `excluded_person_name`.
+        - If the caller gives a relationship, set `excluded_person_relationship`.
+        - Never ask for a last name, date of birth, phone number, or other details about that person.
+        - Do not ask about income or household size in this step.
+        - Do not repeat the caller's disclosure back to them beyond a brief acknowledgment.
+
+        [User Prompt]
+        (Translate this to the caller's language if they are not speaking English)
+        Does the person who caused the harm live with you? If so, you can tell me their first name or how they are related, so I don't ask about their income. If you would rather not say, that's okay.
+
 # Household Composition
 record_household_composition:
   task_messages:
@@ -507,6 +528,7 @@ record_household_composition:
         - `number_of_other_adults` excludes the caller. The caller is added automatically.
         - "It is me and my two children" means 0 other adults and 2 children. "I live alone" means 0 other adults and 0 children. Do not ask the caller to count themselves.
         - If the caller says someone who harmed them is not in the household, exclude that person from the counts. Household composition still counts people who live there otherwise.
+        - If the caller names someone previously recorded as excluded because they caused harm, do not include them unless the caller explicitly confirms. Only then pass `include_dv_excluded=true`.
         - A bare "none," "no one," or "nobody" means zero other adults and zero children (0 and 0).
         - If only one count is clear, ask one direct question for only the missing count. Never guess it and never respond with a standalone summary.
         - If names or relationships are provided in the same answer, include them in `known_members` using only stated details and objects with `name` and optional `relationship`.
@@ -552,7 +574,8 @@ record_household_members:
         6. Never silently assume that an adverse party is the spouse or household member. Set `adverse_party_name` only after the caller explicitly confirms the match or explicitly gives the same person's name and relationship.
         7. Once every member's name and relationship are known, read back the complete list once and ask the caller to confirm it. Do not repeat the caller's name, household counts, or known member names before that final confirmation.
         8. Do not use a long setup such as "We have you..." or explain the future readback. Go directly to the one missing detail question.
-        9. Call `record_household_members` with one object per confirmed household member using exactly these fields:
+        9. If the caller explicitly confirms including someone previously excluded because they caused harm, pass `include_dv_excluded=true` with the full member list. Otherwise leave that person out of the list.
+        10. Call `record_household_members` with one object per confirmed household member using exactly these fields:
            - `name`: full name
            - `relationship`: relationship to the caller, using "self" for the caller
            - `is_caller`: true only for the caller

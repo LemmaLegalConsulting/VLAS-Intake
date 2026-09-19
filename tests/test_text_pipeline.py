@@ -5,6 +5,8 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from pipecat.adapters.schemas.function_schema import FunctionSchema
+from pipecat.adapters.schemas.tools_schema import ToolsSchema
 from pipecat.flows.types import FlowsDirectFunctionWrapper
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.services.openai.llm import OpenAILLMService
@@ -1165,3 +1167,278 @@ async def test_phone_llm_household_opening_does_not_leak_internal_dv_instruction
     assert "how many other adults" in spoken
     assert "harm" not in spoken
     assert "only if" not in spoken
+
+
+def _markup_context(*tool_names: str) -> LLMContext:
+    schemas = {
+        "record_assets_presence": FunctionSchema(
+            name="record_assets_presence",
+            description="Record whether the household has countable assets.",
+            properties={"has_countable_assets": {"type": "boolean"}},
+            required=["has_countable_assets"],
+        ),
+        "record_income_source": FunctionSchema(
+            name="record_income_source",
+            description="Record one income source.",
+            properties={
+                "category": {"type": "string"},
+                "amount": {"type": "integer"},
+                "period": {"type": "string"},
+            },
+            required=["category", "amount", "period"],
+        ),
+    }
+    return LLMContext(
+        messages=[],
+        tools=ToolsSchema(
+            standard_tools=[schemas[name] for name in tool_names if name in schemas]
+        ),
+    )
+
+
+def test_phone_llm_parses_qwen_tool_call_markup():
+    context = _markup_context("record_assets_presence")
+    text = (
+        "<tool_call>\n<function=record_assets_presence>\n"
+        "<parameter=has_countable_assets>\nfalse\n</parameter>\n"
+        "</function>\n</tool_call>"
+    )
+
+    assert PhoneLLMService._parse_streamed_tool_call(text, context) == (
+        "record_assets_presence",
+        {"has_countable_assets": False},
+    )
+
+
+def test_phone_llm_parses_inline_tool_call_markup():
+    context = _markup_context("record_assets_presence")
+    text = (
+        "<|tool_call>call:record_assets_presence"
+        "{has_countable_assets:False}<tool_call|>"
+    )
+
+    assert PhoneLLMService._parse_streamed_tool_call(text, context) == (
+        "record_assets_presence",
+        {"has_countable_assets": False},
+    )
+
+
+def test_phone_llm_parses_inline_tool_call_with_typed_arguments():
+    context = _markup_context("record_income_source")
+    text = (
+        "<|tool_call>call:record_income_source"
+        '{category:"Employment",amount:1200,period:"Monthly"}<tool_call|>'
+    )
+
+    assert PhoneLLMService._parse_streamed_tool_call(text, context) == (
+        "record_income_source",
+        {"category": "Employment", "amount": 1200, "period": "Monthly"},
+    )
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_holds_back_tool_call_markup_from_tts(monkeypatch):
+    llm = PhoneLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    pushed: list[str] = []
+
+    async def capture(self, text):
+        pushed.append(text)
+
+    monkeypatch.setattr(OpenAILLMService, "_push_llm_text", capture)
+    llm._markup_context = _markup_context("record_assets_presence")
+
+    await llm._push_llm_text("I have that as ")
+    await llm._push_llm_text(
+        "<|tool_call>call:record_assets_presence"
+        "{has_countable_assets:False}<tool_call|>"
+    )
+
+    assert pushed == ["I have that as "]
+    assert llm._markup_buffer.startswith("<|tool_call>")
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_dispatches_recovered_markup_tool_call(monkeypatch):
+    llm = PhoneLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    context = _markup_context("record_assets_presence")
+    llm.run_function_calls = AsyncMock()
+
+    async def fake_process(self, ctx):
+        await self._push_llm_text(
+            "<|tool_call>call:record_assets_presence"
+            "{has_countable_assets:False}<tool_call|>"
+        )
+
+    monkeypatch.setattr(OpenAILLMService, "_process_context", fake_process)
+    monkeypatch.setattr(OpenAILLMService, "_push_llm_text", AsyncMock())
+
+    await llm._process_context_with_markup_fallback(context)
+
+    function_call = llm.run_function_calls.await_args.args[0][0]
+    assert function_call.function_name == "record_assets_presence"
+    assert function_call.arguments == {"has_countable_assets": False}
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_replaces_unparseable_markup_with_repair(monkeypatch):
+    llm = PhoneLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    context = LLMContext(
+        messages=[
+            {
+                "role": "user",
+                "content": "[Instructions]\n[User Prompt]\nWhat is your name?",
+            }
+        ],
+        tools=[],
+    )
+    pushed: list[str] = []
+
+    async def fake_process(self, ctx):
+        await self._push_llm_text("<tool_call>not a real call")
+
+    async def capture(self, text):
+        pushed.append(text)
+
+    monkeypatch.setattr(OpenAILLMService, "_process_context", fake_process)
+    monkeypatch.setattr(OpenAILLMService, "_push_llm_text", capture)
+
+    await llm._process_context_with_markup_fallback(context)
+
+    assert pushed == ["What is your name?"]
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_declines_dv_exclusion_without_remote_inference():
+    llm = PhoneLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    llm._phone_llm_active_tool_names = frozenset({"record_dv_exclusion"})
+    llm.run_function_calls = AsyncMock()
+
+    await llm._process_context(
+        LLMContext(
+            messages=[{"role": "user", "content": "No, he doesn't live with me."}]
+        )
+    )
+
+    function_call = llm.run_function_calls.await_args.args[0][0]
+    assert function_call.function_name == "record_dv_exclusion"
+    assert function_call.arguments == {}
+
+
+@pytest.mark.asyncio
+async def test_domestic_violence_exclusion_keeps_person_out_of_household():
+    llm = ScriptedLLMService(
+        [
+            ScriptedLLMResponse(
+                text="Are you experiencing or have you experienced domestic violence?"
+            ),
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall(
+                    name="record_domestic_violence",
+                    arguments={"is_experiencing": True},
+                )
+            ),
+            ScriptedLLMResponse(
+                text=(
+                    "Does the person who caused the harm live with you? If so, you "
+                    "can tell me their first name or how they are related."
+                )
+            ),
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall(
+                    name="record_dv_exclusion",
+                    arguments={
+                        "excluded_person_name": "Tommy",
+                        "excluded_person_relationship": "brother",
+                    },
+                )
+            ),
+            ScriptedLLMResponse(
+                text="Besides you, how many other adults live in your household?"
+            ),
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall(
+                    name="record_household_composition",
+                    arguments={
+                        "number_of_other_adults": 0,
+                        "number_of_children": 0,
+                    },
+                )
+            ),
+            ScriptedLLMResponse(
+                text="To confirm, your household has one adult, including you. Is that correct?"
+            ),
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall(
+                    name="confirm_household_composition",
+                    arguments={"confirmed": True},
+                )
+            ),
+            ScriptedLLMResponse(text="What income or benefits do you receive?"),
+        ]
+    )
+
+    async with TextSession(
+        llm=llm,
+        initial_node=node_record_domestic_violence(),
+        call_id="text-dv-exclusion",
+    ) as session:
+        session.flow_manager.state["names"] = {
+            "names": [{"first": "Jack", "last": "Adamson", "type": "Legal Name"}]
+        }
+        await session.start()
+        await session.send_user_turn("Yes")
+        await session.send_user_turn("My brother Tommy")
+        await session.send_user_turn("Just me")
+        turn = await session.send_user_turn("Yes, that's correct")
+
+    assert turn.current_node == "record_income"
+    people = turn.state["people"]["people"]
+    tommy = next(person for person in people if person["full_name"] == "Tommy")
+    assert tommy["roles"] == ["dv_excluded"]
+    household_names = [
+        member["name"] for member in turn.state["household_members"]["members"]
+    ]
+    assert household_names == ["Jack Adamson"]
+
+
+def test_phone_llm_extracts_dv_exclusion_name_and_relationship():
+    assert PhoneLLMService._dv_exclusion_value("My brother Tommy") == {
+        "excluded_person_name": "Tommy",
+        "excluded_person_relationship": "brother",
+    }
+    assert PhoneLLMService._dv_exclusion_value("my husband") == {
+        "excluded_person_relationship": "husband"
+    }
+    assert PhoneLLMService._dv_exclusion_value("Tommy") == {
+        "excluded_person_name": "Tommy"
+    }
+    assert PhoneLLMService._dv_exclusion_value("Yes") is None
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_records_dv_exclusion_without_remote_inference():
+    llm = PhoneLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    llm._phone_llm_active_tool_names = frozenset({"record_dv_exclusion"})
+    llm.run_function_calls = AsyncMock()
+
+    await llm._process_context(
+        LLMContext(messages=[{"role": "user", "content": "My brother Tommy"}])
+    )
+
+    function_call = llm.run_function_calls.await_args.args[0][0]
+    assert function_call.function_name == "record_dv_exclusion"
+    assert function_call.arguments == {
+        "excluded_person_name": "Tommy",
+        "excluded_person_relationship": "brother",
+    }
+
+
+def test_phone_llm_household_composition_handles_caller_only_households():
+    assert PhoneLLMService._household_composition_value("It's just me") == (0, 0)
+    assert PhoneLLMService._household_composition_value("I live alone") == (0, 0)
+    assert PhoneLLMService._household_composition_value(
+        "It is me and my two children"
+    ) == (0, 2)
+    assert (
+        PhoneLLMService._household_composition_value("It's me and my brother") is None
+    )

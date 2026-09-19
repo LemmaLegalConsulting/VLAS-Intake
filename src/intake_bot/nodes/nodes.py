@@ -82,7 +82,7 @@ from intake_bot.nodes.utils import (
     status_helper,
 )
 from intake_bot.nodes.validator import IntakeValidator
-from intake_bot.people import PeopleRegistry
+from intake_bot.people import PeopleRegistry, PersonRecord
 from intake_bot.services.dialpad import (
     REFERRAL,
     SMS,
@@ -895,6 +895,10 @@ def node_record_adverse_parties() -> NodeConfig:
 
 def node_record_domestic_violence() -> NodeConfig:
     return _build_step_node("record_domestic_violence", [record_domestic_violence])
+
+
+def node_record_dv_exclusion() -> NodeConfig:
+    return _build_step_node("record_dv_exclusion", [record_dv_exclusion])
 
 
 def node_record_household_composition() -> NodeConfig:
@@ -1925,8 +1929,78 @@ async def record_domestic_violence(
         is_experiencing=is_experiencing,
     )
 
-    next_node = NodeConfig(node_record_household_composition())
+    next_node = NodeConfig(
+        node_record_dv_exclusion()
+        if is_experiencing
+        else node_record_household_composition()
+    )
     return result, next_node
+
+
+async def record_dv_exclusion(
+    flow_manager: FlowManager,
+    excluded_person_name: str = "",
+    excluded_person_relationship: str = "",
+) -> tuple[IntakeFlowResult | dict[str, Any] | None, NodeConfig | None]:
+    """Record a person excluded from household and income questions.
+
+    The exclusion is optional and only captures an identity the caller
+    volunteers. It never counts toward household size and can only be undone
+    by an explicit caller confirmation in a later household step.
+    """
+    name = excluded_person_name.strip()
+    relationship = excluded_person_relationship.strip()
+    if not name and not relationship:
+        return None, NodeConfig(node_record_household_composition())
+
+    registry = _people_registry(flow_manager)
+    caller = registry.caller_record()
+    if (
+        name
+        and caller is not None
+        and (
+            _normalize_person_name(name) == caller.normalized_name
+            or _normalize_person_name(name) in caller.normalized_name.split()
+        )
+    ):
+        return (
+            IntakeFlowResult(
+                status=Status.ERROR,
+                error="The caller cannot be excluded from their own household.",
+            ).model_dump(exclude_none=True, mode="json"),
+            None,
+        )
+
+    registry.register_dv_excluded(name or relationship, relationship or None)
+    _store_people_registry(flow_manager, registry)
+    return None, NodeConfig(node_record_household_composition())
+
+
+def _dv_excluded_matches(
+    flow_manager: FlowManager, names: list[str]
+) -> list[PersonRecord]:
+    registry = _people_registry(flow_manager)
+    matches = []
+    for name in names:
+        if not isinstance(name, str) or not name.strip():
+            continue
+        record = registry.find_dv_excluded(name)
+        if record is not None and record not in matches:
+            matches.append(record)
+    return matches
+
+
+def _dv_exclusion_error(matches: list[PersonRecord]) -> IntakeFlowResult:
+    names = ", ".join(record.display_name for record in matches)
+    return IntakeFlowResult(
+        status=Status.ERROR,
+        error=(
+            f"Earlier the caller said {names} harmed them and must not be counted "
+            "in the household or asked about income. Ask the caller to confirm "
+            "whether to include that person now. Only if the caller explicitly "
+            "confirms, call the function again with `include_dv_excluded=true`."
+        ),
+    )
 
 
 async def record_household_composition(
@@ -1934,6 +2008,7 @@ async def record_household_composition(
     number_of_other_adults: int,
     number_of_children: int,
     known_members: list[KnownHouseholdMember] | None = None,
+    include_dv_excluded: bool = False,
 ) -> tuple[IntakeFlowResult | dict[str, Any] | None, NodeConfig | None]:
     """Propose household counts and preserve names supplied in the same answer."""
     if (
@@ -1966,6 +2041,14 @@ async def record_household_composition(
         if not member.get("is_caller")
         and _normalize_person_name(member["name"]) != caller_key
     ]
+    dv_matches = _dv_excluded_matches(
+        flow_manager, [member["name"] for member in known_noncaller_members]
+    )
+    if dv_matches and not include_dv_excluded:
+        return (
+            _dv_exclusion_error(dv_matches).model_dump(exclude_none=True, mode="json"),
+            None,
+        )
     if len(known_noncaller_members) > number_of_other_adults + number_of_children:
         return (
             IntakeFlowResult(
@@ -1988,6 +2071,14 @@ async def record_household_composition(
             error="Please provide valid numbers for the number of adults in your household, including yourself (at least 1), and children (0 or more).",
         )
         return result.model_dump(exclude_none=True, mode="json"), None
+
+    if dv_matches:
+        registry = _people_registry(flow_manager)
+        for record in dv_matches:
+            current = registry.find_dv_excluded(record.display_name)
+            if current is not None:
+                registry.include_dv_excluded(current)
+        _store_people_registry(flow_manager, registry)
 
     _store_household_composition_pending(
         flow_manager,
@@ -2057,7 +2148,9 @@ async def confirm_household_composition(
 
 @convert_and_log_result("household_members")
 async def record_household_members(
-    flow_manager: FlowManager, members: list[dict]
+    flow_manager: FlowManager,
+    members: list[dict],
+    include_dv_excluded: bool = False,
 ) -> tuple[IntakeFlowResult | None, NodeConfig | None]:
     if any(
         isinstance(member, dict)
@@ -2142,8 +2235,18 @@ async def record_household_members(
                 None,
             )
 
+    dv_matches = _dv_excluded_matches(
+        flow_manager, [member.name for member in validated_members.root]
+    )
+    if dv_matches and not include_dv_excluded:
+        return _dv_exclusion_error(dv_matches), None
+
     _clear_known_household_members(flow_manager)
     registry = _people_registry(flow_manager)
+    for record in dv_matches:
+        current = registry.find_dv_excluded(record.display_name)
+        if current is not None:
+            registry.include_dv_excluded(current)
     for member in validated_members.root:
         registry.register_household_member(
             name=member.name,
@@ -2447,6 +2550,23 @@ def _income_who_receives_question() -> str:
     return "Which members of your household receive income or benefits?"
 
 
+def _dv_excluded_income_error(
+    flow_manager: FlowManager, name: str
+) -> IntakeFlowResult | None:
+    record = _people_registry(flow_manager).find_dv_excluded(name)
+    if record is None:
+        return None
+    return IntakeFlowResult(
+        status=Status.ERROR,
+        error=(
+            f"Earlier the caller said {record.display_name} harmed them, so that "
+            "person is excluded from household and income questions. Do not ask "
+            "about their income. They can only be included if the caller "
+            "explicitly re-adds them in the household step."
+        ),
+    )
+
+
 def _income_summary_text(flow_manager: FlowManager) -> str:
     interview = load_interview(flow_manager.state)
     if interview is None:
@@ -2527,6 +2647,9 @@ async def record_income_who_receives(
     for name in receivers:
         person_id = _resolve_household_person_id(flow_manager, name)
         if person_id is None:
+            dv_error = _dv_excluded_income_error(flow_manager, name)
+            if dv_error is not None:
+                return dv_error, None
             household_names = ", ".join(name for _, name, _ in household)
             return (
                 IntakeFlowResult(
@@ -2590,6 +2713,9 @@ async def record_income_source(
     if recipient_name.strip():
         resolved = _resolve_household_person_id(flow_manager, recipient_name)
         if resolved is None:
+            dv_error = _dv_excluded_income_error(flow_manager, recipient_name)
+            if dv_error is not None:
+                return dv_error, None
             return (
                 IntakeFlowResult(
                     status=Status.ERROR,
@@ -2838,6 +2964,9 @@ async def record_income_correction(
 
     person_id = _resolve_household_person_id(flow_manager, person_name)
     if person_id is None:
+        dv_error = _dv_excluded_income_error(flow_manager, person_name)
+        if dv_error is not None:
+            return dv_error, None
         return (
             IntakeFlowResult(
                 status=Status.ERROR,
@@ -3268,6 +3397,7 @@ def _intake_node_builders() -> dict[str, Callable[[], NodeConfig]]:
         "record_case_type": node_record_case_type,
         "record_adverse_parties": node_record_adverse_parties,
         "record_domestic_violence": node_record_domestic_violence,
+        "record_dv_exclusion": node_record_dv_exclusion,
         "record_household_composition": node_record_household_composition,
         "record_household_members": node_record_household_members,
         "record_income": node_record_income,

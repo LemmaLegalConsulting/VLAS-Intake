@@ -25,8 +25,14 @@ PersonKind = Literal["individual", "organization"]
 ROLE_CALLER = "caller"
 ROLE_HOUSEHOLD_MEMBER = "household_member"
 ROLE_ADVERSE_PARTY = "adverse_party"
+ROLE_DV_EXCLUDED = "dv_excluded"
 
-_ROLE_ORDER = (ROLE_CALLER, ROLE_HOUSEHOLD_MEMBER, ROLE_ADVERSE_PARTY)
+_ROLE_ORDER = (
+    ROLE_CALLER,
+    ROLE_HOUSEHOLD_MEMBER,
+    ROLE_ADVERSE_PARTY,
+    ROLE_DV_EXCLUDED,
+)
 
 
 def normalize_person_name(name: str) -> str:
@@ -139,6 +145,9 @@ class PeopleRegistry:
             record for record in self._records if record.has_role(ROLE_ADVERSE_PARTY)
         ]
 
+    def dv_excluded_records(self) -> list[PersonRecord]:
+        return [record for record in self._records if record.has_role(ROLE_DV_EXCLUDED)]
+
     def _next_person_index(self) -> int:
         highest = 0
         for record in self._records:
@@ -186,6 +195,9 @@ class PeopleRegistry:
 
     def find_adverse_party(self, name: str) -> PersonRecord | None:
         return self._find_unique(self.adverse_party_records(), name)
+
+    def find_dv_excluded(self, name: str) -> PersonRecord | None:
+        return self._find_unique(self.dv_excluded_records(), name)
 
     def register_caller(
         self,
@@ -293,6 +305,42 @@ class PeopleRegistry:
             existing.phones = [phone for phone in phones if isinstance(phone, dict)]
         existing.add_role(ROLE_ADVERSE_PARTY)
         return existing
+
+    def register_dv_excluded(
+        self, name: str, relationship: str | None = None
+    ) -> PersonRecord:
+        """Record someone excluded from household/income calculations.
+
+        The caller can never be excluded. If the person was previously a
+        household member, the household role is removed so they cannot be
+        counted or asked about income until the caller explicitly includes
+        them again.
+        """
+        caller = self.caller_record()
+        normalized_name = normalize_person_name(name)
+        if caller is not None and (
+            caller.normalized_name == normalized_name
+            or self._matches(caller, normalized_name)
+        ):
+            return caller
+
+        record = self.find_dv_excluded(name)
+        if record is None:
+            record = self.find_household_member(name)
+        if record is None:
+            record = PersonRecord(id=self._new_id(), full_name=name.strip())
+            self._records.append(record)
+        if relationship and relationship.strip():
+            record.relationship = relationship.strip()
+        record.roles = [role for role in record.roles if role != ROLE_HOUSEHOLD_MEMBER]
+        record.is_caller = False
+        record.add_role(ROLE_DV_EXCLUDED)
+        return record
+
+    def include_dv_excluded(self, record: PersonRecord) -> None:
+        """Explicitly re-include an excluded person in the household."""
+        record.roles = [role for role in record.roles if role != ROLE_DV_EXCLUDED]
+        record.add_role(ROLE_HOUSEHOLD_MEMBER)
 
     def link(self, person: PersonRecord, other: PersonRecord) -> None:
         if person.id == other.id:

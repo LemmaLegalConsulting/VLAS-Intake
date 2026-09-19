@@ -190,3 +190,59 @@ def test_person_record_requires_kind_consistency():
 
     assert record.display_name == "Acme Property LLC"
     assert record.normalized_name == "acme property llc"
+
+
+def test_dv_excluded_person_is_not_a_household_member():
+    registry = _caller_registry()
+
+    excluded = registry.register_dv_excluded("Tommy Vance", "brother")
+
+    assert excluded.has_role("dv_excluded") is True
+    assert excluded.has_role("household_member") is False
+    assert registry.household_member_names() == ["Victoria Lynn Rodriguez"]
+    assert registry.dv_excluded_records() == [excluded]
+    assert registry.find_dv_excluded("Tommy Vance") is excluded
+    assert registry.find_household_member("Tommy Vance") is None
+    assert registry.to_household_members() == [
+        {
+            "name": "Victoria Lynn Rodriguez",
+            "relationship": "self",
+            "is_caller": True,
+        }
+    ]
+
+
+def test_dv_excluded_record_survives_state_round_trip():
+    registry = _caller_registry()
+    registry.register_dv_excluded("Tommy Vance", "brother")
+
+    restored = PeopleRegistry.from_state({"people": registry.to_state()})
+
+    excluded = restored.find_dv_excluded("Tommy Vance")
+    assert excluded is not None
+    assert excluded.relationship == "brother"
+    assert excluded.has_role("dv_excluded") is True
+
+
+def test_include_dv_excluded_restores_household_membership():
+    registry = _caller_registry()
+    excluded = registry.register_dv_excluded("Tommy Vance", "brother")
+
+    registry.include_dv_excluded(excluded)
+
+    assert excluded.has_role("dv_excluded") is False
+    assert excluded.has_role("household_member") is True
+    assert registry.household_member_names() == [
+        "Victoria Lynn Rodriguez",
+        "Tommy Vance",
+    ]
+
+
+def test_register_dv_excluded_does_not_exclude_caller():
+    registry = _caller_registry()
+
+    record = registry.register_dv_excluded("Victoria Rodriguez", "self")
+
+    caller = registry.caller_record()
+    assert record is caller
+    assert record.has_role("dv_excluded") is False

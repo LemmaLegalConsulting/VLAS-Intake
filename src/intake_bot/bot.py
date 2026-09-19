@@ -1,3 +1,4 @@
+import ast
 import asyncio
 import json
 import re
@@ -737,6 +738,93 @@ class PhoneLLMService(OpenAILLMService):
     _phone_llm_active_tool_names: frozenset[str] = frozenset()
     _phone_llm_opening_pending: bool = False
     _telemetry: Any = None
+    _markup_context: LLMContext | None = None
+    _markup_buffer: str = ""
+    _MARKUP_MARKERS: ClassVar[tuple[str, ...]] = (
+        "<tool_call",
+        "<|tool_call",
+        "<start_function_call",
+    )
+    _QWEN_FUNCTION_RE: ClassVar[re.Pattern[str]] = re.compile(
+        r"<function=([\w.\-]+)>(.*?)</function>", re.DOTALL
+    )
+    _QWEN_PARAMETER_RE: ClassVar[re.Pattern[str]] = re.compile(
+        r"<parameter=([\w.\-]+)>(.*?)</parameter>", re.DOTALL
+    )
+    _INLINE_CALL_RE: ClassVar[re.Pattern[str]] = re.compile(
+        r"call:([\w.\-]+)\s*(\{.*?\})", re.DOTALL
+    )
+    _DID_NOT_CATCH_PROMPT: ClassVar[str] = (
+        "Sorry, I didn't catch that. Could you say that again?"
+    )
+    _DV_EXCLUSION_DECLINE_RE: ClassVar[re.Pattern[str]] = re.compile(
+        r"^(?:no|nope|nah|nobody|no one)\b"
+        r"|\b(?:doesn'?t|does not|didn'?t|did not)\s+live\b"
+        r"|\bnot\s+with\s+me\b"
+        r"|\b(?:rather\s+not|prefer\s+not|skip)\b"
+    )
+    _RELATIONSHIP_WORDS: ClassVar[frozenset[str]] = frozenset(
+        {
+            "husband",
+            "wife",
+            "spouse",
+            "partner",
+            "boyfriend",
+            "girlfriend",
+            "fiance",
+            "fiancee",
+            "ex",
+            "brother",
+            "sister",
+            "stepbrother",
+            "stepsister",
+            "son",
+            "daughter",
+            "stepson",
+            "stepdaughter",
+            "child",
+            "kid",
+            "baby",
+            "mother",
+            "father",
+            "stepmother",
+            "stepfather",
+            "grandmother",
+            "grandfather",
+            "aunt",
+            "uncle",
+            "cousin",
+            "nephew",
+            "niece",
+            "roommate",
+            "friend",
+        }
+    )
+    _RELATIONSHIP_RE: ClassVar[re.Pattern[str]] = re.compile(
+        r"\bmy\s+(?P<rel>(?:(?:"
+        + "|".join(sorted(_RELATIONSHIP_WORDS, key=len, reverse=True))
+        + r")\s*)+)",
+        re.IGNORECASE,
+    )
+    _DV_EXCLUSION_STOPWORDS: ClassVar[frozenset[str]] = frozenset(
+        {
+            "yes",
+            "yeah",
+            "yep",
+            "no",
+            "nope",
+            "nah",
+            "ok",
+            "okay",
+            "sure",
+            "maybe",
+            "none",
+            "nobody",
+            "nothing",
+            "skip",
+            "pass",
+        }
+    )
     _GLOBAL_REPEAT_PHRASES: ClassVar[frozenset[str]] = frozenset(
         {
             "repeat",
@@ -2359,6 +2447,13 @@ class PhoneLLMService(OpenAILLMService):
             )
         ):
             adults = 0
+            if children is None and not re.search(
+                r"\b(?:brother|sister|mother|father|mom|dad|husband|wife|spouse|"
+                r"son|daughter|child|kid|children|family|parent|adult|uncle|aunt|"
+                r"cousin|nephew|niece|grandmother|grandfather)\b",
+                normalized,
+            ):
+                children = 0
         if adults is None and re.search(r"\blive\s+alone\b", normalized):
             adults = 0
             if children is None:
@@ -2611,6 +2706,16 @@ class PhoneLLMService(OpenAILLMService):
             if receivers is not None:
                 return "record_income_who_receives", receivers
 
+        if "record_dv_exclusion" in tools and not self._function_call_after_last_caller(
+            context, "record_dv_exclusion"
+        ):
+            normalized = self._normalize_spoken_text(user_content)
+            if self._DV_EXCLUSION_DECLINE_RE.search(normalized):
+                return "record_dv_exclusion", {}
+            exclusion = self._dv_exclusion_value(user_content)
+            if exclusion is not None:
+                return "record_dv_exclusion", exclusion
+
         if (
             "record_income_source" in tools
             and not self._function_call_after_last_caller(
@@ -2800,6 +2905,207 @@ class PhoneLLMService(OpenAILLMService):
         recorder = self._telemetry
         if isinstance(recorder, TelemetryRecorder):
             recorder.record_extraction(source, tool)
+
+    async def _push_llm_text(self, text: str) -> None:
+        """Stream text, but hold back unparsed tool-call markup.
+
+        PhoneLLM occasionally emits its native ``call:name{...}`` tool syntax
+        (sometimes wrapped in pipe-delimited tags) instead of the qwen3_coder
+        XML the server parser expects. Those blocks arrive as ordinary content
+        chunks, so without this guard they would be spoken to the caller.
+        """
+        if self._markup_context is None:
+            await super()._push_llm_text(text)
+            return
+        if self._markup_buffer:
+            self._markup_buffer += text
+            return
+        start = self._find_markup_start(text)
+        if start is None:
+            await super()._push_llm_text(text)
+            return
+        if start > 0:
+            await super()._push_llm_text(text[:start])
+        self._markup_buffer = text[start:]
+
+    @classmethod
+    def _find_markup_start(cls, text: str) -> int | None:
+        indexes = [
+            index for marker in cls._MARKUP_MARKERS if (index := text.find(marker)) >= 0
+        ]
+        return min(indexes) if indexes else None
+
+    async def _process_context_with_markup_fallback(self, context: LLMContext) -> None:
+        """Run inference and recover tool calls that arrived as text markup."""
+        self._markup_context = context
+        self._markup_buffer = ""
+        try:
+            await super()._process_context(context)
+        finally:
+            buffer = self._markup_buffer
+            self._markup_context = None
+            self._markup_buffer = ""
+
+        if not buffer:
+            return
+
+        parsed = self._parse_streamed_tool_call(buffer, context)
+        if parsed is not None:
+            name, arguments = parsed
+            active_tools = set(self._tools_by_name(context)) | set(
+                getattr(self, "_phone_llm_active_tool_names", frozenset())
+            )
+            if name in active_tools:
+                logger.info("PhoneLLM recovered unparsed tool-call markup for {}", name)
+                await self.run_function_calls(
+                    [
+                        FunctionCallFromLLM(
+                            context=context,
+                            tool_call_id=f"phone-markup-{uuid.uuid4().hex[:8]}",
+                            function_name=name,
+                            arguments=arguments,
+                        )
+                    ]
+                )
+                return
+
+        logger.warning(
+            "PhoneLLM emitted unparseable tool-call markup; requesting a repeat"
+        )
+        repair = self._opening_prompt(context) or self._DID_NOT_CATCH_PROMPT
+        await super()._push_llm_text(repair)
+
+    @classmethod
+    def _parse_streamed_tool_call(
+        cls, text: str, context: LLMContext
+    ) -> tuple[str, dict[str, Any]] | None:
+        tools = cls._tools_by_name(context)
+        function_match = cls._QWEN_FUNCTION_RE.search(text)
+        if function_match is not None:
+            name = function_match.group(1)
+            properties = cls._tool_properties(tools, name)
+            arguments: dict[str, Any] = {}
+            for parameter_match in cls._QWEN_PARAMETER_RE.finditer(
+                function_match.group(2)
+            ):
+                key = parameter_match.group(1)
+                raw_value = parameter_match.group(2).strip("\n")
+                arguments[key] = cls._coerce_tool_argument(
+                    raw_value, properties.get(key)
+                )
+            return name, arguments
+
+        inline_match = cls._INLINE_CALL_RE.search(text)
+        if inline_match is not None:
+            name = inline_match.group(1)
+            properties = cls._tool_properties(tools, name)
+            inline_arguments = cls._parse_inline_arguments(
+                inline_match.group(2), properties
+            )
+            if inline_arguments is not None:
+                return name, inline_arguments
+        return None
+
+    @staticmethod
+    def _tool_properties(tools: dict[str, Any], name: str) -> dict[str, Any]:
+        tool = tools.get(name)
+        properties = getattr(tool, "properties", None)
+        return properties if isinstance(properties, dict) else {}
+
+    @classmethod
+    def _parse_inline_arguments(
+        cls, args_text: str, properties: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        candidate = args_text.strip()
+        if not candidate.startswith("{"):
+            candidate = "{" + candidate + "}"
+        quoted = re.sub(r"([{, ]\s*)([A-Za-z_][\w.\-]*)\s*:", r'\1"\2":', candidate)
+        quoted = re.sub(r"\btrue\b", "True", quoted)
+        quoted = re.sub(r"\bfalse\b", "False", quoted)
+        quoted = re.sub(r"\bnull\b", "None", quoted)
+        try:
+            parsed = ast.literal_eval(quoted)
+        except (ValueError, SyntaxError):
+            return None
+        if not isinstance(parsed, dict):
+            return None
+        return {
+            str(key): cls._coerce_tool_argument(value, properties.get(str(key)))
+            for key, value in parsed.items()
+        }
+
+    @classmethod
+    def _coerce_tool_argument(cls, value: Any, schema: dict[str, Any] | None) -> Any:
+        if schema is None:
+            return cls._best_effort_literal(value) if isinstance(value, str) else value
+        type_name = str(schema.get("type", "")).strip().lower()
+        if not isinstance(value, str):
+            return value
+        stripped = value.strip()
+        if type_name in {"boolean", "bool"}:
+            return stripped.lower() in {"true", "1", "yes"}
+        if type_name.startswith(("int", "uint")):
+            try:
+                return int(float(stripped))
+            except ValueError:
+                return stripped
+        if type_name.startswith(("num", "float")):
+            try:
+                return float(stripped)
+            except ValueError:
+                return stripped
+        if type_name in {"array", "object"} or type_name.startswith(("list", "dict")):
+            return cls._best_effort_literal(stripped)
+        return stripped
+
+    @staticmethod
+    def _best_effort_literal(value: str) -> Any:
+        try:
+            return json.loads(value)
+        except (TypeError, json.JSONDecodeError):
+            pass
+        try:
+            return ast.literal_eval(value)
+        except (ValueError, SyntaxError):
+            return value
+
+    @classmethod
+    def _dv_exclusion_value(cls, content: str) -> dict[str, str] | None:
+        """Extract an excluded person's name and relationship from a short answer."""
+        text = content.strip().rstrip(".!?")
+        if not text:
+            return None
+        relationship = ""
+        remainder = text
+        relationship_match = cls._RELATIONSHIP_RE.search(text)
+        if relationship_match is not None:
+            relationship = " ".join(relationship_match.group("rel").split())
+            remainder = (
+                text[: relationship_match.start()]
+                + " "
+                + text[relationship_match.end() :]
+            ).strip()
+        name_words = [
+            word
+            for word in re.findall(r"\b[A-Z][a-z'\-]+\b", remainder)
+            if word.casefold() not in cls._DV_EXCLUSION_STOPWORDS
+        ]
+        name = " ".join(name_words[:2])
+        if not name and not relationship:
+            stripped = remainder.strip(" ,")
+            if (
+                stripped
+                and len(stripped.split()) <= 2
+                and stripped.casefold() not in cls._DV_EXCLUSION_STOPWORDS
+            ):
+                return {"excluded_person_name": stripped}
+            return None
+        result: dict[str, str] = {}
+        if name:
+            result["excluded_person_name"] = name
+        if relationship:
+            result["excluded_person_relationship"] = relationship
+        return result or None
 
     def _opening_prompt(self, context: LLMContext) -> str | None:
         for message in reversed(context.get_messages()):
@@ -3169,7 +3475,7 @@ class PhoneLLMService(OpenAILLMService):
                     break
                 opening_messages.append(message)
             context = LLMContext(messages=opening_messages, tools=[])
-            await super()._process_context(context)
+            await self._process_context_with_markup_fallback(context)
             return
 
         service_area_response = self._service_area_tool_response(context)
@@ -3231,7 +3537,7 @@ class PhoneLLMService(OpenAILLMService):
                 if missing_count_prompt is not None:
                     await self._push_llm_text(missing_count_prompt)
                     return
-            await super()._process_context(context)
+            await self._process_context_with_markup_fallback(context)
             return
 
         function_name, arguments = deterministic_request
