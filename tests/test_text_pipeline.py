@@ -12,9 +12,11 @@ from pipecat.services.openai.llm import OpenAILLMService
 from intake_bot.bot import PhoneLLMService
 from intake_bot.nodes.nodes import (
     NodeDependencies,
+    node_income_source,
     node_record_address,
     node_record_domestic_violence,
     node_record_language,
+    node_record_phone_number,
     node_record_phone_type,
     node_record_service_area,
     node_start,
@@ -47,6 +49,41 @@ class DelayedValidator(FakeValidator):
     async def check_service_area(self, *, location: str) -> dict[str, Any]:
         await asyncio.sleep(0.02)
         return await super().check_service_area(location=location)
+
+
+class ConversationalServiceAreaValidator:
+    def __init__(self):
+        self.calls: list[str] = []
+
+    async def check_service_area(self, *, location: str) -> dict[str, Any]:
+        self.calls.append(location)
+        normalized = location.strip().casefold()
+        if normalized == "amelia":
+            return {
+                "outcome": "suggested",
+                "canonical_name": "Amelia County",
+                "fips": None,
+                "is_eligible": None,
+                "candidates": ["Amelia County"],
+                "match_type": "bare_name",
+            }
+        if normalized == "amelia county":
+            return {
+                "outcome": "exact_match",
+                "canonical_name": "Amelia County",
+                "fips": 51007,
+                "is_eligible": True,
+                "candidates": [],
+                "match_type": "canonical",
+            }
+        return {
+            "outcome": "unresolved_service_area",
+            "canonical_name": None,
+            "fips": None,
+            "is_eligible": None,
+            "candidates": [],
+            "match_type": None,
+        }
 
 
 class NonWaitingScriptedLLMService(ScriptedLLMService):
@@ -609,6 +646,50 @@ async def test_phone_llm_extracts_positive_income_without_remote_inference():
 
 
 @pytest.mark.asyncio
+async def test_phone_llm_opens_existing_phone_confirmation():
+    llm = PhoneLLMService(
+        api_key="test-key",
+        base_url="http://127.0.0.1:9/v1",
+    )
+
+    async with TextSession(
+        llm=llm,
+        initial_node=node_record_phone_number("+18665345243"),
+        caller_phone_number="+18665345243",
+        call_id="text-phone-number-opening",
+    ) as session:
+        initial = await session.start()
+
+    assert initial.assistant_text == (
+        "Please say yes or no. I have your phone number as eight six six, five three four, five two four three. Is that correct?",
+    )
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_opens_phone_type_question_with_choices():
+    llm = PhoneLLMService(
+        api_key="test-key",
+        base_url="http://127.0.0.1:9/v1",
+    )
+
+    async with TextSession(
+        llm=llm,
+        initial_node=node_record_phone_type("+18665345243"),
+        caller_phone_number="+18665345243",
+        call_id="text-phone-type-opening",
+    ) as session:
+        initial = await session.start()
+        unclear = await session.send_user_turn("I am not sure")
+
+    assert initial.assistant_text == (
+        "What type of phone number is this: mobile, home, work, or other?",
+    )
+    assert unclear.assistant_text == (
+        "Please choose one: mobile, home, work, or other.",
+    )
+
+
+@pytest.mark.asyncio
 async def test_phone_llm_handles_phone_type_without_remote_inference():
     llm = PhoneLLMService(
         api_key="test-key",
@@ -625,6 +706,60 @@ async def test_phone_llm_handles_phone_type_without_remote_inference():
         turn = await session.send_user_turn("It's a mobile.")
 
     assert turn.current_node == "record_name"
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_service_area_suggests_bare_name_and_accepts_confirmation():
+    llm = PhoneLLMService(
+        api_key="test-key",
+        base_url="http://127.0.0.1:9/v1",
+    )
+    validator = ConversationalServiceAreaValidator()
+    dependencies = NodeDependencies(validator=validator, sms_service=FakeSMS())
+
+    async with TextSession(
+        llm=llm,
+        node_dependencies=dependencies,
+        initial_node=node_record_service_area(),
+        call_id="text-service-area-suggestion",
+    ) as session:
+        await session.start()
+        suggestion = await session.send_user_turn("Amelia")
+        confirmed = await session.send_user_turn("Yes")
+
+    assert "Amelia County" in " ".join(suggestion.assistant_text)
+    assert suggestion.current_node == "record_service_area"
+    assert confirmed.current_node == "record_case_type"
+    assert confirmed.state["service_area"]["location"] == "Amelia County"
+    assert validator.calls == ["Amelia", "Amelia County"]
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_service_area_stops_retrying_unresolved_locations():
+    llm = PhoneLLMService(
+        api_key="test-key",
+        base_url="http://127.0.0.1:9/v1",
+    )
+    validator = ConversationalServiceAreaValidator()
+    dependencies = NodeDependencies(validator=validator, sms_service=FakeSMS())
+
+    async with TextSession(
+        llm=llm,
+        node_dependencies=dependencies,
+        initial_node=node_record_service_area(),
+        call_id="text-service-area-unresolved",
+    ) as session:
+        await session.start()
+        first = await session.send_user_turn("Somewhere else")
+        second = await session.send_user_turn("Still somewhere else")
+        referral = await session.send_user_turn("by phone")
+
+    assert first.current_node == "record_service_area"
+    assert second.current_node == "service_area_unresolved"
+    assert "referral information" in " ".join(second.assistant_text).lower()
+    assert referral.current_node is not None
+    assert session.finished
+    assert validator.calls == ["Somewhere else", "Still somewhere else"]
 
 
 @pytest.mark.asyncio
@@ -753,3 +888,250 @@ async def test_text_session_handles_language_prompt_and_tts_switch_frames():
     assert len(initial.assistant_text) == 2
     assert turn.state["language"] == {"language": "English"}
     assert turn.assistant_text
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_extracts_guided_income_receivers_without_remote_inference():
+    llm = PhoneLLMService(
+        api_key="test-key",
+        base_url="http://127.0.0.1:9/v1",
+    )
+    llm._phone_llm_active_tool_names = frozenset({"record_income_who_receives"})
+    llm.run_function_calls = AsyncMock()
+    state = {
+        "household_members": {
+            "members": [
+                {"name": "Victoria Lynn Rodriguez", "is_caller": True},
+                {"name": "Michael", "is_caller": False},
+                {"name": "Sophie", "is_caller": False},
+            ]
+        }
+    }
+
+    await llm._process_context(
+        LLMContext(
+            messages=[
+                {"role": "developer", "content": json.dumps(state)},
+                {
+                    "role": "user",
+                    "content": "Victoria and Michael receive income",
+                },
+            ]
+        )
+    )
+
+    function_call = llm.run_function_calls.await_args.args[0][0]
+    assert function_call.function_name == "record_income_who_receives"
+    assert function_call.arguments == {
+        "receivers": ["Victoria Lynn Rodriguez", "Michael"]
+    }
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_recognizes_no_one_receives_income():
+    llm = PhoneLLMService(
+        api_key="test-key",
+        base_url="http://127.0.0.1:9/v1",
+    )
+    llm._phone_llm_active_tool_names = frozenset({"record_income_who_receives"})
+    llm.run_function_calls = AsyncMock()
+    state = {
+        "household_members": {
+            "members": [{"name": "Victoria Rodriguez", "is_caller": True}]
+        }
+    }
+
+    await llm._process_context(
+        LLMContext(
+            messages=[
+                {"role": "developer", "content": json.dumps(state)},
+                {"role": "user", "content": "No one in my household has income."},
+            ]
+        )
+    )
+
+    function_call = llm.run_function_calls.await_args.args[0][0]
+    assert function_call.function_name == "record_income_who_receives"
+    assert function_call.arguments == {"receivers": [], "no_one_receives": True}
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_extracts_guided_income_packet_without_remote_inference():
+    llm = PhoneLLMService(
+        api_key="test-key",
+        base_url="http://127.0.0.1:9/v1",
+    )
+    llm._phone_llm_active_tool_names = frozenset({"record_income_source"})
+    llm.run_function_calls = AsyncMock()
+    state = {
+        "household_members": {
+            "members": [{"name": "Victoria Rodriguez", "is_caller": True}]
+        }
+    }
+
+    await llm._process_context(
+        LLMContext(
+            messages=[
+                {"role": "developer", "content": json.dumps(state)},
+                {"role": "user", "content": "I get $1,200 a month from my job."},
+            ]
+        )
+    )
+
+    function_call = llm.run_function_calls.await_args.args[0][0]
+    assert function_call.function_name == "record_income_source"
+    assert function_call.arguments == {
+        "category": "Employment",
+        "amount": 1200,
+        "period": "Monthly",
+    }
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_asks_social_security_clarification_before_recording():
+    llm = PhoneLLMService(
+        api_key="test-key",
+        base_url="http://127.0.0.1:9/v1",
+    )
+    llm._phone_llm_active_tool_names = frozenset({"record_income_source"})
+    llm.run_function_calls = AsyncMock()
+    llm._push_llm_text = AsyncMock()
+    state = {
+        "household_members": {
+            "members": [{"name": "Victoria Rodriguez", "is_caller": True}]
+        }
+    }
+
+    await llm._process_context(
+        LLMContext(
+            messages=[
+                {"role": "developer", "content": json.dumps(state)},
+                {"role": "user", "content": "I get Social Security, $800 a month."},
+            ]
+        )
+    )
+
+    llm.run_function_calls.assert_not_awaited()
+    llm._push_llm_text.assert_awaited_once_with(
+        "Is that Social Security retirement, disability, or SSI?"
+    )
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_combines_social_security_clarification_answer():
+    llm = PhoneLLMService(
+        api_key="test-key",
+        base_url="http://127.0.0.1:9/v1",
+    )
+    llm._phone_llm_active_tool_names = frozenset({"record_income_source"})
+    llm.run_function_calls = AsyncMock()
+    state = {
+        "household_members": {
+            "members": [{"name": "Victoria Rodriguez", "is_caller": True}]
+        }
+    }
+
+    await llm._process_context(
+        LLMContext(
+            messages=[
+                {"role": "developer", "content": json.dumps(state)},
+                {"role": "user", "content": "I get Social Security, $800 a month."},
+                {
+                    "role": "assistant",
+                    "content": "Is that Social Security retirement, disability, or SSI?",
+                },
+                {"role": "user", "content": "Retirement."},
+            ]
+        )
+    )
+
+    function_call = llm.run_function_calls.await_args.args[0][0]
+    assert function_call.function_name == "record_income_source"
+    assert function_call.arguments == {
+        "category": "Social Security Retirement",
+        "amount": 800,
+        "period": "Monthly",
+    }
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_handles_guided_boolean_tools_without_remote_inference():
+    llm = PhoneLLMService(
+        api_key="test-key",
+        base_url="http://127.0.0.1:9/v1",
+    )
+
+    for tool_name, argument_name in (
+        ("record_income_more", "has_more"),
+        ("confirm_income_no_other", "confirmed"),
+        ("confirm_income_summary", "confirmed"),
+        ("record_assets_presence", "has_countable_assets"),
+    ):
+        llm._phone_llm_active_tool_names = frozenset({tool_name})
+        llm.run_function_calls = AsyncMock()
+
+        await llm._process_context(
+            LLMContext(messages=[{"role": "user", "content": "No."}])
+        )
+
+        function_call = llm.run_function_calls.await_args.args[0][0]
+        assert function_call.function_name == tool_name
+        assert function_call.arguments == {argument_name: False}
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_repeats_current_question_without_remote_inference():
+    llm = PhoneLLMService(
+        api_key="test-key",
+        base_url="http://127.0.0.1:9/v1",
+    )
+
+    async with TextSession(
+        llm=llm,
+        initial_node=node_record_domestic_violence(),
+        call_id="text-phone-repeat",
+    ) as session:
+        initial = await session.start()
+        repeated = await session.send_user_turn("Can you repeat that?")
+
+    assert repeated.current_node == "record_domestic_violence"
+    assert repeated.assistant_text == initial.assistant_text
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_stops_call_when_caller_says_stop():
+    llm = PhoneLLMService(
+        api_key="test-key",
+        base_url="http://127.0.0.1:9/v1",
+    )
+
+    async with TextSession(
+        llm=llm,
+        initial_node=node_record_domestic_violence(),
+        call_id="text-phone-stop",
+    ) as session:
+        await session.start()
+        await session.send_user_turn("Stop.")
+
+    assert session.finished
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_opens_localized_guided_question():
+    llm = PhoneLLMService(
+        api_key="test-key",
+        base_url="http://127.0.0.1:9/v1",
+    )
+    question = (
+        "¿Qué ingresos o beneficios recibe Michael, y cuánto y con qué frecuencia?"
+    )
+
+    async with TextSession(
+        llm=llm,
+        initial_node=node_income_source(question),
+        call_id="text-phone-guided-spanish",
+    ) as session:
+        session.flow_manager.state["language"] = {"language": "Spanish"}
+        initial = await session.start()
+
+    assert initial.assistant_text == (question,)

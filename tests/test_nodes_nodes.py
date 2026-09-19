@@ -39,6 +39,7 @@ from intake_bot.nodes.nodes import (
     record_assets_investments,
     record_assets_list,
     record_assets_other_property,
+    record_assets_presence,
     record_assets_receives_benefits,
     record_case_type,
     record_citizenship,
@@ -3609,3 +3610,180 @@ async def test_cancellation_restores_state_and_propagates(flow_manager):
     with pytest.raises(asyncio.CancelledError):
         await cancel_handler(flow_manager)
     assert flow_manager.state["cancel_key"] == {"original": True}
+
+
+@pytest.mark.asyncio
+async def test_record_name_registers_caller_identity(flow_manager):
+    await record_name(flow_manager, "Victoria", "Lynn", "Rodriguez")
+
+    people = flow_manager.state["people"]["people"]
+    assert people[0]["id"] == "person-1"
+    assert people[0]["full_name"] == "Victoria Lynn Rodriguez"
+    assert people[0]["roles"] == ["caller", "household_member"]
+    assert people[0]["is_caller"] is True
+
+
+@pytest.mark.asyncio
+async def test_record_adverse_parties_registers_party_identities(flow_manager):
+    adverse_parties = [{"organization_name": "Acme Property LLC"}]
+
+    _, _ = await record_adverse_parties(
+        flow_manager, adverse_parties, optional_details_confirmed=False
+    )
+    _, _ = await record_adverse_parties(
+        flow_manager, adverse_parties, optional_details_confirmed=True
+    )
+
+    people = flow_manager.state["people"]["people"]
+    assert people[0]["kind"] == "organization"
+    assert people[0]["organization_name"] == "Acme Property LLC"
+    assert people[0]["roles"] == ["adverse_party"]
+
+
+@pytest.mark.asyncio
+async def test_household_roster_links_explicit_adverse_party_identity(
+    flow_manager, patch_validator
+):
+    flow_manager.state.update(
+        {
+            "names": {
+                "names": [{"first": "Jack", "last": "Adamson", "type": "Legal Name"}]
+            },
+            "household_composition": {
+                "number_of_adults": 2,
+                "number_of_children": 0,
+            },
+        }
+    )
+    adverse_parties = [{"first": "Betty", "last": "Smith"}]
+    await record_adverse_parties(flow_manager, adverse_parties)
+    await record_adverse_parties(
+        flow_manager, adverse_parties, optional_details_confirmed=True
+    )
+
+    await record_household_members(
+        flow_manager,
+        [
+            {"name": "Jack Adamson", "relationship": "self", "is_caller": True},
+            {
+                "name": "Betty Smith",
+                "relationship": "sister",
+                "is_caller": False,
+                "adverse_party_name": "Betty Smith",
+            },
+        ],
+    )
+
+    people = flow_manager.state["people"]["people"]
+    household = next(
+        person
+        for person in people
+        if person["full_name"] == "Betty Smith"
+        and "household_member" in person["roles"]
+    )
+    adverse = next(
+        person
+        for person in people
+        if person["full_name"] == "Betty Smith" and "adverse_party" in person["roles"]
+    )
+    assert household["id"] != adverse["id"]
+    assert adverse["id"] in household["linked_person_ids"]
+    assert household["id"] in adverse["linked_person_ids"]
+    assert flow_manager.state["household_members"]["members"][1] == {
+        "name": "Betty Smith",
+        "relationship": "sister",
+        "is_caller": False,
+        "adverse_party_name": "Betty Smith",
+    }
+
+
+@pytest.mark.asyncio
+async def test_record_household_members_keeps_registry_in_sync(flow_manager):
+    flow_manager.state.update(
+        {
+            "names": {
+                "names": [{"first": "Jack", "last": "Adamson", "type": "Legal Name"}]
+            },
+            "household_composition": {
+                "number_of_adults": 1,
+                "number_of_children": 1,
+            },
+        }
+    )
+
+    await record_household_members(
+        flow_manager,
+        [
+            {"name": "Jack Adamson", "relationship": "self", "is_caller": True},
+            {"name": "Mia Adamson", "relationship": "daughter", "is_caller": False},
+        ],
+    )
+
+    people = flow_manager.state["people"]["people"]
+    assert [person["full_name"] for person in people] == [
+        "Jack Adamson",
+        "Mia Adamson",
+    ]
+    assert people[0]["is_caller"] is True
+
+
+@pytest.mark.asyncio
+async def test_assets_presence_with_no_assets_commits_empty_eligible_list(flow_manager):
+    result, next_node = await record_assets_presence(flow_manager, False)
+
+    assert result["status"] == Status.SUCCESS
+    assert result["is_eligible"] is True
+    assert result["listing"] == []
+    assert result["total_value"] == 0
+    assert flow_manager.state["assets"]["is_eligible"] is True
+    assert flow_manager.state["assets"]["listing"] == []
+    assert "record_citizenship_prompt" in next_node
+
+
+@pytest.mark.asyncio
+async def test_assets_presence_with_assets_routes_to_benefits_question(flow_manager):
+    result, next_node = await record_assets_presence(flow_manager, True)
+
+    assert result is None
+    assert "assets" not in flow_manager.state
+    assert "record_assets_receives_benefits_prompt" in next_node
+
+
+def test_guided_intake_enabled_prefers_per_call_override(flow_manager, monkeypatch):
+    from intake_bot.nodes.nodes import guided_intake_enabled
+
+    monkeypatch.setenv("GUIDED_INTAKE_ENABLED", "true")
+    assert guided_intake_enabled(flow_manager) is True
+
+    flow_manager.state["_guided_intake"] = False
+    assert guided_intake_enabled(flow_manager) is False
+
+
+def test_guided_income_questions_localize_for_spanish(flow_manager):
+    from intake_bot.nodes.nodes import (
+        _income_more_question,
+        _income_source_question,
+        _income_who_receives_question,
+    )
+
+    flow_manager.state["language"] = {"language": "Spanish"}
+    flow_manager.state["household_members"] = {
+        "members": [
+            {"name": "Victoria Rodriguez", "is_caller": True},
+            {"name": "Michael", "is_caller": False},
+        ]
+    }
+
+    caller_question = _income_source_question(flow_manager, "Victoria Rodriguez")
+    member_question = _income_source_question(flow_manager, "Michael")
+
+    assert caller_question.startswith("¿Qué ingresos o beneficios recibe usted")
+    assert member_question == (
+        "¿Qué ingresos o beneficios recibe Michael, y cuánto y con qué frecuencia?"
+    )
+    assert _income_more_question(flow_manager, "Michael").startswith(
+        "¿Recibe Michael algún otro ingreso"
+    )
+    assert _income_who_receives_question(flow_manager).startswith(
+        "¿Qué miembros de su hogar"
+    )

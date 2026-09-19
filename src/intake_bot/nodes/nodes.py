@@ -26,6 +26,23 @@ from pipecat.services.deepgram.tts import DeepgramTTSService
 from pipecat.transcriptions.language import Language
 from pydantic import ValidationError
 
+from intake_bot.guided_income import (
+    add_entry,
+    advance_recipient,
+    apply_correction,
+    clear_interview,
+    current_recipient_id,
+    format_summary,
+    has_any_positive_income,
+    load_interview,
+    mark_no_income,
+    recipient_entries,
+    remaining_member_ids,
+    start_interview,
+    summary_sentences,
+    to_income_listing,
+    unmark_no_income,
+)
 from intake_bot.models.intake_flow_result import (
     AddressResult,
     AdversePartiesResult,
@@ -55,6 +72,7 @@ from intake_bot.models.validator import (
     CallerNames,
     HouseholdIncome,
     HouseholdMembers,
+    IncomeDetail,
     PhoneTypeCaller,
 )
 from intake_bot.nodes.utils import (
@@ -64,13 +82,15 @@ from intake_bot.nodes.utils import (
     status_helper,
 )
 from intake_bot.nodes.validator import IntakeValidator
+from intake_bot.people import PeopleRegistry
 from intake_bot.services.dialpad import (
     REFERRAL,
     SMS,
     ReferralContent,
 )
 from intake_bot.services.phonenumber import phone_number_is_valid
-from intake_bot.utils.ev import get_deepgram_tts_voices, get_ev
+from intake_bot.telemetry import get_telemetry
+from intake_bot.utils.ev import ev_is_true, get_deepgram_tts_voices, get_ev
 from intake_bot.utils.node_prompts import NodePrompts
 
 prompts = NodePrompts()
@@ -97,6 +117,7 @@ def _node_dependencies(flow_manager: FlowManager) -> NodeDependencies:
 
 
 _ADVERSE_PARTIES_FOLLOW_UP_KEY = "_adverse_parties_follow_up_requested"
+GUIDED_INTAKE_STATE_KEY = "_guided_intake"
 _HOUSEHOLD_COMPOSITION_PENDING_KEY = "_pending_household_composition"
 _HOUSEHOLD_MEMBERS_KNOWN_KEY = "household_members_known"
 _SERVICE_AREA_PENDING_KEY = "_pending_service_area"
@@ -293,6 +314,34 @@ def _known_household_members_with_caller(
     return members
 
 
+def _people_registry(flow_manager: FlowManager) -> PeopleRegistry:
+    return PeopleRegistry.from_state(flow_manager.state)
+
+
+def _store_people_registry(flow_manager: FlowManager, registry: PeopleRegistry) -> None:
+    flow_manager.state[PeopleRegistry.STATE_KEY] = registry.to_state()
+
+
+def _register_household_roster(
+    flow_manager: FlowManager, known_members: list[dict[str, Any]]
+) -> PeopleRegistry:
+    """Register the caller and any volunteered household names in the registry."""
+    registry = _people_registry(flow_manager)
+    for member in known_members:
+        registry.register_household_member(
+            name=member["name"],
+            relationship=member.get("relationship"),
+            is_caller=member.get("is_caller") is True,
+            adverse_party_name=member.get("adverse_party_name"),
+        )
+    registry.register_household_member(
+        name=_caller_full_name(flow_manager) or "Caller",
+        relationship="self",
+        is_caller=True,
+    )
+    return registry
+
+
 def _clear_known_household_members(flow_manager: FlowManager) -> None:
     flow_manager.state.pop(_HOUSEHOLD_MEMBERS_KNOWN_KEY, None)
 
@@ -318,6 +367,18 @@ def _clear_household_composition_pending(flow_manager: FlowManager) -> None:
 
 def _reset_retry_count(flow_manager: FlowManager) -> None:
     flow_manager.state.pop(_SERVICE_AREA_RETRY_KEY, None)
+
+
+def guided_intake_enabled(flow_manager: FlowManager) -> bool:
+    """Return whether the guided interaction migration is active for this call.
+
+    A per-call override in state wins over the deployment-level environment
+    flag so tests and controlled calls can compare both paths.
+    """
+    override = flow_manager.state.get(GUIDED_INTAKE_STATE_KEY)
+    if isinstance(override, bool):
+        return override
+    return ev_is_true("GUIDED_INTAKE_ENABLED")
 
 
 def _strip_negative_prefix(text: str) -> str:
@@ -869,6 +930,104 @@ def node_record_income() -> NodeConfig:
     )
 
 
+def node_income_who_receives(
+    question: str = "Which members of your household receive income or benefits?",
+) -> NodeConfig:
+    return _build_step_node(
+        "record_income_who_receives",
+        [record_income_who_receives],
+        prompt_kwargs={"question": question},
+    )
+
+
+def node_income_source(
+    question: str = (
+        "What income or benefits does this household member receive, and how much and how often?"
+    ),
+) -> NodeConfig:
+    return _build_step_node(
+        "record_income_source",
+        [record_income_source],
+        prompt_kwargs={"question": question},
+    )
+
+
+def node_income_more(
+    question: str = (
+        "Does this household member receive any other income or benefits?"
+    ),
+) -> NodeConfig:
+    return _build_step_node(
+        "record_income_more",
+        [record_income_more],
+        prompt_kwargs={"question": question},
+    )
+
+
+def node_income_no_other(
+    question: str = (
+        "Just to confirm, none of these household members receive income or "
+        "benefits: these household members. Is that correct?"
+    ),
+) -> NodeConfig:
+    return _build_step_node(
+        "record_income_no_other",
+        [record_income_who_receives, confirm_income_no_other],
+        prompt_kwargs={"question": question},
+    )
+
+
+def node_income_essential_expenses(
+    question: str = (
+        "With no income in the household, how are essential expenses like "
+        "housing, utilities, and food paid?"
+    ),
+) -> NodeConfig:
+    return _build_step_node(
+        "record_income_essential_expenses",
+        [record_income_essential_expenses],
+        prompt_kwargs={"question": question},
+    )
+
+
+def node_confirm_income_summary(
+    income_summary: str = "", question: str = ""
+) -> NodeConfig:
+    return _build_step_node(
+        "confirm_income_summary",
+        [confirm_income_summary],
+        prompt_kwargs={
+            "income_summary": income_summary,
+            "question": question
+            or f"Here is what I have: {income_summary}. Is that correct?",
+        },
+    )
+
+
+def node_income_correction(
+    question: str = "What would you like to change about the income information?",
+) -> NodeConfig:
+    return _build_step_node(
+        "record_income_correction",
+        [record_income_correction],
+        prompt_kwargs={"question": question},
+    )
+
+
+def node_assets_presence(
+    question: str = (
+        "Do you have any countable assets, such as money in bank accounts, "
+        "investments, or other property? Do not count the home you live in, "
+        "your main vehicle, or retirement accounts."
+    ),
+) -> NodeConfig:
+    return _build_step_node(
+        "record_assets_presence",
+        [record_assets_presence],
+        prompt_kwargs={"question": question},
+    )
+
+
 def node_confirm_income_over_limit() -> NodeConfig:
     return _build_step_node(
         "confirm_income_over_limit",
@@ -1387,6 +1546,14 @@ async def record_name(
         return result, None
 
     result = CallerNamesResult(status=Status.SUCCESS, names=[name_validated])
+    registry = _people_registry(flow_manager)
+    registry.register_caller(
+        first=name_validated.first,
+        middle=name_validated.middle,
+        last=name_validated.last,
+        suffix=name_validated.suffix,
+    )
+    _store_people_registry(flow_manager, registry)
     next_node = NodeConfig(node_record_service_area())
     return result, next_node
 
@@ -1734,6 +1901,13 @@ async def record_adverse_parties(
 
     flow_manager.state.pop(_ADVERSE_PARTIES_FOLLOW_UP_KEY, None)
 
+    registry = _people_registry(flow_manager)
+    for party in adverse_parties_validated.root:
+        registry.register_adverse_party(
+            party.model_dump(exclude_none=True, mode="json")
+        )
+    _store_people_registry(flow_manager, registry)
+
     result = AdversePartiesResult(
         status=Status.SUCCESS,
         adverse_parties=adverse_parties_validated,
@@ -1826,6 +2000,14 @@ async def record_household_composition(
     )
 
 
+def _after_household_roster_node(flow_manager: FlowManager) -> NodeConfig:
+    if guided_intake_enabled(flow_manager):
+        return NodeConfig(
+            node_income_who_receives(_income_who_receives_question(flow_manager))
+        )
+    return NodeConfig(node_record_income())
+
+
 @convert_and_log_result("household_composition")
 async def confirm_household_composition(
     flow_manager: FlowManager, confirmed: bool
@@ -1852,9 +2034,8 @@ async def confirm_household_composition(
         number_of_children=pending["number_of_children"],
     )
     known_members = pending.get("known_members", [])
-    candidate_members = _known_household_members_with_caller(
-        flow_manager, known_members
-    )
+    registry = _register_household_roster(flow_manager, known_members)
+    candidate_members = registry.to_household_members()
     expected_count = pending["number_of_adults"] + pending["number_of_children"]
     complete = len(candidate_members) == expected_count and all(
         isinstance(member.get("relationship"), str) and member["relationship"].strip()
@@ -1866,11 +2047,13 @@ async def confirm_household_composition(
             "members": validated_members.model_dump(mode="json", exclude_none=True)
         }
         _clear_known_household_members(flow_manager)
-        return result, NodeConfig(node_record_income())
+        _store_people_registry(flow_manager, registry)
+        return result, _after_household_roster_node(flow_manager)
 
     flow_manager.state[_HOUSEHOLD_MEMBERS_KNOWN_KEY] = {
         "members": candidate_members,
     }
+    _store_people_registry(flow_manager, registry)
     return result, NodeConfig(node_record_household_members())
 
 
@@ -1962,15 +2145,26 @@ async def record_household_members(
             )
 
     _clear_known_household_members(flow_manager)
+    registry = _people_registry(flow_manager)
+    for member in validated_members.root:
+        registry.register_household_member(
+            name=member.name,
+            relationship=member.relationship,
+            is_caller=member.is_caller,
+            adverse_party_name=member.adverse_party_name,
+        )
+    _store_people_registry(flow_manager, registry)
     return (
         HouseholdMembersResult(status=Status.SUCCESS, members=validated_members),
-        NodeConfig(node_record_income()),
+        _after_household_roster_node(flow_manager),
     )
 
 
 @convert_and_log_result("income")
 async def record_income(
-    flow_manager: FlowManager, income: dict[str, dict[str, object]]
+    flow_manager: FlowManager,
+    income: dict[str, dict[str, object]],
+    essential_expenses: str = "",
 ) -> tuple[IntakeFlowResult | None, NodeConfig | None]:
     try:
         normalized_member_list = _normalize_member_list_income(income)
@@ -2066,13 +2260,756 @@ async def record_income(
         monthly_amount=income_monthly,
         listing=income_validated,
         household_size=household_size,
+        essential_expenses=essential_expenses or None,
     )
     if is_eligible:
-        next_node = NodeConfig(node_record_assets_receives_benefits())
+        next_node = NodeConfig(
+            node_assets_presence(_assets_presence_question(flow_manager))
+            if guided_intake_enabled(flow_manager)
+            else node_record_assets_receives_benefits()
+        )
     else:
         result.error = "Over the household income limit"
         next_node = NodeConfig(node_confirm_income_over_limit())
     return result, next_node
+
+
+######################################################################
+# Guided income interview
+######################################################################
+
+_AMBIGUOUS_SOCIAL_SECURITY = frozenset(
+    {"social security", "ss", "social security income", "social security benefit"}
+)
+
+_INCOME_CATEGORY_ALIASES: dict[str, str] = {
+    "employment": "Employment",
+    "job": "Employment",
+    "jobs": "Employment",
+    "work": "Employment",
+    "wages": "Employment",
+    "salary": "Employment",
+    "self employment": "Employment",
+    "child support": "Child Support",
+    "spousal support": "Spousal Support",
+    "alimony": "Spousal Support",
+    "social security retirement": "Social Security Retirement",
+    "social security disability": "Social Security Disability",
+    "ssi": "SSI",
+    "ssdi": "Social Security Disability",
+    "ssi ssdi combo": "SSI/SSDI combo",
+    "disability": "Long-Term/Short-Term Disability",
+    "workers compensation": "Workers Compensation",
+    "workmans compensation": "Workers Compensation",
+    "unemployment": "Unemployment Compensation",
+    "unemployment compensation": "Unemployment Compensation",
+    "pension": "Pension/Retirement (Not Soc. Sec.)",
+    "retirement": "Pension/Retirement (Not Soc. Sec.)",
+    "tanf": "TANF",
+    "food stamps": "Food Stamps",
+    "snap": "Food Stamps",
+    "veterans benefits": "Veterans Benefits",
+    "va benefits": "Veterans Benefits",
+    "trust": "Trust/Dividends/Annuity",
+    "dividends": "Trust/Dividends/Annuity",
+    "annuity": "Trust/Dividends/Annuity",
+    "no household income": "No Household Income",
+    "no income": "No Household Income",
+    "none": "No Household Income",
+    "income not provided": "Income Not Provided",
+}
+
+
+def _normalize_income_category(category: str) -> str:
+    cleaned = " ".join(category.strip().split())
+    return _INCOME_CATEGORY_ALIASES.get(cleaned.casefold(), cleaned)
+
+
+def _household_identity(
+    flow_manager: FlowManager,
+) -> list[tuple[str, str, bool]]:
+    """Return ``(person_id, display_name, is_caller)`` for the household.
+
+    The canonical registry is preferred. Tests and legacy state that only have
+    ``household_members`` fall back to using the recorded name as the identity.
+    """
+    registry = _people_registry(flow_manager)
+    records = registry.household_member_records()
+    if records:
+        return [
+            (record.id, record.display_name, record.is_caller) for record in records
+        ]
+    return [
+        (member["name"], member["name"], member.get("is_caller") is True)
+        for member in (
+            _normalize_known_household_members(_household_members_state(flow_manager))[
+                0
+            ]
+            or []
+        )
+        if member.get("name")
+    ]
+
+
+def _household_members_state(flow_manager: FlowManager) -> list[dict[str, Any]]:
+    state = flow_manager.state.get("household_members", {})
+    members = state.get("members", []) if isinstance(state, dict) else []
+    return [member for member in members if isinstance(member, dict)]
+
+
+def _member_name_by_id(flow_manager: FlowManager) -> dict[str, str]:
+    return {person_id: name for person_id, name, _ in _household_identity(flow_manager)}
+
+
+def _caller_person_id(flow_manager: FlowManager) -> str | None:
+    return next(
+        (
+            person_id
+            for person_id, _, is_caller in _household_identity(flow_manager)
+            if is_caller
+        ),
+        None,
+    )
+
+
+def _member_reference(flow_manager: FlowManager, person_id: str) -> str:
+    for candidate_id, name, is_caller in _household_identity(flow_manager):
+        if candidate_id != person_id:
+            continue
+        return "you" if is_caller else name
+    return "this household member"
+
+
+def _resolve_household_person_id(flow_manager: FlowManager, name: str) -> str | None:
+    registry = _people_registry(flow_manager)
+    record = registry.find_household_member(name)
+    if record is not None:
+        return record.id
+    normalized_name = _normalize_person_name(name)
+    matches = [
+        person_id
+        for person_id, candidate, _ in _household_identity(flow_manager)
+        if _normalize_person_name(candidate) == normalized_name
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _member_is_caller(flow_manager: FlowManager, person_id: str) -> bool:
+    return any(
+        candidate_id == person_id and is_caller
+        for candidate_id, _, is_caller in _household_identity(flow_manager)
+    )
+
+
+def _localized_question(flow_manager: FlowManager, english: str, spanish: str) -> str:
+    return spanish if _caller_language(flow_manager) == "spanish" else english
+
+
+def _income_source_question(flow_manager: FlowManager, person_id: str) -> str:
+    if _member_is_caller(flow_manager, person_id):
+        return _localized_question(
+            flow_manager,
+            "What income or benefits do you receive, and how much and how often?",
+            "¿Qué ingresos o beneficios recibe usted, y cuánto y con qué frecuencia?",
+        )
+    name = _member_name_by_id(flow_manager).get(person_id, "this household member")
+    return _localized_question(
+        flow_manager,
+        f"What income or benefits does {name} receive, and how much and how often?",
+        f"¿Qué ingresos o beneficios recibe {name}, y cuánto y con qué frecuencia?",
+    )
+
+
+def _income_more_question(flow_manager: FlowManager, person_id: str) -> str:
+    if _member_is_caller(flow_manager, person_id):
+        return _localized_question(
+            flow_manager,
+            "Do you receive any other income or benefits?",
+            "¿Recibe usted algún otro ingreso o beneficio?",
+        )
+    name = _member_name_by_id(flow_manager).get(person_id, "this household member")
+    return _localized_question(
+        flow_manager,
+        f"Does {name} receive any other income or benefits?",
+        f"¿Recibe {name} algún otro ingreso o beneficio?",
+    )
+
+
+def _income_no_other_question(flow_manager: FlowManager, remaining_names: str) -> str:
+    return _localized_question(
+        flow_manager,
+        (
+            "Just to confirm, none of these household members receive income or "
+            f"benefits: {remaining_names}. Is that correct?"
+        ),
+        (
+            "Para confirmar, ninguno de estos miembros del hogar recibe ingresos o "
+            f"beneficios: {remaining_names}. ¿Es correcto?"
+        ),
+    )
+
+
+def _income_essential_expenses_question(flow_manager: FlowManager) -> str:
+    return _localized_question(
+        flow_manager,
+        (
+            "With no income in the household, how are essential expenses like "
+            "housing, utilities, and food paid?"
+        ),
+        (
+            "Si nadie en el hogar recibe ingresos, ¿cómo se pagan los gastos "
+            "esenciales como vivienda, servicios públicos y comida?"
+        ),
+    )
+
+
+def _income_correction_question(flow_manager: FlowManager) -> str:
+    return _localized_question(
+        flow_manager,
+        "What would you like to change about the income information?",
+        "¿Qué le gustaría cambiar sobre la información de ingresos?",
+    )
+
+
+def _income_summary_question(flow_manager: FlowManager) -> str:
+    return _localized_question(
+        flow_manager,
+        f"Here is what I have: {_income_summary_text(flow_manager)}. Is that correct?",
+        f"Esto es lo que tengo: {_income_summary_text(flow_manager)}. ¿Es correcto?",
+    )
+
+
+def _assets_presence_question(flow_manager: FlowManager) -> str:
+    return _localized_question(
+        flow_manager,
+        (
+            "Do you have any countable assets, such as money in bank accounts, "
+            "investments, or other property? Do not count the home you live in, "
+            "your main vehicle, or retirement accounts."
+        ),
+        (
+            "¿Tiene bienes contables, como dinero en cuentas bancarias, inversiones "
+            "u otras propiedades? No cuente la vivienda donde vive, su vehículo "
+            "principal ni cuentas de jubilación."
+        ),
+    )
+
+
+def _income_who_receives_question(flow_manager: FlowManager) -> str:
+    return _localized_question(
+        flow_manager,
+        "Which members of your household receive income or benefits?",
+        "¿Qué miembros de su hogar reciben ingresos o beneficios?",
+    )
+
+
+def _income_summary_text(flow_manager: FlowManager) -> str:
+    interview = load_interview(flow_manager.state)
+    if interview is None:
+        return ""
+    language = _caller_language(flow_manager)
+    language_label = "Spanish" if language == "spanish" else "English"
+    sentences = summary_sentences(
+        interview,
+        _member_name_by_id(flow_manager),
+        _caller_person_id(flow_manager),
+        language_label,
+    )
+    return format_summary(sentences, language_label)
+
+
+def _after_income_recipient_node(
+    flow_manager: FlowManager, interview: dict[str, Any]
+) -> NodeConfig:
+    current = current_recipient_id(interview)
+    if current is not None:
+        return NodeConfig(
+            node_income_source(_income_source_question(flow_manager, current))
+        )
+
+    household_ids = [person_id for person_id, _, _ in _household_identity(flow_manager)]
+    remaining = remaining_member_ids(interview, household_ids)
+    if remaining:
+        remaining_names = [_member_name_by_id(flow_manager)[pid] for pid in remaining]
+        return NodeConfig(
+            node_income_no_other(
+                _income_no_other_question(flow_manager, ", ".join(remaining_names))
+            )
+        )
+    if not has_any_positive_income(interview):
+        return NodeConfig(
+            node_income_essential_expenses(
+                _income_essential_expenses_question(flow_manager)
+            )
+        )
+    return NodeConfig(
+        node_confirm_income_summary(
+            _income_summary_text(flow_manager),
+            _income_summary_question(flow_manager),
+        )
+    )
+
+
+async def record_income_who_receives(
+    flow_manager: FlowManager,
+    receivers: list[str] | None = None,
+    no_one_receives: bool = False,
+) -> tuple[IntakeFlowResult | None, NodeConfig | None]:
+    """Record which household members receive income or benefits."""
+    household = _household_identity(flow_manager)
+    if not household:
+        return (
+            IntakeFlowResult(
+                status=Status.ERROR,
+                error="Household membership must be confirmed before collecting income.",
+            ),
+            None,
+        )
+
+    interview = load_interview(flow_manager.state)
+    if no_one_receives or not receivers:
+        if not no_one_receives:
+            return (
+                IntakeFlowResult(
+                    status=Status.ERROR,
+                    error=(
+                        "Ask which household members receive income or benefits. "
+                        "If no one does, ask the caller to confirm that no one in the household receives income."
+                    ),
+                ),
+                None,
+            )
+        interview = start_interview(flow_manager.state, [])
+        for person_id, _, _ in household:
+            mark_no_income(interview, person_id)
+        return None, NodeConfig(
+            node_income_essential_expenses(
+                _income_essential_expenses_question(flow_manager)
+            )
+        )
+
+    resolved_ids: list[str] = []
+    for name in receivers:
+        person_id = _resolve_household_person_id(flow_manager, name)
+        if person_id is None:
+            household_names = ", ".join(name for _, name, _ in household)
+            return (
+                IntakeFlowResult(
+                    status=Status.ERROR,
+                    error=(
+                        f"'{name}' is not a confirmed household member. "
+                        f"Household members are: {household_names}. "
+                        "Ask whether one of those people receives the income, or confirm their relationship first."
+                    ),
+                ),
+                None,
+            )
+        if person_id not in resolved_ids:
+            resolved_ids.append(person_id)
+
+    if interview is None:
+        interview = start_interview(flow_manager.state, resolved_ids)
+    else:
+        first_new_index = None
+        for person_id in resolved_ids:
+            unmark_no_income(interview, person_id)
+            if person_id in interview["recipient_ids"]:
+                continue
+            if first_new_index is None:
+                first_new_index = len(interview["recipient_ids"])
+            interview["recipient_ids"].append(person_id)
+        if current_recipient_id(interview) is None and first_new_index is not None:
+            interview["current_recipient_index"] = first_new_index
+
+    current = current_recipient_id(interview)
+    if current is None:
+        return None, _after_income_recipient_node(flow_manager, interview)
+    return None, NodeConfig(
+        node_income_source(_income_source_question(flow_manager, current))
+    )
+
+
+async def record_income_source(
+    flow_manager: FlowManager,
+    category: str = "",
+    amount: int | None = None,
+    period: str = "",
+    recipient_name: str = "",
+) -> tuple[IntakeFlowResult | None, NodeConfig | None]:
+    """Record one income source/amount/period packet for a household member."""
+    interview = load_interview(flow_manager.state)
+    if interview is None:
+        return (
+            IntakeFlowResult(
+                status=Status.ERROR,
+                error="No income interview is in progress.",
+            ),
+            None,
+        )
+
+    current = current_recipient_id(interview)
+    if current is None:
+        return None, _after_income_recipient_node(flow_manager, interview)
+
+    person_id = current
+    if recipient_name.strip():
+        resolved = _resolve_household_person_id(flow_manager, recipient_name)
+        if resolved is None:
+            return (
+                IntakeFlowResult(
+                    status=Status.ERROR,
+                    error=(
+                        f"'{recipient_name}' is not a confirmed household member. "
+                        "Ask who receives the income using a name from the household."
+                    ),
+                ),
+                None,
+            )
+        person_id = resolved
+        if person_id not in interview["recipient_ids"]:
+            interview["recipient_ids"].append(person_id)
+        unmark_no_income(interview, person_id)
+
+    reference = _member_reference(flow_manager, person_id)
+    normalized_category = _normalize_income_category(category)
+
+    if normalized_category.casefold() in _AMBIGUOUS_SOCIAL_SECURITY:
+        return (
+            IntakeFlowResult(
+                status=Status.ERROR,
+                error=(
+                    "Ask whether that Social Security is retirement, disability, or SSI. "
+                    "Do not record it until the caller clarifies."
+                ),
+            ),
+            None,
+        )
+
+    if not normalized_category and amount is None:
+        return (
+            IntakeFlowResult(
+                status=Status.ERROR,
+                error=(
+                    f"Ask what income or benefit is received by {reference} and how much, "
+                    "and how often it is received."
+                ),
+            ),
+            None,
+        )
+    if not normalized_category:
+        return (
+            IntakeFlowResult(
+                status=Status.ERROR,
+                error=f"Ask what kind of income or benefit that is for {reference}.",
+            ),
+            None,
+        )
+    if amount is None:
+        return (
+            IntakeFlowResult(
+                status=Status.ERROR,
+                error=(
+                    f"Ask for the amount of {normalized_category} income for {reference}."
+                ),
+            ),
+            None,
+        )
+    if not period.strip():
+        return (
+            IntakeFlowResult(
+                status=Status.ERROR,
+                error=(
+                    f"Ask how often {normalized_category} income is received by {reference}."
+                ),
+            ),
+            None,
+        )
+
+    try:
+        detail = IncomeDetail.model_validate({"amount": amount, "period": period})
+    except ValidationError as e:
+        cleaned_error = clean_pydantic_error_message(e)
+        log_pydantic_validation_error("income_detail", e)
+        return (
+            IntakeFlowResult(
+                status=Status.ERROR,
+                error=(
+                    f"The amount or period was invalid ({cleaned_error}). "
+                    f"Ask {reference} for the amount and how often it is received."
+                ),
+            ),
+            None,
+        )
+
+    if detail.amount == 0 or normalized_category == "No Household Income":
+        mark_no_income(interview, person_id)
+        advance_recipient(interview)
+        return None, _after_income_recipient_node(flow_manager, interview)
+
+    add_entry(
+        interview,
+        person_id,
+        normalized_category,
+        detail.amount,
+        detail.period.value,
+    )
+    return None, NodeConfig(
+        node_income_more(_income_more_question(flow_manager, person_id))
+    )
+
+
+async def record_income_more(
+    flow_manager: FlowManager, has_more: bool
+) -> tuple[IntakeFlowResult | None, NodeConfig | None]:
+    """Ask whether the current recipient has another income source."""
+    interview = load_interview(flow_manager.state)
+    if interview is None:
+        return (
+            IntakeFlowResult(
+                status=Status.ERROR,
+                error="No income interview is in progress.",
+            ),
+            None,
+        )
+    current = current_recipient_id(interview)
+    if has_more:
+        if current is None:
+            return None, _after_income_recipient_node(flow_manager, interview)
+        return None, NodeConfig(
+            node_income_source(_income_source_question(flow_manager, current))
+        )
+    advance_recipient(interview)
+    return None, _after_income_recipient_node(flow_manager, interview)
+
+
+async def confirm_income_no_other(
+    flow_manager: FlowManager, confirmed: bool
+) -> tuple[IntakeFlowResult | None, NodeConfig | None]:
+    """Confirm that the remaining household members have no income."""
+    interview = load_interview(flow_manager.state)
+    if interview is None:
+        return (
+            IntakeFlowResult(
+                status=Status.ERROR,
+                error="No income interview is in progress.",
+            ),
+            None,
+        )
+
+    household_ids = [person_id for person_id, _, _ in _household_identity(flow_manager)]
+    remaining = remaining_member_ids(interview, household_ids)
+    if not remaining:
+        return None, _after_income_recipient_node(flow_manager, interview)
+
+    if not confirmed:
+        remaining_names = ", ".join(
+            _member_name_by_id(flow_manager)[person_id] for person_id in remaining
+        )
+        return (
+            IntakeFlowResult(
+                status=Status.ERROR,
+                error=(
+                    f"Ask which of these household members receive income or benefits: "
+                    f"{remaining_names}. Do not assume they have no income."
+                ),
+            ),
+            None,
+        )
+
+    for person_id in remaining:
+        mark_no_income(interview, person_id)
+    return None, _after_income_recipient_node(flow_manager, interview)
+
+
+async def record_income_essential_expenses(
+    flow_manager: FlowManager, explanation: str = ""
+) -> tuple[IntakeFlowResult | None, NodeConfig | None]:
+    """Record how a household with no income pays for essential expenses."""
+    interview = load_interview(flow_manager.state)
+    if interview is None:
+        return (
+            IntakeFlowResult(
+                status=Status.ERROR,
+                error="No income interview is in progress.",
+            ),
+            None,
+        )
+    if not explanation.strip():
+        return (
+            IntakeFlowResult(
+                status=Status.ERROR,
+                error=(
+                    "Ask how the household pays for essential expenses like housing, "
+                    "utilities, and food when no one receives income."
+                ),
+            ),
+            None,
+        )
+    interview["essential_expenses"] = explanation.strip()
+    return None, NodeConfig(
+        node_confirm_income_summary(
+            _income_summary_text(flow_manager),
+            _income_summary_question(flow_manager),
+        )
+    )
+
+
+async def confirm_income_summary(
+    flow_manager: FlowManager, confirmed: bool
+) -> tuple[IntakeFlowResult | None, NodeConfig | None]:
+    """Commit the confirmed income draft through the compatibility adapter."""
+    interview = load_interview(flow_manager.state)
+    if interview is None:
+        return (
+            IntakeFlowResult(
+                status=Status.ERROR,
+                error="No income interview is in progress.",
+            ),
+            None,
+        )
+
+    if not confirmed:
+        return None, NodeConfig(
+            node_income_correction(_income_correction_question(flow_manager))
+        )
+
+    listing = to_income_listing(interview, _member_name_by_id(flow_manager))
+    result, next_node = await record_income(
+        flow_manager,
+        listing,
+        essential_expenses=interview.get("essential_expenses", ""),
+    )
+    if isinstance(result, dict) and result.get("status") == Status.SUCCESS.value:
+        clear_interview(flow_manager.state)
+    return result, next_node
+
+
+async def record_income_correction(
+    flow_manager: FlowManager,
+    person_name: str = "",
+    category: str = "",
+    amount: int | None = None,
+    period: str = "",
+    remove: bool = False,
+) -> tuple[IntakeFlowResult | None, NodeConfig | None]:
+    """Apply one targeted correction to the income draft."""
+    interview = load_interview(flow_manager.state)
+    if interview is None:
+        return (
+            IntakeFlowResult(
+                status=Status.ERROR,
+                error="No income interview is in progress.",
+            ),
+            None,
+        )
+
+    person_id = _resolve_household_person_id(flow_manager, person_name)
+    if person_id is None:
+        return (
+            IntakeFlowResult(
+                status=Status.ERROR,
+                error=(
+                    f"'{person_name}' is not a confirmed household member. "
+                    "Ask which household member's income should be corrected."
+                ),
+            ),
+            None,
+        )
+
+    normalized_category = _normalize_income_category(category)
+    if not normalized_category:
+        return (
+            IntakeFlowResult(
+                status=Status.ERROR,
+                error="Ask which income source should be corrected or removed.",
+            ),
+            None,
+        )
+
+    recorder = get_telemetry(flow_manager)
+    if recorder is not None:
+        recorder.record_correction("income")
+
+    existing = next(
+        (
+            entry
+            for entry in recipient_entries(interview, person_id)
+            if entry["category"].casefold() == normalized_category.casefold()
+        ),
+        None,
+    )
+    if existing is None and not remove:
+        if amount is None or not period.strip():
+            return (
+                IntakeFlowResult(
+                    status=Status.ERROR,
+                    error=(
+                        f"Ask for the amount and how often {person_name} receives "
+                        f"{normalized_category}."
+                    ),
+                ),
+                None,
+            )
+        try:
+            detail = IncomeDetail.model_validate({"amount": amount, "period": period})
+        except ValidationError:
+            return (
+                IntakeFlowResult(
+                    status=Status.ERROR,
+                    error=(
+                        "The amount or period was invalid. "
+                        "Ask for the amount and how often it is received."
+                    ),
+                ),
+                None,
+            )
+        apply_correction(
+            interview,
+            person_id,
+            normalized_category,
+            detail.amount,
+            detail.period.value,
+        )
+        return None, NodeConfig(
+            node_confirm_income_summary(
+                _income_summary_text(flow_manager),
+                _income_summary_question(flow_manager),
+            )
+        )
+
+    apply_correction(
+        interview,
+        person_id,
+        normalized_category,
+        amount,
+        period or None,
+        remove=remove,
+    )
+    return None, NodeConfig(
+        node_confirm_income_summary(
+            _income_summary_text(flow_manager),
+            _income_summary_question(flow_manager),
+        )
+    )
+
+
+@convert_and_log_result("assets")
+async def record_assets_presence(
+    flow_manager: FlowManager, has_countable_assets: bool
+) -> tuple[IntakeFlowResult | None, NodeConfig | None]:
+    """Early guided gate: skip the category questions when there are no assets."""
+    IntakeValidator.assets_clear_partial_state(flow_manager.state)
+    if has_countable_assets:
+        return None, NodeConfig(node_record_assets_receives_benefits())
+
+    result = AssetsResult(
+        status=Status.SUCCESS,
+        is_eligible=True,
+        listing=[],
+        total_value=0,
+        receives_benefits=False,
+    )
+    return result, NodeConfig(node_record_citizenship())
 
 
 @convert_and_log_result("assets")
@@ -2401,6 +3338,14 @@ def _intake_node_builders() -> dict[str, Callable[[], NodeConfig]]:
         "record_household_composition": node_record_household_composition,
         "record_household_members": node_record_household_members,
         "record_income": node_record_income,
+        "record_income_who_receives": node_income_who_receives,
+        "record_income_source": node_income_source,
+        "record_income_more": node_income_more,
+        "record_income_no_other": node_income_no_other,
+        "record_income_essential_expenses": node_income_essential_expenses,
+        "confirm_income_summary": node_confirm_income_summary,
+        "record_income_correction": node_income_correction,
+        "record_assets_presence": node_assets_presence,
         "record_assets_receives_benefits": node_record_assets_receives_benefits,
         "record_assets_cash_accounts": node_record_assets_cash_accounts,
         "record_assets_investments": node_record_assets_investments,
@@ -2416,6 +3361,8 @@ def _intake_node_builders() -> dict[str, Callable[[], NodeConfig]]:
 async def continue_intake(
     flow_manager: FlowManager, next_step: str
 ) -> tuple[IntakeFlowResult | None, NodeConfig | None]:
+    if guided_intake_enabled(flow_manager):
+        next_step = _GUIDED_CONTINUE_REDIRECTS.get(next_step, next_step)
     try:
         next_function = getattr(sys.modules[__name__], next_step)
     except AttributeError:
@@ -2436,6 +3383,12 @@ async def continue_intake(
         )
     )
     return None, next_node
+
+
+_GUIDED_CONTINUE_REDIRECTS = {
+    "record_income": "record_income_who_receives",
+    "record_assets_receives_benefits": "record_assets_presence",
+}
 
 
 async def send_general_referral_and_end(
@@ -2459,6 +3412,9 @@ async def _send_referral_and_end(
             None,
         )
     sms_accepted = False
+    recorder = get_telemetry(flow_manager)
+    if recorder is not None:
+        recorder.record_fallback("referral")
     if normalized_method == "text":
         sms_result = await _send_referral_sms(flow_manager, REFERRAL)
         sms_accepted = sms_result.get("accepted", False)

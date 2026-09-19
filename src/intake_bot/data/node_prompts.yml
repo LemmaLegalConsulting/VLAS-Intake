@@ -118,6 +118,16 @@ spoken_prompts:
       I'm still here. Let me continue.
     spanish: >-
       Todavia estoy aqui. Continuemos.
+  record_income_who_receives_question:
+    english: >-
+      Which members of your household receive income or benefits?
+    spanish: >-
+      ¿Qué miembros de su hogar reciben ingresos o beneficios?
+  record_assets_presence_question:
+    english: >-
+      Do you have any countable assets, such as money in bank accounts, investments, or other property? Do not count the home you live in, your main vehicle, or retirement accounts.
+    spanish: >-
+      ¿Tiene bienes contables, como dinero en cuentas bancarias, inversiones u otras propiedades? No cuente la vivienda donde vive, su vehículo principal ni cuentas de jubilación.
   record_phone_number_confirmation:
     english: >-
       Please say yes or no. I have your phone number as {spoken_phone_number}. Is that correct?
@@ -319,6 +329,10 @@ record_phone_type:
         [System]
         Confirmed phone number: {phone_number}
 
+        [User Prompt]
+        (Translate this to the caller's language if they are not speaking English)
+        What type of phone number is this: mobile, home, work, or other?
+
 # Name
 record_name:
   task_messages:
@@ -338,6 +352,10 @@ record_name:
         6. IMPORTANT: If the caller says "correct" or "yes" but then provides a spelling that does NOT match what you just spelled out, treat the caller's spelling as the authoritative version. Do NOT accept it as confirmed until you have reconciled the contradiction.
         7. Only use the `record_name` function after the caller confirms that the spelling of their full name is correct.
         8. Before calling the function, briefly say: "Thank you, let me save that."
+
+        [User Prompt]
+        (Translate this to the caller's language if they are not speaking English)
+        Please state your full name, including your first, middle, and last name. If you have a suffix like Junior, Senior, the Second, or the Third, please include that. Please spell any part that may be unclear.
 
 # Service area
 record_service_area:
@@ -640,6 +658,150 @@ record_income:
         - Include public benefits (food stamps, TANF, SSI) for children or other household members if the caller reports them.
 
         Important: Be sure to call the `record_income` function once the caller confirms the accuracy of the information, regardless of whether any income is reported. Use the income category names in the function call.
+
+# Guided income interview
+record_income_who_receives:
+  task_messages:
+    - content: >-
+        [Instructions]
+        The household roster is already confirmed. Ask one short question about which household members receive income or benefits, including the caller.
+
+        Do not ask for amounts or sources yet. Do not ask about household membership again.
+        Exclude anyone who has perpetrated domestic violence against the caller from this and every later income question.
+
+        [After the caller answers]
+        Call `record_income_who_receives` with `receivers` as the list of recorded household member names the caller identified.
+        - Use the exact recorded names from the household state.
+        - If the caller says no one receives income or benefits, call `record_income_who_receives` with `receivers=[]` and `no_one_receives=true`.
+        - Do not call the function with an empty `receivers` list unless the caller clearly said no one receives income.
+
+        [User Prompt]
+        (Translate this to the caller's language if they are not speaking English)
+        {question}
+
+record_income_source:
+  task_messages:
+    - content: >-
+        [Instructions]
+        Ask only for the income information of the person in this question. Do not ask about the household roster again.
+
+        Ask this question: {question}
+
+        For a straightforward answer, accept the source, the amount, and how often it is received together.
+        If the caller gave a source but not an amount or frequency, ask only for the missing detail.
+        If the caller says only "Social Security," ask whether it is Social Security Retirement, Social Security Disability, or SSI before recording it.
+
+        [After the caller answers]
+        Call `record_income_source` with the income source as `category`, the amount as `amount` in whole dollars, and how often it is received as `period`.
+        If the income belongs to a different household member than the one being asked about, set `recipient_name` to that person's recorded name.
+        Record one source per call; the next question asks whether there is another source.
+
+        [User Prompt]
+        (Translate this to the caller's language if they are not speaking English)
+        {question}
+
+record_income_more:
+  task_messages:
+    - content: >-
+        [Instructions]
+        Ask one short yes-or-no question about whether there is another income source for the same person.
+
+        Ask this question: {question}
+
+        [After the caller answers]
+        Call `record_income_more` with `has_more=true` if they have another income source, or `has_more=false` if they do not.
+
+        [User Prompt]
+        (Translate this to the caller's language if they are not speaking English)
+        {question}
+
+record_income_no_other:
+  task_messages:
+    - content: >-
+        [Instructions]
+        Ask one short confirmation question about the household members who were not reported to receive income or benefits.
+
+        Ask this question: {question}
+
+        Do not collect amounts or sources in this step and do not ask about household membership.
+        If the caller says one of them does receive income or benefits, call `record_income_who_receives` with that person's recorded name in `receivers`.
+        Otherwise call `confirm_income_no_other` with `confirmed=true` when the caller confirms none of them receive income, or `confirmed=false` when the caller is unsure or corrects the list.
+
+        [User Prompt]
+        (Translate this to the caller's language if they are not speaking English)
+        {question}
+
+record_income_essential_expenses:
+  task_messages:
+    - content: >-
+        [Instructions]
+        No one in the household reported income or benefits. Ask one short question about how the household pays for essential expenses such as housing, utilities, and food.
+
+        Ask this question: {question}
+
+        [After the caller answers]
+        Call `record_income_essential_expenses` with the caller's explanation as `explanation`. Record only what the caller said; do not advise the caller or suggest answers.
+
+        [User Prompt]
+        (Translate this to the caller's language if they are not speaking English)
+        {question}
+
+confirm_income_summary:
+  task_messages:
+    - content: >-
+        [Instructions]
+        Read the income summary to the caller once and ask them to confirm it.
+
+        Summary: {income_summary}
+
+        Speak the summary naturally and do not read JSON, field names, or category keys.
+        Do not calculate eligibility and do not tell the caller whether they qualify.
+        If the caller confirms the summary is correct, call `confirm_income_summary` with `confirmed=true`.
+        If the caller says anything is wrong or wants a change, call `confirm_income_summary` with `confirmed=false`.
+
+        [User Prompt]
+        (Translate this to the caller's language if they are not speaking English)
+        {question}
+
+record_income_correction:
+  task_messages:
+    - content: >-
+        [Instructions]
+        Ask the caller what should be changed in the income summary. One correction at a time is enough.
+
+        Ask this question: {question}
+
+        [After the caller answers]
+        Call `record_income_correction` with:
+        - `person_name`: the recorded name of the household member whose income changes.
+        - `category`: the income source to change.
+        - `amount` and `period`: the corrected amount and how often it is received, when the amount changes.
+        - `remove=true`: when the caller says that income should be removed entirely.
+
+        After a correction is recorded, read the updated summary back and confirm it again.
+
+        [User Prompt]
+        (Translate this to the caller's language if they are not speaking English)
+        {question}
+
+record_assets_presence:
+  task_messages:
+    - content: >-
+        [Instructions]
+        No opening prompt has been spoken for this step. Ask the opening question now, then wait for the caller's answer.
+
+        Ask one short question about whether the household has countable assets.
+        Explain that the home they live in, their primary vehicle, and retirement accounts do not count.
+
+        Do NOT call the function until the caller answers this question.
+        Do NOT infer a no from silence or from an unrelated answer.
+
+        If the caller says they have no countable assets, call `record_assets_presence` with `has_countable_assets=false`.
+        If the caller reports any countable assets, call `record_assets_presence` with `has_countable_assets=true`. Do not collect amounts in this step.
+
+        [User Prompt]
+        (Translate this to the caller's language if they are not speaking English)
+        {question}
 
 # Income over limit
 confirm_income_over_limit:

@@ -80,6 +80,7 @@ class IncomeResult(IntakeFlowResult):
     monthly_amount: int
     listing: HouseholdIncome
     household_size: int
+    essential_expenses: str | None = None
 
 
 class LanguageResult(IntakeFlowResult):

@@ -179,6 +179,7 @@ async with TextSession(llm=llm, node_dependencies=deps) as session:
 Local oMLX / PhoneLLM notes:
 
 - The main conversational LLM uses the local OpenAI-compatible oMLX server and the `phonellm-alpha-1-mlx-6Bit` model by default. Set `CONVERSATIONAL_LLM_PROVIDER=azure` to use the Azure conversational path instead.
+- Guided conversational intake is behind `GUIDED_INTAKE_ENABLED` (default `false`). When enabled, household, income, and asset steps use the guided interview path; when disabled, the existing broad-extraction path is used. Local websocket callers can override it per call by sending `{"guided_intake": true}` in the metadata handshake.
 - Start oMLX before running the bot. Set `OMLX_BASE_URL`, `OMLX_API_KEY`, and `OMLX_MODEL` in `.env` to override the defaults. Set `OMLX_MODEL` to an Ornith model to benchmark another local model through the same adapter.
 - The PhoneLLM profile uses temperature 0, a 1,024-token output limit, and thinking disabled. Its tokenizer's `qwen3_coder` parser handles XML tool calls at the oMLX boundary.
 - The bot STT uses Deepgram Flux multilingual via `DEEPGRAM_API_KEY` and defaults to `DEEPGRAM_STT_MODEL=flux-general-multi`. The same Flux STT connection handles English and Spanish, with both languages hinted initially and Spanish selected after the caller chooses it.

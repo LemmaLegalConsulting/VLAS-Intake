@@ -245,6 +245,12 @@ def create_app(_env: str | None = None) -> FastAPI:
         strict_user_muting = _parse_bool(
             _metadata_str(metadata, "strict_user_muting", "false")
         )
+        guided_intake_raw = metadata.get("guided_intake")
+        guided_intake = (
+            _parse_bool(str(guided_intake_raw))
+            if guided_intake_raw is not None
+            else None
+        )
 
         user_idle_timeout_secs = _get_user_idle_timeout_secs(call_id, metadata)
 
@@ -274,6 +280,7 @@ def create_app(_env: str | None = None) -> FastAPI:
             configure_transport=configure_websocket_transport,
             user_idle_timeout_secs=user_idle_timeout_secs,
             strict_user_muting=strict_user_muting,
+            guided_intake=guided_intake,
         )
 
     return app

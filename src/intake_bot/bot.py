@@ -64,12 +64,14 @@ from pydantic import ValidationError
 
 from intake_bot.models.legalserver import LegalServerOverall
 from intake_bot.nodes.nodes import (
+    GUIDED_INTAKE_STATE_KEY,
     caller_ended_conversation,
     end_conversation,
     node_start,
 )
 from intake_bot.nodes.utils import save_state_to_json
 from intake_bot.services.legalserver import save_intake_legalserver
+from intake_bot.telemetry import TelemetryRecorder
 from intake_bot.turn_strategies import DeduplicatingExternalUserTurnStopStrategy
 from intake_bot.utils.call_logging import call_logging_context, transcript_log_path
 from intake_bot.utils.daily_dialin import (
@@ -122,6 +124,7 @@ def schedule_flow_initialization(
 
 class StateContextFlowManager(FlowManager):
     _transcript_handler: Any = None
+    _telemetry: TelemetryRecorder | None = None
     _pipeline_ready_event: asyncio.Event | None = None
     _flow_context_ready_event: asyncio.Event | None = None
     _llm_prompt_profile: str | None = None
@@ -133,6 +136,10 @@ class StateContextFlowManager(FlowManager):
     async def _set_node(self, node_id: str, node_config: NodeConfig) -> None:
         if self._flow_context_ready_event is not None:
             self._flow_context_ready_event.clear()
+
+        recorder = getattr(self, "_telemetry", None)
+        if isinstance(recorder, TelemetryRecorder):
+            recorder.record_step(node_id)
 
         # A node transition queues an immediate LLM run by default. Mark that
         # run as an opening turn so the PhoneLLM adapter cannot mistake the
@@ -165,6 +172,7 @@ class StateContextFlowManager(FlowManager):
             "_transcript_handler",
             "_adverse_parties_follow_up_requested",
             "call_id",
+            "people",
             "sms_messages",
             "status",
             "error",
@@ -617,6 +625,10 @@ class PhoneLLMService(OpenAILLMService):
         "confirm_household_composition": "confirmed",
         "record_assets_receives_benefits": "receives_benefits",
         "record_citizenship": "is_a_us_citizen",
+        "record_income_more": "has_more",
+        "confirm_income_no_other": "confirmed",
+        "confirm_income_summary": "confirmed",
+        "record_assets_presence": "has_countable_assets",
     }
     _EMPTY_ASSET_TOOLS: ClassVar[frozenset[str]] = frozenset(
         {
@@ -642,9 +654,79 @@ class PhoneLLMService(OpenAILLMService):
         "nine": 9,
         "ten": 10,
     }
+    _INCOME_PERIOD_MAP: ClassVar[dict[str, str]] = {
+        "year": "Annually",
+        "yearly": "Annually",
+        "annual": "Annually",
+        "annually": "Annually",
+        "month": "Monthly",
+        "monthly": "Monthly",
+        "week": "Weekly",
+        "weekly": "Weekly",
+        "biweekly": "Biweekly",
+        "bi weekly": "Biweekly",
+        "semi monthly": "Semi-Monthly",
+        "semimonthly": "Semi-Monthly",
+        "twice a month": "Semi-Monthly",
+        "quarter": "Quarterly",
+        "quarterly": "Quarterly",
+    }
+    _INCOME_CATEGORY_PATTERNS: ClassVar[tuple[tuple[str, str], ...]] = (
+        (
+            "Social Security Retirement",
+            r"social\s+security\s+retirement|ss\s+retirement",
+        ),
+        (
+            "Social Security Disability",
+            r"social\s+security\s+disability|\bssdi\b|ss\s+disability",
+        ),
+        ("SSI/SSDI combo", r"ssi\s*/\s*ssdi|ssi\s+ssdi"),
+        ("Child Support", r"child\s+support"),
+        ("Spousal Support", r"spousal\s+support|alimony"),
+        ("Unemployment Compensation", r"unemployment(?:\s+compensation)?"),
+        ("Food Stamps", r"food\s+stamps?|\bsnap\b"),
+        ("TANF", r"\btanf\b"),
+        ("SSI", r"\bssi\b"),
+        ("Workers Compensation", r"workers?'?\s+comp(?:ensation)?"),
+        ("Veterans Benefits", r"veterans?\s+benefits?|\bva\s+benefits?\b"),
+        ("Pension/Retirement (Not Soc. Sec.)", r"pension|\bretirement\b"),
+        ("Trust/Dividends/Annuity", r"\btrust\b|dividends?|annuity"),
+        (
+            "Employment",
+            r"employment|salary|wages?|odd\s+jobs?|\bwork(?:ing)?\b|\bjob\b",
+        ),
+    )
     _flow_context_ready_event: asyncio.Event | None = None
     _phone_llm_active_tool_names: frozenset[str] = frozenset()
     _phone_llm_opening_pending: bool = False
+    _telemetry: Any = None
+    _GLOBAL_REPEAT_PHRASES: ClassVar[frozenset[str]] = frozenset(
+        {
+            "repeat",
+            "repeat that",
+            "repeat the question",
+            "can you repeat that",
+            "could you repeat that",
+            "say that again",
+            "say it again",
+            "one more time",
+            "i didn t catch that",
+            "i did not catch that",
+            "pardon",
+            "what was that",
+        }
+    )
+    _GLOBAL_END_PHRASES: ClassVar[frozenset[str]] = frozenset(
+        {
+            "stop",
+            "stop the interview",
+            "end the call",
+            "end this call",
+            "hang up",
+            "goodbye",
+            "good bye",
+        }
+    )
 
     @staticmethod
     def _tools_by_name(context: LLMContext) -> dict[str, Any]:
@@ -687,6 +769,44 @@ class PhoneLLMService(OpenAILLMService):
     def _previous_caller_message(cls, context: LLMContext) -> str | None:
         caller_messages = cls._caller_messages(context)
         return caller_messages[-2] if len(caller_messages) > 1 else None
+
+    @classmethod
+    def _function_call_after_last_caller(
+        cls, context: LLMContext, function_name: str
+    ) -> bool:
+        """Return whether this caller turn has already invoked a function.
+
+        A validation error leaves the flow on the same node. Without this
+        boundary check, the local gate would submit the same caller answer
+        again when Pipecat asks the LLM to respond to the tool result.
+        """
+        messages = context.get_messages()
+        last_caller_index = None
+        for index, message in enumerate(messages):
+            if (
+                isinstance(message, dict)
+                and message.get("role") == "user"
+                and isinstance(content := message.get("content"), str)
+                and not cls._is_task_message(content)
+            ):
+                last_caller_index = index
+
+        if last_caller_index is None:
+            return False
+
+        for message in messages[last_caller_index + 1 :]:
+            if not isinstance(message, dict) or message.get("role") != "assistant":
+                continue
+            tool_calls = message.get("tool_calls")
+            if not isinstance(tool_calls, list):
+                continue
+            for tool_call in tool_calls:
+                if not isinstance(tool_call, dict):
+                    continue
+                function = tool_call.get("function")
+                if isinstance(function, dict) and function.get("name") == function_name:
+                    return True
+        return False
 
     @staticmethod
     def _normalize_spoken_text(content: str) -> str:
@@ -1337,6 +1457,177 @@ class PhoneLLMService(OpenAILLMService):
             ):
                 return name
         return None
+
+    @classmethod
+    def _amount_and_period(cls, text: str) -> tuple[int | None, str]:
+        amount_match = re.search(r"(?<![\d,])\$?\s*(\d[\d,]*(?:\.\d+)?)", text)
+        amount: int | None = None
+        if amount_match is not None:
+            try:
+                amount = int(float(amount_match.group(1).replace(",", "")))
+            except ValueError:
+                amount = None
+        period_match = re.search(
+            r"(?:per|a|each)\s+(month|year|week|quarter)|"
+            r"\b(monthly|yearly|annual|annually|weekly|biweekly|bi weekly|"
+            r"semi monthly|semimonthly|twice a month|quarterly)\b",
+            text,
+            re.IGNORECASE,
+        )
+        period = ""
+        if period_match is not None:
+            token = next(group for group in period_match.groups() if group)
+            period = cls._INCOME_PERIOD_MAP.get(
+                " ".join(token.casefold().replace("-", " ").split()), ""
+            )
+        return amount, period
+
+    @classmethod
+    def _income_category(cls, text: str) -> str | None:
+        normalized = cls._normalize_spoken_text(text)
+        return next(
+            (
+                category
+                for category, pattern in cls._INCOME_CATEGORY_PATTERNS
+                if re.search(pattern, normalized)
+            ),
+            None,
+        )
+
+    @classmethod
+    def _income_receivers_value(
+        cls, context: LLMContext, content: str
+    ) -> dict[str, Any] | None:
+        members = cls._household_member_names(context)
+        if not members:
+            return None
+        normalized = cls._normalize_spoken_text(content)
+        if re.search(r"\b(?:no\s+one|nobody|none|no\s+income)\b", normalized):
+            return {"receivers": [], "no_one_receives": True}
+        words = set(normalized.split())
+        receivers: list[str] = []
+        for name, is_caller, _ in members:
+            name_words = cls._normalize_spoken_text(name).split()
+            if (
+                is_caller
+                and words & {"i", "me", "my", "myself"}
+                or name_words
+                and name_words[0] in words
+            ):
+                receivers.append(name)
+        if not receivers:
+            return None
+        return {"receivers": receivers}
+
+    @classmethod
+    def _income_packet_value(
+        cls, context: LLMContext, content: str
+    ) -> dict[str, Any] | None:
+        if not cls._household_member_names(context):
+            return None
+        normalized = cls._normalize_spoken_text(content)
+        if re.search(r"social\s+security", normalized) and not re.search(
+            r"retirement|disability|ssdi|\bssi\b", normalized
+        ):
+            return None
+        category = cls._income_category(content)
+        amount, period = cls._amount_and_period(content)
+        if category is None and amount is None:
+            return None
+        packet: dict[str, Any] = {}
+        if category is not None:
+            packet["category"] = category
+        if amount is not None:
+            packet["amount"] = amount
+        if period:
+            packet["period"] = period
+        return packet
+
+    @classmethod
+    def _social_security_clarification(
+        cls, context: LLMContext, content: str
+    ) -> dict[str, Any] | None:
+        """Combine an earlier amount with the clarification answer."""
+        last_assistant = (cls._last_message(context, "assistant") or "").casefold()
+        if "retirement" not in last_assistant or "disability" not in last_assistant:
+            return None
+        normalized = cls._normalize_spoken_text(content)
+        if "retirement" in normalized:
+            category = "Social Security Retirement"
+        elif "disability" in normalized:
+            category = "Social Security Disability"
+        elif "ssi" in normalized.split():
+            category = "SSI"
+        else:
+            return None
+        amount, period = cls._amount_and_period(
+            cls._previous_caller_message(context) or ""
+        )
+        packet: dict[str, Any] = {"category": category}
+        if amount is not None:
+            packet["amount"] = amount
+        if period:
+            packet["period"] = period
+        return packet
+
+    @classmethod
+    def _income_clarification_response(cls, context: LLMContext) -> str | None:
+        user_content = cls._last_caller_message(context)
+        if user_content is None:
+            return None
+        if cls._function_call_after_last_caller(context, "record_income_source"):
+            return None
+        normalized = cls._normalize_spoken_text(user_content)
+        if not re.search(r"social\s+security", normalized):
+            return None
+        if re.search(r"retirement|disability|ssdi|\bssi\b", normalized):
+            return None
+        last_assistant = (cls._last_message(context, "assistant") or "").casefold()
+        if "retirement" in last_assistant and "disability" in last_assistant:
+            return None
+        return "Is that Social Security retirement, disability, or SSI?"
+
+    @classmethod
+    def _income_correction_value(
+        cls, context: LLMContext, content: str
+    ) -> dict[str, Any] | None:
+        members = cls._household_member_names(context)
+        if not members:
+            return None
+        normalized = cls._normalize_spoken_text(content)
+        words = set(normalized.split())
+        person: str | None = None
+        for name, is_caller, _ in members:
+            name_words = cls._normalize_spoken_text(name).split()
+            if is_caller and words & {"i", "me", "my", "myself"}:
+                person = name
+                break
+            if name_words and name_words[0] in words:
+                person = name
+                break
+        if person is None:
+            return None
+        category = cls._income_category(content)
+        amount, period = cls._amount_and_period(content)
+        remove = bool(
+            re.search(
+                r"\b(?:remove|delete|take\s+out|no\s+longer|doesn'?t\s+get|"
+                r"does\s+not\s+get|not\s+receiving)\b",
+                normalized,
+            )
+        )
+        if category is None and amount is None and not remove:
+            return None
+        correction: dict[str, Any] = {"person_name": person}
+        if category is not None:
+            correction["category"] = category
+        if amount is not None:
+            correction["amount"] = amount
+        if period:
+            correction["period"] = period
+        if remove:
+            correction["remove"] = True
+        return correction
 
     @classmethod
     def _income_value(
@@ -2237,6 +2528,11 @@ class PhoneLLMService(OpenAILLMService):
             if names is not None:
                 return "record_names", {"names": names}
 
+        if "record_service_area" in tools and not self._function_call_after_last_caller(
+            context, "record_service_area"
+        ):
+            return "record_service_area", {"location": user_content.strip()}
+
         if "record_case_type" in tools:
             return "record_case_type", {
                 "case_description": self._case_description_value(context, user_content)
@@ -2268,6 +2564,45 @@ class PhoneLLMService(OpenAILLMService):
             income = self._no_income_confirmation(context, user_content)
             if income is not None:
                 return "record_income", {"income": income}
+
+        if "record_income_who_receives" in tools:
+            receivers = self._income_receivers_value(context, user_content)
+            if receivers is not None:
+                return "record_income_who_receives", receivers
+
+        if (
+            "record_income_source" in tools
+            and not self._function_call_after_last_caller(
+                context, "record_income_source"
+            )
+        ):
+            clarification = self._social_security_clarification(context, user_content)
+            if clarification is not None:
+                return "record_income_source", clarification
+            packet = self._income_packet_value(context, user_content)
+            if packet is not None:
+                return "record_income_source", packet
+
+        if (
+            "record_income_correction" in tools
+            and not self._function_call_after_last_caller(
+                context, "record_income_correction"
+            )
+        ):
+            correction = self._income_correction_value(context, user_content)
+            if correction is not None:
+                return "record_income_correction", correction
+
+        if (
+            "record_income_essential_expenses" in tools
+            and not self._function_call_after_last_caller(
+                context, "record_income_essential_expenses"
+            )
+            and user_content.strip()
+        ):
+            return "record_income_essential_expenses", {
+                "explanation": user_content.strip()
+            }
 
         if "record_address" in tools:
             address = self._address_confirmation_value(context, user_content)
@@ -2356,6 +2691,19 @@ class PhoneLLMService(OpenAILLMService):
                 if phone_type is not None:
                     return "record_phone_type", {"phone_type": phone_type}
 
+        for referral_tool in (
+            "send_general_referral_and_end",
+            "send_case_type_referral_and_end",
+            "send_over_limit_referral_and_end",
+        ):
+            if referral_tool not in tools:
+                continue
+            normalized = self._normalize_spoken_text(user_content)
+            if re.search(r"\b(?:text|sms|message|mensaje|texto)\b", normalized):
+                return referral_tool, {"delivery_method": "text"}
+            if re.search(r"\b(?:phone|call|telephone|telefono|teléfono)\b", normalized):
+                return referral_tool, {"delivery_method": "phone"}
+
         if "record_phone_number" in tools:
             confirmation = self._boolean_value(user_content)
             last_assistant = self._last_message(context, "assistant") or ""
@@ -2380,16 +2728,44 @@ class PhoneLLMService(OpenAILLMService):
 
         return None
 
-    @staticmethod
-    def _opening_prompt(context: LLMContext) -> str | None:
+    def _global_interaction_request(
+        self, context: LLMContext
+    ) -> tuple[str, str] | None:
+        """Handle bounded interaction controls before model inference.
+
+        Only exact normalized phrases qualify so ordinary answers are never
+        hijacked. Repeat replays the current step's question; stop ends the
+        call through the flow's global function so persistence still runs.
+        """
+        user_content = self._last_caller_message(context)
+        if user_content is None:
+            return None
+        if self._function_call_after_last_caller(context, "end_conversation"):
+            return None
+        normalized = self._normalize_spoken_text(user_content)
+        if normalized in self._GLOBAL_END_PHRASES:
+            if "end_conversation" in self._tools_by_name(context):
+                return ("end", "")
+            return None
+        if normalized in self._GLOBAL_REPEAT_PHRASES:
+            question = self._opening_prompt(context) or self._last_message(
+                context, "assistant"
+            )
+            if question and question.strip():
+                return ("repeat", question)
+        return None
+
+    def _record_extraction_outcome(self, source: str, tool: str = "") -> None:
+        recorder = self._telemetry
+        if isinstance(recorder, TelemetryRecorder):
+            recorder.record_extraction(source, tool)
+
+    def _opening_prompt(self, context: LLMContext) -> str | None:
         for message in reversed(context.get_messages()):
             if not isinstance(message, dict) or message.get("role") != "user":
                 continue
             content = message.get("content")
-            if (
-                not isinstance(content, str)
-                or PhoneLLMService._is_task_message(content) is False
-            ):
+            if not isinstance(content, str) or self._is_task_message(content) is False:
                 continue
             if "[User Prompt]" not in content:
                 continue
@@ -2410,10 +2786,319 @@ class PhoneLLMService(OpenAILLMService):
             if first_line.startswith("Ask what income or benefits"):
                 return "What income or benefits do you receive?"
             if first_line.startswith(
-                ("Ask only", "Ask the caller", "If ", "Only ", "Do not", "Do NOT")
+                (
+                    "Ask only",
+                    "Ask one concise",
+                    "Ask the caller",
+                    "If ",
+                    "Only ",
+                    "Do not",
+                    "Do NOT",
+                )
             ):
                 continue
             return first_line
+
+        # A few context-aware nodes intentionally keep their caller-facing
+        # question in the spoken-prompt catalog rather than duplicating it in
+        # the long tool instructions.  Use that catalog as a deterministic
+        # fallback so a new node never falls through to an improvised remote
+        # opening question.
+        relevant_tools = {
+            name
+            for name in getattr(self, "_phone_llm_active_tool_names", frozenset())
+            if name
+            in {
+                "record_phone_number",
+                "record_phone_type",
+                "record_name",
+                "record_adverse_parties",
+                "confirm_household_composition",
+                "confirm_assets_over_limit",
+                "record_service_area",
+                "record_case_type",
+                "record_domestic_violence",
+                "record_household_composition",
+                "record_income",
+                "record_assets_receives_benefits",
+                "record_assets_cash_accounts",
+                "record_assets_investments",
+                "record_assets_other_property",
+                "record_citizenship",
+                "record_ssn_last_4",
+                "record_date_of_birth",
+                "record_names",
+                "record_address",
+                "send_general_referral_and_end",
+                "send_case_type_referral_and_end",
+                "send_over_limit_referral_and_end",
+            }
+        }
+        prompt_keys = {
+            "record_phone_type": "record_phone_type_question",
+            "record_name": "record_name_question",
+            "record_service_area": "record_service_area_question",
+            "record_case_type": "record_case_type_question",
+            "record_domestic_violence": "record_domestic_violence_question",
+            "record_household_composition": "record_household_composition_question",
+            "record_income": "record_income_question",
+            "record_assets_receives_benefits": "record_assets_receives_benefits_question",
+            "record_assets_cash_accounts": "record_assets_cash_accounts_question",
+            "record_assets_investments": "record_assets_investments_question",
+            "record_assets_other_property": "record_assets_other_property_question",
+            "record_citizenship": "record_citizenship_question",
+            "record_ssn_last_4": "record_ssn_last_4_question",
+            "record_date_of_birth": "record_date_of_birth_question",
+            "record_names": "record_names_question",
+            "record_address": "record_address_question",
+            "confirm_assets_over_limit": "confirm_assets_over_limit_question",
+            "send_general_referral_and_end": "service_area_unresolved_question",
+            "send_case_type_referral_and_end": "case_type_ineligible_question",
+            "send_over_limit_referral_and_end": "confirm_income_over_limit_question",
+        }
+        language_state = self._state_snapshot(context) or {}
+        language_value = language_state.get("language")
+        language = (
+            language_value.get("language", "English")
+            if isinstance(language_value, dict)
+            else "English"
+        )
+        prompt_loader = NodePrompts()
+        if "record_adverse_parties" in relevant_tools:
+            state = self._state_snapshot(context) or {}
+            case_state = state.get("case_type")
+            description = (
+                case_state.get("case_description", "")
+                if isinstance(case_state, dict)
+                else ""
+            )
+            case_text = str(description).casefold()
+            if language.strip().lower() == "spanish":
+                if any(
+                    word in case_text for word in ("vivienda", "desalojo", "alquiler")
+                ):
+                    return "¿Quién es su arrendador o administrador de la propiedad?"
+                if any(
+                    word in case_text for word in ("divorcio", "separación", "custodia")
+                ):
+                    return (
+                        "¿Quién es la otra persona involucrada en este asunto familiar?"
+                    )
+                if any(word in case_text for word in ("trabajo", "empleo", "despido")):
+                    return "¿Quién es el empleador o la empresa involucrada?"
+                return "¿Quién está del otro lado de este asunto legal, como una persona, empresa, agencia u organización?"
+            if any(
+                word in case_text
+                for word in ("housing", "eviction", "landlord", "rent")
+            ):
+                return "Who is your landlord or property manager?"
+            if any(word in case_text for word in ("divorce", "separation", "custody")):
+                return "Who is the other person involved in this family-law issue?"
+            if any(
+                word in case_text for word in ("employment", "job", "fired", "employer")
+            ):
+                return "Who is the employer or company involved?"
+            return "Who is on the other side of this legal issue, such as a person, company, agency, or organization?"
+
+        if "record_phone_number" in relevant_tools:
+            phone_number = self._state_phone_number(context)
+            if not phone_number:
+                for message in context.get_messages():
+                    if not isinstance(message, dict) or message.get("role") != "user":
+                        continue
+                    content = message.get("content")
+                    if not isinstance(content, str):
+                        continue
+                    match = re.search(r"Phone number:\s*([^\n]+)", content)
+                    if match and match.group(1).strip():
+                        phone_number = match.group(1).strip()
+                        break
+            if phone_number:
+                digits = re.sub(r"\D", "", phone_number)
+                if len(digits) == 11 and digits.startswith("1"):
+                    digits = digits[1:]
+                if len(digits) == 10:
+                    number_words = (
+                        {
+                            "0": "cero",
+                            "1": "uno",
+                            "2": "dos",
+                            "3": "tres",
+                            "4": "cuatro",
+                            "5": "cinco",
+                            "6": "seis",
+                            "7": "siete",
+                            "8": "ocho",
+                            "9": "nueve",
+                        }
+                        if language.strip().lower() == "spanish"
+                        else {
+                            "0": "zero",
+                            "1": "one",
+                            "2": "two",
+                            "3": "three",
+                            "4": "four",
+                            "5": "five",
+                            "6": "six",
+                            "7": "seven",
+                            "8": "eight",
+                            "9": "nine",
+                        }
+                    )
+                    spoken_number = ", ".join(
+                        " ".join(number_words[digit] for digit in group)
+                        for group in (digits[:3], digits[3:6], digits[6:])
+                    )
+                    return prompt_loader.get_spoken_prompt(
+                        "record_phone_number_confirmation",
+                        language,
+                        spoken_phone_number=spoken_number,
+                    )
+            return prompt_loader.get_spoken_prompt(
+                "record_phone_number_request", language
+            )
+
+        if "confirm_household_composition" in relevant_tools:
+            task_text = "\n".join(
+                content
+                for message in context.get_messages()
+                if isinstance(message, dict)
+                and message.get("role") == "user"
+                and isinstance(content := message.get("content"), str)
+                and self._is_task_message(content)
+            )
+            adults = re.search(
+                r"Proposed total adults including the caller:\s*(\d+)", task_text
+            )
+            children = re.search(r"Proposed children under 18:\s*(\d+)", task_text)
+            if adults and children:
+                adult_count = int(adults.group(1))
+                child_count = int(children.group(1))
+                adult_phrase = (
+                    "one adult" if adult_count == 1 else f"{adult_count} adults"
+                )
+                child_phrase = (
+                    "no children"
+                    if child_count == 0
+                    else (
+                        "one child" if child_count == 1 else f"{child_count} children"
+                    )
+                )
+                return prompt_loader.get_spoken_prompt(
+                    "confirm_household_composition_question",
+                    language,
+                    adult_count_phrase=adult_phrase,
+                    child_count_phrase=child_phrase,
+                )
+
+        referral_prompt_key = None
+        if "send_general_referral_and_end" in relevant_tools:
+            task_text = "\n".join(
+                content
+                for message in context.get_messages()
+                if isinstance(message, dict)
+                and message.get("role") == "user"
+                and isinstance(content := message.get("content"), str)
+                and self._is_task_message(content)
+            ).casefold()
+            referral_prompt_key = (
+                "service_area_unserved_question"
+                if "outside law-line" in task_text
+                else "service_area_unresolved_question"
+            )
+        if referral_prompt_key:
+            try:
+                return prompt_loader.get_spoken_prompt(referral_prompt_key, language)
+            except (KeyError, TypeError):
+                pass
+
+        for tool_name, prompt_key in prompt_keys.items():
+            if tool_name not in relevant_tools:
+                continue
+            try:
+                return prompt_loader.get_spoken_prompt(prompt_key, language)
+            except (KeyError, TypeError):
+                continue
+        return None
+
+    @classmethod
+    def _latest_tool_result(
+        cls, context: LLMContext, function_name: str
+    ) -> dict[str, Any] | None:
+        """Return a completed tool result from the current caller turn."""
+        messages = context.get_messages()
+        last_caller_index = None
+        for index, message in enumerate(messages):
+            if (
+                isinstance(message, dict)
+                and message.get("role") == "user"
+                and isinstance(content := message.get("content"), str)
+                and not cls._is_task_message(content)
+            ):
+                last_caller_index = index
+        if last_caller_index is None:
+            return None
+
+        for index in range(len(messages) - 1, last_caller_index, -1):
+            message = messages[index]
+            if not isinstance(message, dict) or message.get("role") != "tool":
+                continue
+            tool_call_id = message.get("tool_call_id")
+            if not isinstance(tool_call_id, str):
+                continue
+            for previous in messages[last_caller_index + 1 : index]:
+                if (
+                    not isinstance(previous, dict)
+                    or previous.get("role") != "assistant"
+                ):
+                    continue
+                previous_tool_calls = previous.get("tool_calls")
+                if not isinstance(previous_tool_calls, list):
+                    continue
+                for tool_call in previous_tool_calls:
+                    if not isinstance(tool_call, dict):
+                        continue
+                    function = tool_call.get("function")
+                    if (
+                        not isinstance(function, dict)
+                        or function.get("name") != function_name
+                        or tool_call.get("id") != tool_call_id
+                    ):
+                        continue
+                    content = message.get("content")
+                    if not isinstance(content, str):
+                        return None
+                    try:
+                        result = json.loads(content)
+                    except json.JSONDecodeError:
+                        return None
+                    return result if isinstance(result, dict) else None
+        return None
+
+    @classmethod
+    def _service_area_tool_response(cls, context: LLMContext) -> str | None:
+        result = cls._latest_tool_result(context, "record_service_area")
+        if result is None:
+            return None
+
+        outcome = result.get("outcome")
+        candidates = result.get("candidates")
+        if outcome == "suggested" and isinstance(candidates, list) and candidates:
+            candidate = str(candidates[0])
+            return f"I found {candidate} as a possible match. Is that what you meant?"
+        if outcome == "ambiguous" and isinstance(candidates, list) and candidates:
+            names = [str(candidate) for candidate in candidates[:2]]
+            if len(names) == 1:
+                return f"I found {names[0]}. Is that what you meant?"
+            return (
+                f"I found more than one possible location: {names[0]} or {names[1]}. "
+                "Which one did you mean?"
+            )
+        if outcome in {"unknown", "unresolved_service_area"}:
+            return (
+                "I couldn't identify that location. Please tell me the Virginia "
+                "city or county where the legal issue happened."
+            )
         return None
 
     async def _process_context(self, context: LLMContext):
@@ -2446,6 +3131,37 @@ class PhoneLLMService(OpenAILLMService):
             await super()._process_context(context)
             return
 
+        service_area_response = self._service_area_tool_response(context)
+        if service_area_response is not None:
+            await self._push_llm_text(service_area_response)
+            return
+
+        interaction_request = self._global_interaction_request(context)
+        if interaction_request is not None:
+            action, text = interaction_request
+            if action == "repeat":
+                await self._push_llm_text(text)
+            else:
+                await self.run_function_calls(
+                    [
+                        FunctionCallFromLLM(
+                            context=context,
+                            tool_call_id=f"phone-global-{uuid.uuid4().hex[:8]}",
+                            function_name="end_conversation",
+                            arguments={},
+                        )
+                    ]
+                )
+            return
+
+        if "record_income_source" in getattr(
+            self, "_phone_llm_active_tool_names", frozenset()
+        ):
+            income_clarification = self._income_clarification_response(context)
+            if income_clarification is not None:
+                await self._push_llm_text(income_clarification)
+                return
+
         deterministic_request = self._deterministic_function_request(context)
         logger.debug(
             "PhoneLLM deterministic gate: active_tools={} context_tools={} "
@@ -2456,6 +3172,15 @@ class PhoneLLMService(OpenAILLMService):
             deterministic_request,
         )
         if deterministic_request is None:
+            if self._last_caller_message(context) is not None:
+                self._record_extraction_outcome("model")
+            if "record_phone_type" in getattr(
+                self, "_phone_llm_active_tool_names", frozenset()
+            ) and self._last_caller_message(context):
+                await self._push_llm_text(
+                    "Please choose one: mobile, home, work, or other."
+                )
+                return
             if "record_household_composition" in getattr(
                 self, "_phone_llm_active_tool_names", frozenset()
             ):
@@ -2469,6 +3194,7 @@ class PhoneLLMService(OpenAILLMService):
             return
 
         function_name, arguments = deterministic_request
+        self._record_extraction_outcome("deterministic", function_name)
         await self.start_ttfb_metrics()
         await self.stop_ttfb_metrics()
         if function_name == "record_language" and arguments["language"] is None:
@@ -2534,6 +3260,7 @@ async def run_bot(
     configure_transport: TransportSetup | None = None,
     user_idle_timeout_secs: float | None = None,
     strict_user_muting: bool = False,
+    guided_intake: bool | None = None,
 ):
     """
     Main function to set up and run the VLAS intake bot.
@@ -2680,6 +3407,20 @@ async def run_bot(
         flow_manager.state["call_id"] = call_id
         flow_manager.state["phone"] = caller_phone_number
         flow_manager.state["_user_turn_started_count"] = 0
+        llm_provider = get_ev("CONVERSATIONAL_LLM_PROVIDER", "phonellm").strip().lower()
+        llm_model = (
+            get_ev("AZURE_LLM_MODEL")
+            if llm_provider == "azure"
+            else get_ev("OMLX_MODEL")
+        )
+        telemetry = TelemetryRecorder(
+            call_id=call_id, provider=llm_provider, model=llm_model
+        )
+        flow_manager._telemetry = telemetry
+        if isinstance(llm, PhoneLLMService):
+            llm._telemetry = telemetry
+        if guided_intake is not None:
+            flow_manager.state[GUIDED_INTAKE_STATE_KEY] = guided_intake
         flow_manager._transcript_handler = transcript_handler
         flow_manager._tts_services = {
             Language.EN: english_tts,
@@ -2710,6 +3451,7 @@ async def run_bot(
 
         idle_retry_handler = IdleRetryHandler()
         empty_turn_retry_handler = IdleRetryHandler(prompt_prefix="empty_turn_retry")
+        turn_started_at: float | None = None
 
         async def queue_idle_frames_with_transcript(
             frames: list[TTSSpeakFrame | EndFrame],
@@ -2721,6 +3463,8 @@ async def run_bot(
 
         @context_aggregator.user().event_handler("on_user_turn_started")
         async def on_user_turn_started(aggregator, strategy):
+            nonlocal turn_started_at
+            turn_started_at = datetime.now(UTC).timestamp()
             flow_manager.state["_user_turn_started_count"] = (
                 flow_manager.state.get("_user_turn_started_count", 0) + 1
             )
@@ -2754,6 +3498,12 @@ async def run_bot(
         async def on_assistant_turn_stopped(
             aggregator, message: AssistantTurnStoppedMessage
         ):
+            nonlocal turn_started_at
+            if turn_started_at is not None:
+                telemetry.record_turn_latency(
+                    datetime.now(UTC).timestamp() - turn_started_at
+                )
+                turn_started_at = None
             timeout_secs = adaptive_idle_timeout.timeout_for_content(message.content)
             if timeout_secs > resolved_user_idle_timeout_secs:
                 logger.debug(
@@ -2789,6 +3539,7 @@ async def run_bot(
 
         @worker.event_handler("on_pipeline_finished")
         async def on_pipeline_finished(worker, frame):
+            telemetry.record_completion()
             await save_state_to_json(flow_manager.state)
             ls_result = await save_intake_legalserver(flow_manager.state)
             if ls_result.overall == LegalServerOverall.FAILED:

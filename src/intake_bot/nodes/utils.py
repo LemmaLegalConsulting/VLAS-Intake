@@ -13,6 +13,7 @@ from intake_bot.models.intake_flow_result import (
     ServiceAreaResult,
     Status,
 )
+from intake_bot.telemetry import get_telemetry
 from intake_bot.utils.ev import ev_is_true
 
 _SAFE_VALIDATION_LOCATION_PARTS = {
@@ -100,15 +101,21 @@ def convert_and_log_result(state_key: str):
                     flow_manager.state.pop(state_key, None)
                 raise
             if isinstance(result, IntakeFlowResult):
+                recorder = get_telemetry(flow_manager)
                 if result.status == Status.SUCCESS:
                     flow_manager.state[state_key] = result.model_dump(
                         exclude={"status", "error"}, exclude_none=True, mode="json"
                     )
+                    if recorder is not None:
+                        recorder.record_validation(state_key, True)
                 else:
                     if _had_key:
                         flow_manager.state[state_key] = _previous_value
                     else:
                         flow_manager.state.pop(state_key, None)
+                    if recorder is not None:
+                        recorder.record_validation(state_key, False)
+                        recorder.record_repair(state_key)
                 if isinstance(result, ServiceAreaResult):
                     result = result.model_dump(mode="json")
                 else:
