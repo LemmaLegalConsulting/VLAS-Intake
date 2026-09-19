@@ -246,3 +246,61 @@ def test_register_dv_excluded_does_not_exclude_caller():
     caller = registry.caller_record()
     assert record is caller
     assert record.has_role("dv_excluded") is False
+
+
+def test_alias_matching_resolves_nickname():
+    registry = _caller_registry()
+    caller = registry.caller_record()
+    registry.register_alias(caller, "Vicky")
+    registry.register_alias(caller, "Vic")
+
+    assert registry.find_household_member("Vicky") is caller
+    assert registry.find_household_member("Vicky Rodriguez") is caller
+    assert registry.find_household_member("Victoria") is caller
+
+
+def test_alias_ambiguity_returns_none():
+    registry = _caller_registry()
+    first = registry.register_household_member(
+        name="Michael Rodriguez", relationship="son"
+    )
+    second = registry.register_household_member(
+        name="Michael Vance", relationship="nephew"
+    )
+    registry.register_alias(first, "Mikey")
+    registry.register_alias(second, "Mikey")
+
+    assert registry.find_household_member("Mikey") is None
+
+
+def test_aliases_round_trip_through_state():
+    registry = _caller_registry()
+    registry.register_alias(registry.caller_record(), "Vicky")
+
+    restored = PeopleRegistry.from_state({"people": registry.to_state()})
+
+    caller = restored.caller_record()
+    assert caller is not None
+    assert caller.aliases == ["Vicky"]
+    assert restored.find_household_member("Vicky") is caller
+
+
+def test_register_alias_ignores_display_name_duplicates_and_blanks():
+    registry = _caller_registry()
+    caller = registry.caller_record()
+
+    registry.register_alias(caller, "Victoria Lynn Rodriguez")
+    registry.register_alias(caller, "Vicky")
+    registry.register_alias(caller, "vicky")
+    registry.register_alias(caller, "   ")
+
+    assert caller.aliases == ["Vicky"]
+
+
+def test_matching_is_unchanged_without_aliases():
+    registry = _caller_registry()
+    caller = registry.caller_record()
+
+    assert caller.aliases == []
+    assert registry.find_household_member("Victoria Rodriguez") is caller
+    assert registry.find_household_member("Vicky") is None

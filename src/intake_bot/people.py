@@ -62,6 +62,7 @@ class PersonRecord(BaseModel):
     organization_name: str | None = None
     dob: date | None = None
     phones: list[dict[str, Any]] = Field(default_factory=list)
+    aliases: list[str] = Field(default_factory=list)
     relationship: str | None = None
     is_caller: bool = False
     roles: list[str] = Field(default_factory=list)
@@ -162,8 +163,7 @@ class PeopleRegistry:
         return person_id
 
     @staticmethod
-    def _matches(record: PersonRecord, normalized_name: str) -> bool:
-        candidate = record.normalized_name
+    def _name_matches(candidate: str, normalized_name: str) -> bool:
         if not candidate or not normalized_name:
             return False
         if candidate == normalized_name:
@@ -174,6 +174,18 @@ class PeopleRegistry:
             candidate_tokens <= query_tokens or query_tokens <= candidate_tokens
         )
 
+    @staticmethod
+    def _normalized_names(record: PersonRecord) -> list[str]:
+        names = [record.normalized_name]
+        names.extend(normalize_person_name(alias) for alias in record.aliases)
+        return [name for name in names if name]
+
+    def _matches(self, record: PersonRecord, normalized_name: str) -> bool:
+        return any(
+            self._name_matches(candidate, normalized_name)
+            for candidate in self._normalized_names(record)
+        )
+
     def _find_unique(
         self, records: list[PersonRecord], name: str
     ) -> PersonRecord | None:
@@ -181,7 +193,9 @@ class PeopleRegistry:
         if not normalized_name:
             return None
         exact = [
-            record for record in records if record.normalized_name == normalized_name
+            record
+            for record in records
+            if normalized_name in self._normalized_names(record)
         ]
         candidates = exact or [
             record for record in records if self._matches(record, normalized_name)
@@ -305,6 +319,20 @@ class PeopleRegistry:
             existing.phones = [phone for phone in phones if isinstance(phone, dict)]
         existing.add_role(ROLE_ADVERSE_PARTY)
         return existing
+
+    def register_alias(self, record: PersonRecord, alias: str) -> None:
+        """Add a nickname or alternate name used for matching only."""
+        cleaned = alias.strip()
+        if not cleaned:
+            return
+        normalized = normalize_person_name(cleaned)
+        if not normalized or normalized == record.normalized_name:
+            return
+        if normalized in {
+            normalize_person_name(existing) for existing in record.aliases
+        }:
+            return
+        record.aliases.append(cleaned)
 
     def register_dv_excluded(
         self, name: str, relationship: str | None = None

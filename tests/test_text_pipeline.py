@@ -15,6 +15,7 @@ from intake_bot.bot import PhoneLLMService
 from intake_bot.nodes.nodes import (
     NodeDependencies,
     node_income_source,
+    node_income_who_receives,
     node_record_address,
     node_record_domestic_violence,
     node_record_household_composition,
@@ -25,6 +26,7 @@ from intake_bot.nodes.nodes import (
     node_start,
     record_household_composition,
 )
+from intake_bot.people import PeopleRegistry
 from intake_bot.testing.text_pipeline import (
     ScriptedFunctionCall,
     ScriptedLLMResponse,
@@ -1685,3 +1687,59 @@ async def test_phone_llm_income_source_handles_unknown_amount_phrases():
         "amount": 0,
         "period": "Monthly",
     }
+
+
+def test_phone_llm_income_receivers_resolve_registry_aliases():
+    context = LLMContext(
+        messages=[
+            {
+                "role": "developer",
+                "content": json.dumps(
+                    {
+                        "household_members": {
+                            "members": [
+                                {
+                                    "name": "Victoria Lynn Rodriguez",
+                                    "is_caller": True,
+                                    "aliases": ["Vicky"],
+                                },
+                                {"name": "Michael", "is_caller": False},
+                            ]
+                        }
+                    }
+                ),
+            }
+        ]
+    )
+
+    assert PhoneLLMService._income_receivers_value(
+        context, "Vicky receives income"
+    ) == {"receivers": ["Victoria Lynn Rodriguez"]}
+    assert PhoneLLMService._income_receivers_value(
+        context, "Vicky and Michael receive income"
+    ) == {"receivers": ["Victoria Lynn Rodriguez", "Michael"]}
+
+
+@pytest.mark.asyncio
+async def test_state_context_includes_registry_aliases_for_household_members():
+    llm = PhoneLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    registry = PeopleRegistry()
+    registry.register_caller(first="Victoria", middle="Lynn", last="Rodriguez")
+    registry.register_alias(registry.caller_record(), "Vicky")
+
+    async with TextSession(
+        llm=llm,
+        initial_node=node_income_who_receives(),
+        call_id="state-context-aliases",
+    ) as session:
+        session.flow_manager.state.update(
+            {
+                "people": registry.to_state(),
+                "household_members": {"members": registry.to_household_members()},
+            }
+        )
+        message = session.flow_manager._build_state_context_message()
+
+    assert message is not None
+    content = json.loads(message["content"].rsplit("\n", 1)[-1])
+    assert content["household_members"]["members"][0]["aliases"] == ["Vicky"]

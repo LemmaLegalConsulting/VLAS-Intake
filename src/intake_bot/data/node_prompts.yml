@@ -341,7 +341,8 @@ record_name:
         5. If the caller gives a pronunciation-based correction such as "It's Adamson" or "The last name is Damson," repeat back your best spelling guess and ask them to confirm or spell only that part.
         6. IMPORTANT: If the caller says "correct" or "yes" but then provides a spelling that does NOT match what you just spelled out, treat the caller's spelling as the authoritative version. Do NOT accept it as confirmed until you have reconciled the contradiction.
         7. Only use the `record_name` function after the caller confirms that the spelling of their full name is correct.
-        8. Before calling the function, briefly say: "Thank you, let me save that."
+        8. If the caller says they go by a nickname or a different first name (for example, "Victoria, but everyone calls me Vicky"), put that name in the `nickname` argument. Do not ask for a nickname only to fill the field.
+        9. Before calling the function, briefly say: "Thank you, let me save that."
 
         [User Prompt]
         (Translate this to the caller's language if they are not speaking English)

@@ -225,6 +225,8 @@ class StateContextFlowManager(FlowManager):
                 continue
             trimmed_state[key] = trimmed_value
 
+        self._attach_people_aliases(trimmed_state)
+
         if not trimmed_state:
             return None
 
@@ -236,6 +238,43 @@ class StateContextFlowManager(FlowManager):
                 f"{json.dumps(trimmed_state, ensure_ascii=True, separators=(',', ':'))}"
             ),
         }
+
+    def _attach_people_aliases(self, trimmed_state: dict) -> None:
+        """Expose registry nicknames next to the household roster.
+
+        The people registry itself stays out of the model context, but nicknames
+        are useful both to the model and to the PhoneLLM deterministic gate, so
+        they are attached to the household member entries that are already in
+        the context.
+        """
+        people = self.state.get("people")
+        records = people.get("people") if isinstance(people, dict) else None
+        if not isinstance(records, list):
+            return
+        aliases_by_name: dict[str, list[str]] = {}
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+            name = record.get("full_name") or record.get("organization_name")
+            aliases = record.get("aliases")
+            if isinstance(name, str) and isinstance(aliases, list):
+                cleaned = [
+                    alias for alias in aliases if isinstance(alias, str) and alias
+                ]
+                if cleaned:
+                    aliases_by_name[name] = cleaned
+        if not aliases_by_name:
+            return
+        household = trimmed_state.get("household_members")
+        members = household.get("members") if isinstance(household, dict) else None
+        if not isinstance(members, list):
+            return
+        for member in members:
+            if not isinstance(member, dict) or not isinstance(member.get("name"), str):
+                continue
+            aliases = aliases_by_name.get(member["name"])
+            if aliases:
+                member["aliases"] = aliases
 
     async def _update_llm_context(
         self,
@@ -1746,17 +1785,15 @@ class PhoneLLMService(OpenAILLMService):
     def _income_receivers_value(
         cls, context: LLMContext, content: str
     ) -> dict[str, Any] | None:
-        members = cls._household_member_names(context)
-        if not members:
-            return None
         records = cls._household_member_records(context)
+        if not records:
+            return None
         normalized = cls._normalize_spoken_text(content)
         words = set(normalized.split())
 
         receivers: list[str] = []
         for record in records:
             name = record["name"]
-            name_words = cls._normalize_spoken_text(name).split()
             if (
                 record.get("is_caller") is True
                 and words
@@ -1766,8 +1803,7 @@ class PhoneLLMService(OpenAILLMService):
                     "myself",
                     "mine",
                 }
-                or name_words
-                and name_words[0] in words
+                or cls._member_name_tokens(record) & words
             ):
                 receivers.append(name)
         if receivers:
@@ -1815,6 +1851,22 @@ class PhoneLLMService(OpenAILLMService):
         ) or words & {"no", "nope"}:
             return {"receivers": [], "no_one_receives": True}
         return None
+
+    @classmethod
+    def _member_name_tokens(cls, record: dict[str, Any]) -> set[str]:
+        """First tokens of a member's recorded name and any nicknames."""
+        candidates: list[str] = []
+        name = record.get("name")
+        if isinstance(name, str):
+            candidates.append(name)
+        aliases = record.get("aliases")
+        if isinstance(aliases, list):
+            candidates.extend(alias for alias in aliases if isinstance(alias, str))
+        return {
+            token
+            for candidate in candidates
+            for token in cls._normalize_spoken_text(candidate).split()[:1]
+        }
 
     @classmethod
     def _income_more_value(cls, content: str) -> bool | None:
@@ -1904,18 +1956,23 @@ class PhoneLLMService(OpenAILLMService):
     def _income_correction_value(
         cls, context: LLMContext, content: str
     ) -> dict[str, Any] | None:
-        members = cls._household_member_names(context)
-        if not members:
+        records = cls._household_member_records(context)
+        if not records:
             return None
         normalized = cls._normalize_spoken_text(content)
         words = set(normalized.split())
         person: str | None = None
-        for name, is_caller, _ in members:
-            name_words = cls._normalize_spoken_text(name).split()
-            if is_caller and words & {"i", "me", "my", "myself"}:
+        for record in records:
+            name = record["name"]
+            if record.get("is_caller") is True and words & {
+                "i",
+                "me",
+                "my",
+                "myself",
+            }:
                 person = name
                 break
-            if name_words and name_words[0] in words:
+            if cls._member_name_tokens(record) & words:
                 person = name
                 break
         if person is None:

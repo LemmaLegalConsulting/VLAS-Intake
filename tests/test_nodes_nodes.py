@@ -61,6 +61,7 @@ from intake_bot.nodes.nodes import (
     system_phone_number,
 )
 from intake_bot.nodes.validator import IntakeValidator
+from intake_bot.people import PeopleRegistry
 from intake_bot.services.dialpad import REFERRAL
 from intake_bot.utils.node_prompts import NodePrompts
 
@@ -3925,3 +3926,45 @@ async def test_guided_income_rejects_dv_excluded_person(flow_manager):
     assert result.status == Status.ERROR
     assert "harmed them" in result.error
     assert next_node is None
+
+
+@pytest.mark.asyncio
+async def test_record_name_registers_nickname_alias(flow_manager):
+    await record_name(flow_manager, "Victoria", "", "Rodriguez", nickname="Vicky")
+
+    people = flow_manager.state["people"]["people"]
+    assert people[0]["aliases"] == ["Vicky"]
+
+
+@pytest.mark.asyncio
+async def test_record_names_registers_additional_names_as_aliases(flow_manager):
+    await record_name(flow_manager, "Victoria", "Lynn", "Rodriguez")
+
+    await record_names(
+        flow_manager,
+        [{"first": "Vicky", "last": "Rodriguez", "type": "Nickname"}],
+    )
+
+    people = flow_manager.state["people"]["people"]
+    assert people[0]["aliases"] == ["Vicky Rodriguez"]
+
+
+@pytest.mark.asyncio
+async def test_guided_income_resolves_nickname_alias(flow_manager):
+    from intake_bot.nodes.nodes import record_income_who_receives
+
+    await record_name(flow_manager, "Victoria", "", "Rodriguez", nickname="Vicky")
+    registry = PeopleRegistry.from_state(flow_manager.state)
+    flow_manager.state["household_members"] = {
+        "members": registry.to_household_members()
+    }
+    flow_manager.state["_guided_intake"] = True
+
+    result, next_node = await record_income_who_receives(
+        flow_manager, receivers=["Vicky"]
+    )
+
+    caller = registry.caller_record()
+    assert result is None
+    assert "record_income_source_prompt" in next_node
+    assert flow_manager.state["_income_interview"]["recipient_ids"] == [caller.id]

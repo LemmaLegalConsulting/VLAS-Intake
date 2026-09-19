@@ -1528,7 +1528,12 @@ async def record_phone_type(
 
 @convert_and_log_result("names")
 async def record_name(
-    flow_manager: FlowManager, first: str, middle: str, last: str, suffix: str = ""
+    flow_manager: FlowManager,
+    first: str,
+    middle: str,
+    last: str,
+    suffix: str = "",
+    nickname: str = "",
 ) -> tuple[IntakeFlowResult | None, NodeConfig | None]:
     try:
         name_validated = CallerName.model_validate(
@@ -1551,12 +1556,14 @@ async def record_name(
 
     result = CallerNamesResult(status=Status.SUCCESS, names=[name_validated])
     registry = _people_registry(flow_manager)
-    registry.register_caller(
+    caller = registry.register_caller(
         first=name_validated.first,
         middle=name_validated.middle,
         last=name_validated.last,
         suffix=name_validated.suffix,
     )
+    if nickname.strip():
+        registry.register_alias(caller, nickname)
     _store_people_registry(flow_manager, registry)
     next_node = NodeConfig(node_record_service_area())
     return result, next_node
@@ -3329,6 +3336,17 @@ async def record_names(
         return result, None
 
     result = CallerNamesResult(status=Status.SUCCESS, names=names_validated)
+    registry = _people_registry(flow_manager)
+    caller = registry.caller_record()
+    if caller is not None:
+        for name in names_validated.root[1:]:
+            alias = " ".join(
+                part
+                for part in (name.first, name.middle, name.last, name.suffix)
+                if part
+            )
+            registry.register_alias(caller, alias)
+        _store_people_registry(flow_manager, registry)
     next_node = NodeConfig(node_record_address())
     return result, next_node
 
