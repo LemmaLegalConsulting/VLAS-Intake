@@ -1885,18 +1885,35 @@ class PhoneLLMService(OpenAILLMService):
         return cls._boolean_value(content)
 
     @classmethod
-    def _income_packet_value(
+    def _income_packets_value(
         cls, context: LLMContext, content: str
-    ) -> dict[str, Any] | None:
+    ) -> list[dict[str, Any]] | None:
+        """Parse every income clause in one caller answer.
+
+        A caller may give more than one source at once ("she gets $400 SSI and
+        $200 food stamps"). Each clause becomes its own packet so the flow can
+        record one function call per source.
+        """
         if not cls._household_member_names(context):
             return None
         normalized = cls._normalize_spoken_text(content)
         if re.search(r"social\s+security", normalized) and not re.search(
             r"retirement|disability|ssdi|\bssi\b", normalized
         ):
+            # Ambiguous Social Security is handled by the clarification flow.
             return None
-        category = cls._income_category(content)
-        amount, period = cls._amount_and_period(content)
+        clauses = re.split(r"(?<!\d),(?!\d)|;|\band\b", content, flags=re.IGNORECASE)
+        packets: list[dict[str, Any]] = []
+        for clause in clauses:
+            packet = cls._income_clause_packet(clause)
+            if packet is not None:
+                packets.append(packet)
+        return packets or None
+
+    @classmethod
+    def _income_clause_packet(cls, clause: str) -> dict[str, Any] | None:
+        category = cls._income_category(clause)
+        amount, period = cls._amount_and_period(clause)
         if category is None and amount is None:
             return None
         packet: dict[str, Any] = {}
@@ -1907,6 +1924,13 @@ class PhoneLLMService(OpenAILLMService):
         if period:
             packet["period"] = period
         return packet
+
+    @classmethod
+    def _income_packet_value(
+        cls, context: LLMContext, content: str
+    ) -> dict[str, Any] | None:
+        packets = cls._income_packets_value(context, content)
+        return packets[0] if packets else None
 
     @classmethod
     def _social_security_clarification(
@@ -2840,6 +2864,32 @@ class PhoneLLMService(OpenAILLMService):
         if len(parts) > 2:
             result["middle"] = " ".join(parts[1:-1])
         return [result]
+
+    def _deterministic_function_requests(
+        self, context: LLMContext
+    ) -> list[tuple[str, dict[str, Any]]]:
+        """Return every function call the current caller turn should produce.
+
+        Most steps produce one call. A caller who gives several income sources
+        in one answer produces one call per source; the flow runs them in the
+        same turn and transitions once to the last returned node.
+        """
+        tools = self._tools_by_name(context)
+        for name in getattr(self, "_phone_llm_active_tool_names", frozenset()):
+            tools.setdefault(name, None)
+        user_content = self._last_caller_message(context)
+        if (
+            "record_income_source" in tools
+            and user_content is not None
+            and not self._function_call_after_last_caller(
+                context, "record_income_source"
+            )
+        ):
+            packets = self._income_packets_value(context, user_content)
+            if packets is not None and len(packets) > 1:
+                return [("record_income_source", packet) for packet in packets]
+        request = self._deterministic_function_request(context)
+        return [request] if request is not None else []
 
     def _deterministic_function_request(
         self, context: LLMContext
@@ -3806,16 +3856,16 @@ class PhoneLLMService(OpenAILLMService):
                 await self._push_llm_text(income_clarification)
                 return
 
-        deterministic_request = self._deterministic_function_request(context)
+        deterministic_requests = self._deterministic_function_requests(context)
         logger.debug(
             "PhoneLLM deterministic gate: active_tools={} context_tools={} "
-            "user_message_present={} request={}",
+            "user_message_present={} requests={}",
             sorted(getattr(self, "_phone_llm_active_tool_names", frozenset())),
             sorted(self._tools_by_name(context)),
             self._last_message(context, "user") is not None,
-            deterministic_request,
+            deterministic_requests,
         )
-        if deterministic_request is None:
+        if not deterministic_requests:
             if self._last_caller_message(context) is not None:
                 self._record_extraction_outcome("model")
             if "record_phone_type" in getattr(
@@ -3837,11 +3887,15 @@ class PhoneLLMService(OpenAILLMService):
             await self._process_context_with_markup_fallback(context)
             return
 
-        function_name, arguments = deterministic_request
-        self._record_extraction_outcome("deterministic", function_name)
+        for function_name, _arguments in deterministic_requests:
+            self._record_extraction_outcome("deterministic", function_name)
         await self.start_ttfb_metrics()
         await self.stop_ttfb_metrics()
-        if function_name == "record_language" and arguments["language"] is None:
+        if (
+            len(deterministic_requests) == 1
+            and deterministic_requests[0][0] == "record_language"
+            and deterministic_requests[0][1]["language"] is None
+        ):
             await self._push_llm_text(self._LANGUAGE_PROMPT)
             return
 
@@ -3854,6 +3908,7 @@ class PhoneLLMService(OpenAILLMService):
                     function_name=function_name,
                     arguments=arguments,
                 )
+                for function_name, arguments in deterministic_requests
             ]
         )
 

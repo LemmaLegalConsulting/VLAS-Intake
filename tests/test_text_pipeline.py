@@ -1743,3 +1743,80 @@ async def test_state_context_includes_registry_aliases_for_household_members():
     assert message is not None
     content = json.loads(message["content"].rsplit("\n", 1)[-1])
     assert content["household_members"]["members"][0]["aliases"] == ["Vicky"]
+
+
+def _income_context_with(content: str) -> LLMContext:
+    context = _income_context()
+    return LLMContext(
+        messages=[*context.get_messages(), {"role": "user", "content": content}]
+    )
+
+
+def test_phone_llm_income_packets_value_parses_multiple_sources():
+    context = _income_context()
+
+    packets = PhoneLLMService._income_packets_value(
+        context,
+        "She gets $400 a month from SSI and $200 a month in food stamps.",
+    )
+
+    assert packets == [
+        {"category": "SSI", "amount": 400, "period": "Monthly"},
+        {"category": "Food Stamps", "amount": 200, "period": "Monthly"},
+    ]
+
+
+def test_phone_llm_income_packets_value_handles_mixed_periods():
+    context = _income_context()
+
+    packets = PhoneLLMService._income_packets_value(
+        context,
+        "She gets $1,200 a month from work, $350 child support, "
+        "and $2,000 a year from a pension.",
+    )
+
+    assert packets == [
+        {"category": "Employment", "amount": 1200, "period": "Monthly"},
+        {"category": "Child Support", "amount": 350},
+        {
+            "category": "Pension/Retirement (Not Soc. Sec.)",
+            "amount": 2000,
+            "period": "Annually",
+        },
+    ]
+
+
+def test_phone_llm_income_packets_value_keeps_social_security_clarification():
+    context = _income_context()
+
+    assert (
+        PhoneLLMService._income_packets_value(
+            context, "She gets $800 a month from Social Security."
+        )
+        is None
+    )
+
+
+def test_phone_llm_deterministic_gate_returns_multiple_income_requests():
+    llm = PhoneLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    llm._phone_llm_active_tool_names = frozenset({"record_income_source"})
+    context = _income_context_with(
+        "She gets $400 a month from SSI and $200 a month in food stamps."
+    )
+
+    requests = llm._deterministic_function_requests(context)
+
+    assert [name for name, _ in requests] == [
+        "record_income_source",
+        "record_income_source",
+    ]
+    assert requests[0][1] == {
+        "category": "SSI",
+        "amount": 400,
+        "period": "Monthly",
+    }
+    assert requests[1][1] == {
+        "category": "Food Stamps",
+        "amount": 200,
+        "period": "Monthly",
+    }

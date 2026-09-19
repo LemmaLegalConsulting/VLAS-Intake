@@ -2,9 +2,11 @@ from typing import Any
 
 import pytest
 
+from intake_bot.bot import PhoneLLMService
 from intake_bot.nodes.nodes import (
     node_assets_presence,
     node_income_who_receives,
+    node_record_domestic_violence,
 )
 from intake_bot.people import PeopleRegistry
 from intake_bot.testing.text_pipeline import (
@@ -568,5 +570,52 @@ async def test_guided_income_preserves_unknown_amount_through_commit():
     assert listing == {
         "Victoria Lynn Rodriguez": {
             "Income Not Provided": {"amount": 0, "period": "Monthly"}
+        }
+    }
+
+
+@pytest.mark.asyncio
+async def test_guided_income_records_multiple_sources_in_one_turn():
+    llm = PhoneLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+
+    async with TextSession(
+        llm=llm,
+        initial_node=node_record_domestic_violence(),
+        call_id="guided-multi-source",
+    ) as session:
+        session.flow_manager.state.update(
+            {
+                "_guided_intake": True,
+                "language": {"language": "English"},
+                "names": {
+                    "names": [
+                        {
+                            "first": "Victoria",
+                            "last": "Rodriguez",
+                            "type": "Legal Name",
+                        }
+                    ]
+                },
+            }
+        )
+        await session.start()
+        await session.send_user_turn("No")
+        await session.send_user_turn("It's just me")
+        await session.send_user_turn("Yes, that's correct")
+        await session.send_user_turn("just me")
+        multi = await session.send_user_turn(
+            "I get $400 a month from SSI and $200 a month in food stamps"
+        )
+        more = await session.send_user_turn("No")
+        summary = await session.send_user_turn("Yes, that's right")
+
+    assert multi.current_node == "record_income_more"
+    assert multi.assistant_text == ("Do you receive any other income or benefits?",)
+    assert more.current_node == "confirm_income_summary"
+    assert summary.current_node == "record_assets_presence"
+    assert summary.state["income"]["listing"] == {
+        "Victoria Rodriguez": {
+            "SSI": {"amount": 400, "period": "Monthly"},
+            "Food Stamps": {"amount": 200, "period": "Monthly"},
         }
     }

@@ -715,6 +715,7 @@ record_income_source:
 
         [After the caller answers]
         Call `record_income_source` with the income source as `category`, the amount as `amount` in whole dollars, and how often it is received as `period`.
+        If the caller gives more than one source in one answer, call the function once for each source in the same turn.
         If the income belongs to a different household member than the one being asked about, set `recipient_name` to that person's recorded name. If the caller uses a different name for that person, ask which recorded member they mean before recording it.
         Record one source per call; the next question asks whether there is another source.
 
