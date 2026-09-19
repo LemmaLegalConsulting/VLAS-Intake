@@ -500,8 +500,14 @@ class MemberIncome(
         redundant entries downstream would create unnecessary LegalServer income
         records and add noise to the pipeline state.
 
-        Post-condition: if all amounts were 0, self.root contains exactly one
-        entry: {"No Household Income": IncomeDetail(amount=0, period=Monthly)}.
+        Exception: a member whose only entry is "Income Not Provided" at $0 is
+        an explicit "I do not know the amount" answer, not an exhaustive zero
+        listing, so it is preserved.  The guided interview and the legacy
+        model both use exactly that single-entry shape for unknown amounts.
+
+        Post-condition: if all amounts were 0 and the listing is not a sole
+        "Income Not Provided" entry, self.root contains exactly one entry:
+        {"No Household Income": IncomeDetail(amount=0, period=Monthly)}.
 
         Note: the household-level strip_zero_only_members validator relies on
         this invariant — it recognises a member with no real income by checking
@@ -510,6 +516,8 @@ class MemberIncome(
         if not self.root:
             return self
         if all(detail.amount == 0 for detail in self.root.values()):
+            if set(self.root) == {"Income Not Provided"}:
+                return self
             self.root = {
                 "No Household Income": IncomeDetail(
                     amount=0, period=IncomePeriod.MONTHLY

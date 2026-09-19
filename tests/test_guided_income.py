@@ -182,3 +182,38 @@ def test_summary_sentences_use_second_person_for_caller():
         "you receive $1,200 a month from Employment, "
         "Michael receives $350 a month from Child Support and no income for Sophie"
     )
+
+
+def test_summary_sentences_phrase_unknown_amounts():
+    from intake_bot.guided_income import format_summary, summary_sentences
+
+    _, interview = _started()
+    add_entry(interview, "person-2", "Income Not Provided", 0, "Monthly")
+    mark_no_income(interview, "person-3")
+
+    sentences = summary_sentences(
+        interview,
+        {"person-2": "Victoria", "person-3": "Michael"},
+        caller_id="person-2",
+    )
+
+    assert sentences == [
+        "you receive income but did not provide the amount",
+        "no income for Michael",
+    ]
+    assert format_summary(sentences) == (
+        "you receive income but did not provide the amount and no income for Michael"
+    )
+
+
+def test_has_any_reported_income_includes_unknown_amounts():
+    from intake_bot.guided_income import (
+        has_any_positive_income,
+        has_any_reported_income,
+    )
+
+    _, interview = _started()
+    add_entry(interview, "person-2", "Income Not Provided", 0, "Monthly")
+
+    assert has_any_reported_income(interview) is True
+    assert has_any_positive_income(interview) is False

@@ -483,3 +483,90 @@ async def test_failed_guided_income_commit_keeps_previous_confirmed_income():
     assert next_node is None
     assert flow_manager.state["income"] == previous_income
     assert "_income_interview" in flow_manager.state
+
+
+@pytest.mark.asyncio
+async def test_guided_income_preserves_unknown_amount_through_commit():
+    llm = ScriptedLLMService(
+        [
+            ScriptedLLMResponse(
+                text="Which members of your household receive income or benefits?"
+            ),
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall(
+                    name="record_income_who_receives",
+                    arguments={"receivers": ["Victoria Lynn Rodriguez"]},
+                )
+            ),
+            ScriptedLLMResponse(
+                text="What income or benefits do you receive, and how much and how often?"
+            ),
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall(
+                    name="record_income_source",
+                    arguments={
+                        "category": "Income Not Provided",
+                        "amount": 0,
+                        "period": "Monthly",
+                    },
+                )
+            ),
+            ScriptedLLMResponse(text="Do you receive any other income or benefits?"),
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall(
+                    name="record_income_more", arguments={"has_more": False}
+                )
+            ),
+            ScriptedLLMResponse(
+                text=(
+                    "Just to confirm, none of these household members receive "
+                    "income or benefits: Michael, Sophie. Is that correct?"
+                )
+            ),
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall(
+                    name="confirm_income_no_other", arguments={"confirmed": True}
+                )
+            ),
+            ScriptedLLMResponse(
+                text=(
+                    "Here is what I have: you receive income but did not provide "
+                    "the amount and no income for Michael and Sophie. Is that correct?"
+                )
+            ),
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall(
+                    name="confirm_income_summary", arguments={"confirmed": True}
+                )
+            ),
+            ScriptedLLMResponse(
+                text="Do you have any countable assets, such as money in bank accounts?"
+            ),
+        ]
+    )
+
+    async with TextSession(
+        llm=llm,
+        initial_node=node_income_who_receives(),
+        call_id="guided-income-unknown-amount",
+    ) as session:
+        session.flow_manager.state.update(_guided_state())
+        await session.start()
+
+        await session.send_user_turn("Victoria receives income")
+        source = await session.send_user_turn("I don't know how much")
+        more = await session.send_user_turn("No")
+        no_other = await session.send_user_turn("That's correct")
+        confirmed = await session.send_user_turn("Yes, that's right")
+
+    assert source.current_node == "record_income_more"
+    assert more.current_node == "record_income_no_other"
+    assert no_other.current_node == "confirm_income_summary"
+    assert confirmed.current_node == "record_assets_presence"
+    assert "essential_expenses" not in confirmed.state["income"]
+    listing = confirmed.state["income"]["listing"]
+    assert listing == {
+        "Victoria Lynn Rodriguez": {
+            "Income Not Provided": {"amount": 0, "period": "Monthly"}
+        }
+    }

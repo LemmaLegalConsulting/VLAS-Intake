@@ -2901,6 +2901,16 @@ class PhoneLLMService(OpenAILLMService):
                     "amount": 0,
                     "period": "Monthly",
                 }
+            if re.search(
+                r"\b(?:don\s*t know|do not know|not sure|no idea|rather not say|"
+                r"prefer not to say|refuse)\b",
+                normalized,
+            ):
+                return "record_income_source", {
+                    "category": "Income Not Provided",
+                    "amount": 0,
+                    "period": "Monthly",
+                }
             if packet is not None:
                 return "record_income_source", packet
 

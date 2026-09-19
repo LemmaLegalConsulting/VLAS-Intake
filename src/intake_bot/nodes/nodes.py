@@ -33,7 +33,7 @@ from intake_bot.guided_income import (
     clear_interview,
     current_recipient_id,
     format_summary,
-    has_any_positive_income,
+    has_any_reported_income,
     load_interview,
     mark_no_income,
     recipient_entries,
@@ -2595,7 +2595,7 @@ def _after_income_recipient_node(
         return NodeConfig(
             node_income_no_other(_income_no_other_question(", ".join(remaining_names)))
         )
-    if not has_any_positive_income(interview):
+    if not has_any_reported_income(interview):
         return NodeConfig(
             node_income_essential_expenses(_income_essential_expenses_question())
         )

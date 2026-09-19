@@ -2321,3 +2321,34 @@ def test_record_result_repr_excludes_fallback():
     rep = repr(r)
     assert "SENTINEL-SHOULD-NOT-APPEAR" not in rep
     assert "_fallback_content" not in rep
+
+
+@pytest.mark.asyncio
+async def test_income_not_provided_is_posted_as_an_income_record():
+    session = _FakeClientSession(
+        {
+            (
+                "GET",
+                "https://test-subdomain.legalserver.org/api/v2/matters/m-1/incomes",
+            ): _FakeResponse(200, {"data": []}),
+            (
+                "POST",
+                "https://test-subdomain.legalserver.org/api/v2/matters/m-1/incomes",
+            ): _FakeResponse(201, {}),
+        }
+    )
+    income_data = {
+        "listing": {"Jane": {"Income Not Provided": {"amount": 0, "period": "Monthly"}}}
+    }
+
+    results = await _save_income_records(session, "m-1", income_data, _far_deadline())
+
+    assert len(results) == 1
+    assert results[0].outcome == OperationOutcome.SUCCESS
+    posted = [
+        call["kwargs"]["json"] for call in session.calls if call["method"] == "POST"
+    ]
+    assert len(posted) == 1
+    assert posted[0]["type"] == {"lookup_value_name": "Income Not Provided"}
+    assert posted[0]["amount"] == "0"
+    assert posted[0]["period"] == "Monthly"

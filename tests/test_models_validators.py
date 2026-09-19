@@ -309,3 +309,41 @@ class TestAddressModel:
         }
         with pytest.raises(ValidationError):
             Address(**data)
+
+
+def test_sole_income_not_provided_entry_is_preserved():
+    income = HouseholdIncome.model_validate(
+        {"Jane": {"Income Not Provided": {"amount": 0, "period": "Monthly"}}}
+    )
+
+    member = income.root["Jane"].root
+    assert set(member) == {"Income Not Provided"}
+    assert member["Income Not Provided"].amount == 0
+    assert member["Income Not Provided"].period == IncomePeriod.MONTHLY
+
+
+def test_exhaustive_zero_listing_still_collapses_to_no_household_income():
+    income = HouseholdIncome.model_validate(
+        {
+            "Jane": {
+                "No Household Income": {"amount": 0, "period": "Monthly"},
+                "Employment": {"amount": 0, "period": "Monthly"},
+                "Income Not Provided": {"amount": 0, "period": "Monthly"},
+            }
+        }
+    )
+
+    assert list(income.root["Jane"].root) == ["No Household Income"]
+
+
+def test_income_not_provided_survives_alongside_real_income():
+    income = HouseholdIncome.model_validate(
+        {
+            "Jane": {
+                "Employment": {"amount": 1000, "period": "Monthly"},
+                "Income Not Provided": {"amount": 0, "period": "Monthly"},
+            }
+        }
+    )
+
+    assert set(income.root["Jane"].root) == {"Employment", "Income Not Provided"}

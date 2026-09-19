@@ -1647,3 +1647,41 @@ def test_phone_llm_parses_json_tool_call_body():
         "record_assets_presence",
         {"has_countable_assets": False},
     )
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_income_source_handles_unknown_amount_phrases():
+    llm = PhoneLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    llm._phone_llm_active_tool_names = frozenset({"record_income_source"})
+    llm.run_function_calls = AsyncMock()
+
+    await llm._process_context(
+        LLMContext(
+            messages=[
+                {
+                    "role": "developer",
+                    "content": json.dumps(
+                        {
+                            "household_members": {
+                                "members": [
+                                    {
+                                        "name": "Victoria Rodriguez",
+                                        "is_caller": True,
+                                    }
+                                ]
+                            }
+                        }
+                    ),
+                },
+                {"role": "user", "content": "I don't know how much she gets."},
+            ]
+        )
+    )
+
+    function_call = llm.run_function_calls.await_args.args[0][0]
+    assert function_call.function_name == "record_income_source"
+    assert function_call.arguments == {
+        "category": "Income Not Provided",
+        "amount": 0,
+        "period": "Monthly",
+    }

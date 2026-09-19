@@ -13,6 +13,7 @@ from typing import Any
 INTERVIEW_STATE_KEY = "_income_interview"
 
 NO_INCOME_CATEGORY = "No Household Income"
+INCOME_NOT_PROVIDED_CATEGORY = "Income Not Provided"
 
 
 def empty_interview(recipient_ids: list[str] | None = None) -> dict[str, Any]:
@@ -161,6 +162,16 @@ def has_any_positive_income(interview: dict[str, Any]) -> bool:
     )
 
 
+def has_any_reported_income(interview: dict[str, Any]) -> bool:
+    """Whether any member reported income, including an unknown amount.
+
+    The essential-expenses follow-up is only required when the whole household
+    reports no income. An ``Income Not Provided`` entry means income exists
+    but the amount is unknown, so it must not trigger that follow-up.
+    """
+    return bool(interview.get("entries"))
+
+
 def recipient_entries(
     interview: dict[str, Any], person_id: str
 ) -> list[dict[str, Any]]:
@@ -215,6 +226,14 @@ def summary_sentences(
     for entry in interview.get("entries", []):
         name = name_by_id.get(entry["person_id"])
         if not name:
+            continue
+        if entry["category"] == INCOME_NOT_PROVIDED_CATEGORY:
+            if entry["person_id"] == caller_id:
+                sentences.append("you receive income but did not provide the amount")
+            else:
+                sentences.append(
+                    f"{name} receives income but did not provide the amount"
+                )
             continue
         period = _PERIOD_PHRASES.get(entry["period"], str(entry["period"]).lower())
         if entry["person_id"] == caller_id:
