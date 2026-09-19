@@ -740,6 +740,24 @@ class TestRunner:
 
             expected_state = script_config["expected_state"]
 
+        if not isinstance(expected_state, dict):
+            error_mismatches = [
+                {
+                    "path": "root",
+                    "issue": "invalid_expected_state",
+                    "message": f"Script '{script_name}' must define expected_state as a mapping",
+                }
+            ]
+            self.result_manager.add_test_result(
+                call_id,
+                script_name,
+                False,
+                error_mismatches,
+                state_file=self.flow_manager_state_file,
+            )
+            self.result_manager.save_results()
+            return False, error_mismatches
+
         # Load actual state - at this point we know the call_id exists because
         # revalidate_all skips call_ids not in flow_manager_state
         if call_id not in self.flow_manager_state:

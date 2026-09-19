@@ -8,7 +8,7 @@ import json
 import os
 import sys
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol, cast
@@ -16,7 +16,6 @@ from typing import Any, Protocol, cast
 from dotenv import load_dotenv
 from openai import AsyncAzureOpenAI
 from openai.types.chat import ChatCompletionMessageParam
-from pipecat.services.azure.llm import AzureLLMService
 
 CLIENT_PYTHON_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = CLIENT_PYTHON_DIR.parents[1]
@@ -26,6 +25,7 @@ sys.path.insert(0, str(CLIENT_PYTHON_DIR))
 from scenarios import SCRIPTS_FILE, build_caller_system_prompt, load_scripts
 from test_manager import TestRunner
 
+from intake_bot.bot import _build_conversational_llm
 from intake_bot.nodes.nodes import NodeDependencies
 from intake_bot.nodes.validator import IntakeValidator
 from intake_bot.services.dialpad import SMS
@@ -38,6 +38,11 @@ DEFAULT_CALLER_RETRY_ATTEMPTS = 4
 DEFAULT_SCENARIO_ATTEMPTS = 3
 DEFAULT_RESULTS_FILE = PROJECT_ROOT / "logs" / "text_client_results.json"
 DEFAULT_STATE_FILE = PROJECT_ROOT / "logs" / "text_flow_manager_state.json"
+
+
+def _build_text_bot_llm(model: str | None = None) -> Any:
+    """Build the text-test bot with the same provider as the production bot."""
+    return _build_conversational_llm(model=model)
 
 
 class Caller(Protocol):
@@ -211,6 +216,68 @@ async def run_text_scenario(
     )
 
 
+async def _read_interactive_input(prompt: str) -> str:
+    """Read console input without blocking the pipeline event loop."""
+    return await asyncio.to_thread(input, prompt)
+
+
+async def run_interactive_session(
+    *,
+    bot_llm: Any,
+    call_id: str,
+    caller_phone_number: str,
+    node_dependencies: NodeDependencies | None = None,
+    input_reader: Callable[[str], Awaitable[str]] | None = None,
+    output_writer: Callable[[str], None] = print,
+    session_factory: Callable[..., TextSession] = TextSession,
+) -> TextScenarioResult:
+    """Run an intake session using caller responses entered at the console."""
+    reader = input_reader or _read_interactive_input
+    transcript: list[str] = []
+
+    async with session_factory(
+        llm=bot_llm,
+        node_dependencies=node_dependencies,
+        call_id=call_id,
+        caller_phone_number=caller_phone_number,
+        flush_timeout_secs=DEFAULT_TEXT_FLUSH_TIMEOUT_SECS,
+    ) as session:
+        turn: TextTurnResult = await session.start()
+        turn_count = 0
+        while True:
+            transcript.extend(turn.assistant_text)
+            for text in turn.assistant_text:
+                output_writer(f"Bot: {text}")
+
+            if session.finished:
+                break
+
+            try:
+                caller_text = await reader("You: ")
+            except EOFError:
+                output_writer("[input closed]")
+                break
+
+            command = caller_text.strip().lower()
+            if command in {"/quit", "/exit"}:
+                output_writer("[session closed]")
+                break
+            if not caller_text.strip():
+                output_writer("[please enter a response]")
+                continue
+
+            turn = await session.send_user_turn(caller_text)
+            turn_count += 1
+
+    return TextScenarioResult(
+        script_name="interactive",
+        call_id=call_id,
+        turn_count=turn_count,
+        state=turn.state,
+        assistant_transcript=tuple(transcript),
+    )
+
+
 def _required_env(name: str) -> str:
     value = os.getenv(name, "").strip()
     if not value:
@@ -272,6 +339,12 @@ def build_parser() -> argparse.ArgumentParser:
     selection = parser.add_mutually_exclusive_group(required=True)
     selection.add_argument("--script", help="Run one named scripts.yml scenario")
     selection.add_argument("--all", action="store_true", help="Run all scenarios")
+    selection.add_argument(
+        "--interactive",
+        "--chat",
+        action="store_true",
+        help="Chat with the intake bot using responses entered at the console",
+    )
     parser.add_argument(
         "--caller-model",
         default=None,
@@ -280,7 +353,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--bot-model",
         default=None,
-        help="Override the intake bot Azure deployment",
+        help="Override the intake bot model (Azure deployment or local OMLX model)",
     )
     parser.add_argument(
         "--phone",
@@ -347,18 +420,13 @@ async def _run_one_from_cli(
     caller_model = args.caller_model or os.getenv(
         "AZURE_CALLER_MODEL", DEFAULT_CALLER_MODEL
     )
-    bot_model = args.bot_model or _required_env("AZURE_LLM_MODEL")
     azure_client = _build_azure_client()
     caller = AzureCaller(
         client=azure_client,
         model=caller_model,
         system_prompt=build_caller_system_prompt(script_name, scripts, text_mode=True),
     )
-    bot_llm = AzureLLMService(
-        api_key=_required_env("AZURE_API_KEY"),
-        endpoint=_azure_endpoint(),
-        settings=AzureLLMService.Settings(model=bot_model),
-    )
+    bot_llm = _build_text_bot_llm(args.bot_model)
     node_dependencies = NodeDependencies(
         validator=IntakeValidator(),
         sms_service=cast(SMS, RecordingSMS()),
@@ -397,10 +465,35 @@ async def _run_one_from_cli(
     return passed
 
 
+async def _run_interactive_from_cli(args: argparse.Namespace) -> bool:
+    bot_llm = _build_text_bot_llm(args.bot_model)
+    node_dependencies = NodeDependencies(
+        validator=IntakeValidator(),
+        sms_service=cast(SMS, RecordingSMS()),
+    )
+    call_id = f"text-interactive-{uuid.uuid4().hex[:10]}"
+    result = await run_interactive_session(
+        bot_llm=bot_llm,
+        call_id=call_id,
+        caller_phone_number=args.phone,
+        node_dependencies=node_dependencies,
+    )
+    _write_state_snapshot(args.state_file, call_id, result.state)
+    print(f"State saved to {args.state_file} under call id {call_id}")
+    return True
+
+
 async def _run(args: argparse.Namespace) -> int:
     load_dotenv(override=True)
     if args.scenario_attempts < 1:
         raise ValueError("--scenario-attempts must be at least 1")
+    if args.interactive:
+        try:
+            return 0 if await _run_interactive_from_cli(args) else 1
+        except Exception as exc:  # noqa: BLE001 - report interactive session failures
+            print(f"ERROR interactive: {type(exc).__name__}: {exc}")
+            return 1
+
     scripts = load_scripts(args.scripts_file)
     script_names = [args.script] if args.script else list(scripts)
     failures = 0

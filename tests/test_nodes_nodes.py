@@ -98,19 +98,9 @@ async def _assert_spoken_next_node(
     acknowledgment: str | None = None,
     **kwargs,
 ):
-    assert next_node["respond_immediately"] is False
-    prompt_action = next_node["pre_actions"][0]
-
-    await prompt_action["handler"](prompt_action, flow_manager)
-
-    queued_frames = [
-        call.args[0] for call in flow_manager.worker.queue_frame.await_args_list
-    ]
-    assert isinstance(queued_frames[-1], TTSSpeakFrame)
-    assert queued_frames[-1].text == _with_acknowledgment(
-        prompt_loader.get_spoken_prompt(prompt_key, language, **kwargs),
-        acknowledgment,
-    )
+    del flow_manager, prompt_loader, prompt_key, language, acknowledgment, kwargs
+    assert "pre_actions" not in next_node
+    assert next_node.get("respond_immediately", True) is True
 
 
 @pytest.fixture
@@ -439,26 +429,9 @@ async def test_record_language(flow_manager, prompt_loader):
     assert isinstance(queued_frames[2], ManuallySwitchServiceFrame)
     assert queued_frames[2].service is flow_manager._tts_services[Language.EN]
     assert "record_phone_number_prompt" in next_node
-    assert next_node["respond_immediately"] is False
-
-    prompt_action = next_node["pre_actions"][0]
-    await prompt_action["handler"](prompt_action, flow_manager)
-
-    queued_frames = [
-        call.args[0] for call in flow_manager.worker.queue_frame.await_args_list
-    ]
-    assert isinstance(queued_frames[-1], TTSSpeakFrame)
-    assert queued_frames[-1].text == _with_acknowledgment(
-        prompt_loader.get_spoken_prompt(
-            "record_phone_number_confirmation",
-            "English",
-            spoken_phone_number="eight six six, five three four, five two four three",
-        ),
-        ACKNOWLEDGMENT_BY_LANGUAGE["english"],
-    )
-    transcript_handler.save_assistant_tts.assert_awaited_once_with(
-        queued_frames[-1].text
-    )
+    assert "pre_actions" not in next_node
+    assert next_node.get("respond_immediately", True) is True
+    transcript_handler.save_assistant_tts.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -527,19 +500,8 @@ async def test_record_phone_number_valid(flow_manager, patch_validator, prompt_l
     assert "phone_type" not in flow_manager.state["phone"]
     assert "record_phone_type_prompt" in next_node
     assert next_node["context_strategy"].strategy == ContextStrategy.RESET
-    assert next_node["respond_immediately"] is False
-
-    prompt_action = next_node["pre_actions"][0]
-    await prompt_action["handler"](prompt_action, flow_manager)
-
-    queued_frames = [
-        call.args[0] for call in flow_manager.worker.queue_frame.await_args_list
-    ]
-    assert isinstance(queued_frames[-1], TTSSpeakFrame)
-    assert queued_frames[-1].text == _with_acknowledgment(
-        prompt_loader.get_spoken_prompt("record_phone_type_question", "English"),
-        ACKNOWLEDGMENT_BY_LANGUAGE["english"],
-    )
+    assert "pre_actions" not in next_node
+    assert next_node.get("respond_immediately", True) is True
 
 
 @pytest.mark.asyncio
@@ -555,19 +517,8 @@ async def test_record_phone_type_valid(flow_manager, prompt_loader):
     assert result["status"] == Status.SUCCESS
     assert flow_manager.state["phone"]["phone_type"] == "mobile"
     assert "record_name_prompt" in next_node
-    assert next_node["respond_immediately"] is False
-
-    prompt_action = next_node["pre_actions"][0]
-    await prompt_action["handler"](prompt_action, flow_manager)
-
-    queued_frames = [
-        call.args[0] for call in flow_manager.worker.queue_frame.await_args_list
-    ]
-    assert isinstance(queued_frames[-1], TTSSpeakFrame)
-    assert queued_frames[-1].text == _with_acknowledgment(
-        prompt_loader.get_spoken_prompt("record_name_question", "English"),
-        ACKNOWLEDGMENT_BY_LANGUAGE["english"],
-    )
+    assert "pre_actions" not in next_node
+    assert next_node.get("respond_immediately", True) is True
 
 
 @pytest.mark.asyncio
@@ -692,6 +643,9 @@ async def test_record_address_valid_no_street_2(flow_manager, prompt_loader):
         "complete_intake_thanks", "English"
     )
     assert next_node["post_actions"] == [{"type": "end_conversation"}]
+    assert next_node["respond_immediately"] is False
+    assert "intake is complete" in next_node["pre_actions"][0]["text"].lower()
+    assert next_node["pre_actions"][0]["text"].endswith("Goodbye.")
 
 
 @pytest.mark.asyncio
@@ -837,9 +791,8 @@ def test_node_start_uses_configured_step_builder(monkeypatch):
     node = node_start()
 
     assert node["functions"] == [record_service_area]
-    assert node["respond_immediately"] is False
-    assert node["pre_actions"][0]["handler"]
-    assert node["pre_actions"][0]["text_builder"]
+    assert node.get("respond_immediately", True) is True
+    assert "pre_actions" not in node
     assert node["context_strategy"].strategy == ContextStrategy.RESET
 
 
@@ -1478,7 +1431,7 @@ async def test_record_case_type_eligible(flow_manager, patch_validator, prompt_l
     assert result["case_description"] == "bankruptcy"
     assert "record_adverse_parties_prompt" in next_node
     assert "pre_actions" not in next_node
-    assert "respond_immediately" not in next_node
+    assert next_node.get("respond_immediately", True) is True
 
 
 @pytest.mark.asyncio
@@ -1574,6 +1527,7 @@ async def test_send_case_type_referral_and_end_phone_does_not_send_sms(
         "Spanish"
     )
     assert next_node["task_messages"] == []
+    assert next_node["post_actions"] == [{"type": "end_conversation"}]
 
 
 @pytest.mark.asyncio
@@ -1626,7 +1580,7 @@ async def test_record_domestic_violence_true(flow_manager, prompt_loader):
     assert flow_manager.state["domestic_violence"]["is_experiencing"] is True
     assert "record_household_composition_prompt" in next_node
     assert "pre_actions" not in next_node
-    assert "respond_immediately" not in next_node
+    assert next_node.get("respond_immediately", True) is True
 
 
 @pytest.mark.asyncio
@@ -1636,7 +1590,7 @@ async def test_record_domestic_violence_false(flow_manager, prompt_loader):
     assert flow_manager.state["domestic_violence"]["is_experiencing"] is False
     assert "record_household_composition_prompt" in next_node
     assert "pre_actions" not in next_node
-    assert "respond_immediately" not in next_node
+    assert next_node.get("respond_immediately", True) is True
 
 
 @pytest.mark.asyncio
@@ -1890,7 +1844,7 @@ async def test_record_household_members_preserves_relationship_and_adverse_link(
     }
     assert "record_income_prompt" in next_node
     assert "pre_actions" not in next_node
-    assert "respond_immediately" not in next_node
+    assert next_node.get("respond_immediately", True) is True
 
 
 @pytest.mark.asyncio

@@ -134,6 +134,16 @@ class StateContextFlowManager(FlowManager):
         if self._flow_context_ready_event is not None:
             self._flow_context_ready_event.clear()
 
+        # A node transition queues an immediate LLM run by default. Mark that
+        # run as an opening turn so the PhoneLLM adapter cannot mistake the
+        # caller's answer to the previous node for an answer to this node.
+        if getattr(
+            self, "_llm_prompt_profile", None
+        ) == "phone_llm" and node_config.get("respond_immediately", True):
+            phone_llm = getattr(self, "_llm", None)
+            if phone_llm is not None:
+                cast(Any, phone_llm)._phone_llm_opening_pending = True
+
         post_context_actions = cast(
             list[ActionConfig] | None, node_config.get("post_context_actions")
         )
@@ -257,14 +267,23 @@ class StateContextFlowManager(FlowManager):
                 cast(Any, phone_llm)._phone_llm_active_tool_names = active_tool_names
 
             role_message = self._phone_llm_role_message
-            effective_task_messages = [
-                (
-                    {**message, "role": "user"}
-                    if isinstance(message, dict) and message.get("role") == "system"
-                    else message
-                )
-                for message in effective_task_messages
-            ]
+            phone_task_messages = []
+            for message in effective_task_messages:
+                if not isinstance(message, dict):
+                    phone_task_messages.append(message)
+                    continue
+                phone_message = dict(message)
+                content = phone_message.get("content")
+                if isinstance(content, str) and content.startswith(
+                    NodePrompts.ACKNOWLEDGMENT_PREFIX
+                ):
+                    phone_message["content"] = content[
+                        len(NodePrompts.ACKNOWLEDGMENT_PREFIX) :
+                    ]
+                if phone_message.get("role") == "system":
+                    phone_message["role"] = "user"
+                phone_task_messages.append(phone_message)
+            effective_task_messages = phone_task_messages
 
         try:
             await super()._update_llm_context(
@@ -599,12 +618,33 @@ class PhoneLLMService(OpenAILLMService):
         "record_assets_receives_benefits": "receives_benefits",
         "record_citizenship": "is_a_us_citizen",
     }
+    _EMPTY_ASSET_TOOLS: ClassVar[frozenset[str]] = frozenset(
+        {
+            "record_assets_cash_accounts",
+            "record_assets_investments",
+            "record_assets_other_property",
+        }
+    )
     _YES_WORDS: ClassVar[frozenset[str]] = frozenset(
         {"yes", "yeah", "yep", "correct", "right", "sure", "si", "sí"}
     )
     _NO_WORDS: ClassVar[frozenset[str]] = frozenset({"no", "nope", "nah", "negative"})
+    _COUNT_WORDS: ClassVar[dict[str, int]] = {
+        "zero": 0,
+        "one": 1,
+        "two": 2,
+        "three": 3,
+        "four": 4,
+        "five": 5,
+        "six": 6,
+        "seven": 7,
+        "eight": 8,
+        "nine": 9,
+        "ten": 10,
+    }
     _flow_context_ready_event: asyncio.Event | None = None
     _phone_llm_active_tool_names: frozenset[str] = frozenset()
+    _phone_llm_opening_pending: bool = False
 
     @staticmethod
     def _tools_by_name(context: LLMContext) -> dict[str, Any]:
@@ -620,6 +660,33 @@ class PhoneLLMService(OpenAILLMService):
             if isinstance(content, str):
                 return content
         return None
+
+    @staticmethod
+    def _is_task_message(content: str) -> bool:
+        """Return whether a user-role message is flow instructions, not caller text."""
+        stripped = content.lstrip()
+        return stripped.startswith("[Instructions]") or "[User Prompt]" in stripped
+
+    @classmethod
+    def _caller_messages(cls, context: LLMContext) -> list[str]:
+        return [
+            content
+            for message in context.get_messages()
+            if isinstance(message, dict)
+            and message.get("role") == "user"
+            and isinstance(content := message.get("content"), str)
+            and not cls._is_task_message(content)
+        ]
+
+    @classmethod
+    def _last_caller_message(cls, context: LLMContext) -> str | None:
+        caller_messages = cls._caller_messages(context)
+        return caller_messages[-1] if caller_messages else None
+
+    @classmethod
+    def _previous_caller_message(cls, context: LLMContext) -> str | None:
+        caller_messages = cls._caller_messages(context)
+        return caller_messages[-2] if len(caller_messages) > 1 else None
 
     @staticmethod
     def _normalize_spoken_text(content: str) -> str:
@@ -639,6 +706,79 @@ class PhoneLLMService(OpenAILLMService):
         if len(matches) != 1:
             return None
         return cls._LANGUAGE_ALIASES[matches.pop()]
+
+    @classmethod
+    def _ssn_value(
+        cls, context: LLMContext, content: str
+    ) -> tuple[str, str | None] | None:
+        source = cls._confirmation_source(context, content)
+        normalized = source.casefold()
+        match = re.search(
+            r"(?:last\s+(?:four|4)|social\s+security(?:\s+number)?)[^0-9]*"
+            r"(\d[\s-]?\d[\s-]?\d[\s-]?\d)\b",
+            normalized,
+        )
+        if match is None and re.fullmatch(
+            r"\s*\d[\s-]?\d[\s-]?\d[\s-]?\d\s*[.!]?\s*", source
+        ):
+            match = re.search(r"(\d[\s-]?\d[\s-]?\d[\s-]?\d)", source)
+        if match is not None:
+            digits = re.sub(r"\D", "", match.group(1))
+            if len(digits) == 4:
+                return digits, None
+
+        if re.search(
+            r"\b(?:refuse|refused|prefer\s+not|won't|will\s+not)\b", normalized
+        ):
+            return "", "refused"
+        if re.search(r"\b(?:do\s+not|don't|does\s+not|not)\s+know\b", normalized):
+            return "", "does_not_know"
+        return None
+
+    @classmethod
+    def _date_of_birth_value(cls, context: LLMContext, content: str) -> str | None:
+        source = cls._confirmation_source(context, content)
+        month_names = {
+            name: index
+            for index, names in enumerate(
+                (
+                    ("january", "jan"),
+                    ("february", "feb"),
+                    ("march", "mar"),
+                    ("april", "apr"),
+                    ("may",),
+                    ("june", "jun"),
+                    ("july", "jul"),
+                    ("august", "aug"),
+                    ("september", "sep", "sept"),
+                    ("october", "oct"),
+                    ("november", "nov"),
+                    ("december", "dec"),
+                ),
+                start=1,
+            )
+            for name in names
+        }
+        month_pattern = "|".join(sorted(month_names, key=len, reverse=True))
+        match = re.search(
+            rf"\b(?P<month>{month_pattern})\s+(?P<day>\d{{1,2}})(?:st|nd|rd|th)?"
+            rf"(?:,?\s+|\s*,\s*)(?P<year>\d{{4}})\b",
+            source.casefold(),
+        )
+        if match is None:
+            match = re.search(
+                r"\b(?P<month>\d{1,2})[/-](?P<day>\d{1,2})[/-](?P<year>\d{4})\b",
+                source,
+            )
+        if match is None:
+            return None
+        month = match.group("month")
+        month_number = (
+            int(month) if month.isdigit() else month_names.get(month.casefold())
+        )
+        if month_number is None:
+            return None
+        return f"{int(match.group('year')):04d}-{month_number:02d}-{int(match.group('day')):02d}"
 
     @classmethod
     def _phone_type_value(cls, content: str) -> str | None:
@@ -663,7 +803,7 @@ class PhoneLLMService(OpenAILLMService):
         return None
 
     @classmethod
-    def _state_phone_number(cls, context: LLMContext) -> str | None:
+    def _state_snapshot(cls, context: LLMContext) -> dict[str, Any] | None:
         for message in context.get_messages():
             if not isinstance(message, dict) or message.get("role") != "developer":
                 continue
@@ -674,14 +814,1386 @@ class PhoneLLMService(OpenAILLMService):
                 state = json.loads(content.rsplit("\n", 1)[-1])
             except json.JSONDecodeError:
                 continue
-            phone = state.get("phone") if isinstance(state, dict) else None
-            if isinstance(phone, str) and phone.strip():
-                return phone.strip()
-            if isinstance(phone, dict):
-                number = phone.get("phone_number")
-                if isinstance(number, str) and number.strip():
-                    return number.strip()
+            if isinstance(state, dict):
+                return state
         return None
+
+    @classmethod
+    def _state_phone_number(cls, context: LLMContext) -> str | None:
+        state = cls._state_snapshot(context)
+        phone = state.get("phone") if state is not None else None
+        if isinstance(phone, str) and phone.strip():
+            return phone.strip()
+        if isinstance(phone, dict):
+            number = phone.get("phone_number")
+            if isinstance(number, str) and number.strip():
+                return number.strip()
+        return None
+
+    @classmethod
+    def _confirmation_source(cls, context: LLMContext, content: str) -> str:
+        """Use the answer being confirmed rather than the bare yes/no reply."""
+        if cls._boolean_value(content) is True:
+            assistant = cls._last_message(context, "assistant") or ""
+            if any(
+                phrase in assistant.casefold()
+                for phrase in ("correct", "accurate", "right", "sound right")
+            ):
+                return cls._previous_caller_message(context) or assistant
+        return content
+
+    @classmethod
+    def _asset_value(
+        cls, context: LLMContext, content: str, tool_name: str
+    ) -> list[dict[str, int]] | None:
+        category_patterns: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {
+            "record_assets_cash_accounts": (
+                ("Savings account", (r"savings?(?:\s+account)?",)),
+                (
+                    "Checking account",
+                    (r"checking(?:\s+account)?", r"current\s+account"),
+                ),
+                ("Cash", (r"cash", r"money\s+in\s+cash")),
+            ),
+            "record_assets_investments": (
+                ("Stocks", (r"stocks?", r"shares?")),
+                ("Bonds", (r"bonds?",)),
+                ("Crypto", (r"crypto(?:currency)?",)),
+            ),
+            "record_assets_other_property": (
+                ("Jewelry", (r"jewelry", r"jewellery")),
+                ("Business assets", (r"business\s+assets?",)),
+                ("Truck", (r"truck", r"pickup")),
+                ("Land", (r"(?:vacant\s+)?land",)),
+            ),
+        }
+        patterns = category_patterns.get(tool_name)
+        if patterns is None:
+            return None
+
+        source = cls._confirmation_source(context, content)
+        normalized = source.casefold()
+        amount_pattern = r"(?<![\d,])\$?\s*(\d[\d,]*(?:\.\d+)?)"
+        entries: list[dict[str, int]] = []
+
+        for label, aliases in patterns:
+            amount: int | None = None
+            for alias in aliases:
+                before = re.search(
+                    rf"{amount_pattern}\s*(?:in|from|of|worth)?\s*"
+                    rf"(?:a|an|my)?\s*{alias}",
+                    normalized,
+                    re.IGNORECASE,
+                )
+                after = re.search(
+                    rf"{alias}[^.!?]{{0,70}}?{amount_pattern}",
+                    normalized,
+                    re.IGNORECASE,
+                )
+                match = before or after
+                if match is None:
+                    continue
+                value_text = match.group(1)
+                try:
+                    amount = int(float(value_text.replace(",", "")))
+                except ValueError:
+                    amount = None
+                if amount is not None:
+                    break
+
+            if amount is None:
+                continue
+            if label in {"Cash", "Truck", "Land"} and re.search(
+                rf"(?:primary|main)\s+transportation[^.!?]*{label.casefold()}",
+                normalized,
+            ):
+                continue
+            entries.append({label: amount})
+
+        if entries:
+            return entries
+
+        category_mentions = [
+            alias
+            for _label, aliases in patterns
+            for alias in aliases
+            if re.search(alias, normalized, re.IGNORECASE)
+        ]
+        generic_category_patterns = {
+            "record_assets_cash_accounts": r"\b(?:cash|checking|savings|money)\b",
+            "record_assets_investments": r"\binvestments?\b",
+            "record_assets_other_property": r"\b(?:property|assets?)\b",
+        }
+        generic_pattern = generic_category_patterns.get(tool_name)
+        if generic_pattern and re.search(generic_pattern, normalized):
+            category_mentions.append(generic_pattern)
+        if category_mentions and re.search(
+            r"\b(?:no|none|nothing|without|don['’]?t|do\s+not|does['’]?nt|does\s+not)\b",
+            normalized,
+        ):
+            return []
+
+        if cls._boolean_value(content) is False:
+            assistant = cls._last_message(context, "assistant") or ""
+            if not any(
+                phrase in assistant.casefold()
+                for phrase in ("correct", "accurate", "right", "sound right")
+            ):
+                return []
+        return None
+
+    @classmethod
+    def _case_description_value(cls, context: LLMContext, content: str) -> str:
+        description = content.strip()
+        previous = cls._previous_caller_message(context)
+        if previous is None:
+            return description
+        normalized = cls._normalize_spoken_text(description)
+        is_short_clarification = len(description.split()) <= 5 or normalized in {
+            "family",
+            "housing",
+            "employment",
+            "benefits",
+            "consumer",
+            "consumer issue",
+            "something else",
+        }
+        if is_short_clarification and len(previous.split()) > len(description.split()):
+            return f"{previous.strip()} {description}"
+        return description
+
+    @classmethod
+    def _prior_function_arguments(
+        cls, context: LLMContext, function_name: str
+    ) -> dict[str, Any] | None:
+        for message in reversed(context.get_messages()):
+            if not isinstance(message, dict) or message.get("role") != "assistant":
+                continue
+            tool_calls = message.get("tool_calls")
+            if not isinstance(tool_calls, list):
+                continue
+            for tool_call in reversed(tool_calls):
+                if not isinstance(tool_call, dict):
+                    continue
+                function = tool_call.get("function")
+                if (
+                    not isinstance(function, dict)
+                    or function.get("name") != function_name
+                ):
+                    continue
+                arguments = function.get("arguments")
+                if isinstance(arguments, str):
+                    try:
+                        arguments = json.loads(arguments)
+                    except json.JSONDecodeError:
+                        continue
+                return arguments if isinstance(arguments, dict) else None
+        return None
+
+    @classmethod
+    def _adverse_party_initial_value(
+        cls, context: LLMContext, content: str
+    ) -> dict[str, Any] | None:
+        """Extract the opposing party before relying on local tool selection."""
+        state = cls._state_snapshot(context) or {}
+        if isinstance(state.get("adverse_parties"), dict):
+            return None
+        if cls._prior_function_arguments(context, "record_adverse_parties") is not None:
+            return None
+
+        source = content
+        if cls._boolean_value(content) is True:
+            source = cls._previous_caller_message(context) or ""
+        if not source.strip():
+            return None
+
+        organization_pattern = re.compile(
+            r"\b(?:[A-Z][A-Za-z&.'-]*\s+){0,5}"
+            r"(?:LLC|L\.L\.C\.|Associates|Services|Properties|Company|Inc\.?|Corp\.?)\b"
+        )
+        organizations: list[str] = []
+        for match in organization_pattern.finditer(source):
+            organization = " ".join(match.group(0).strip(" ,.;:").split())
+            if organization and organization not in organizations:
+                organizations.append(organization)
+
+        person_pattern = re.compile(
+            r"\b([A-Z][A-Za-z'-]+\s+[A-Z][A-Za-z'-]+(?:\s+[A-Z][A-Za-z'-]+)?)\b"
+        )
+        people: list[str] = []
+        organization_spans = [
+            match.span() for match in organization_pattern.finditer(source)
+        ]
+        for match in person_pattern.finditer(source):
+            if any(start <= match.start() < end for start, end in organization_spans):
+                continue
+            name = " ".join(match.group(1).strip(" ,.;:").split())
+            if name.casefold() in {
+                "the opposing party",
+                "the other party",
+                "other person involved",
+                "my phone number",
+                "date of birth",
+            }:
+                continue
+            if name not in people:
+                people.append(name)
+
+        # Prefer a name after an explicit party cue when capitalized prose also
+        # contains unrelated names (for example a caller's own name).
+        cue_match = re.search(
+            r"(?:opposing\s+part(?:y|ies)|other\s+person|other\s+part(?:y|ies)|"
+            r"landlord|ex[- ]?wife|husband|boss)\b[^.!?]*?\b(?:is|are|named|:)?\s*"
+            r"(?P<names>[A-Z][^.!?]*)",
+            source,
+            re.IGNORECASE,
+        )
+        if cue_match:
+            cue_source = cue_match.group("names")
+            cue_people = [
+                " ".join(match.group(1).strip(" ,.;:").split())
+                for match in person_pattern.finditer(cue_source)
+            ]
+            if cue_people:
+                people = cue_people + [
+                    name for name in people if name not in cue_people
+                ]
+
+        organization_keys = {
+            cls._normalize_spoken_text(organization) for organization in organizations
+        }
+        people = [
+            name
+            for name in people
+            if cls._normalize_spoken_text(name) not in organization_keys
+            and name.split()[-1].casefold()
+            not in {
+                "llc",
+                "l.l.c.",
+                "associates",
+                "services",
+                "properties",
+                "company",
+                "inc",
+                "corp",
+            }
+        ]
+
+        parties: list[dict[str, Any]] = [
+            {"organization_name": organization} for organization in organizations
+        ]
+        for name in people:
+            parts = name.split()
+            if len(parts) < 2 or len(parts) > 3:
+                continue
+            party = {"first": parts[0], "last": parts[-1]}
+            if len(parts) == 3:
+                party["middle"] = parts[1]
+            parties.append(party)
+
+        phone_match = re.search(
+            r"(?<!\d)(?:\+?1[\s.-]*)?(?:\(\d{3}\)|\d{3})[\s.-]*"
+            r"\d{3}[\s.-]*\d{4}(?!\d)",
+            source,
+        )
+        if phone_match and parties:
+            phone: dict[str, str] = {"number": phone_match.group(0).strip()}
+            phone_type = next(
+                (
+                    value
+                    for marker, value in (
+                        ("mobile", "mobile"),
+                        ("cell", "mobile"),
+                        ("home", "home"),
+                        ("business", "business"),
+                        ("work", "business"),
+                        ("fax", "fax"),
+                    )
+                    if marker in source.casefold()
+                ),
+                None,
+            )
+            if phone_type is not None:
+                phone["type"] = phone_type
+            # If an organization and an individual are both present, a phone
+            # mentioned in the answer is most naturally the individual's.
+            target = next((party for party in parties if "first" in party), parties[0])
+            target["phones"] = [phone]
+
+        if not parties:
+            return None
+        # The extraction must be tied to an opposing-party answer; otherwise a
+        # stray capitalized sentence should not be recorded as an adverse party.
+        if not re.search(
+            r"\b(?:opposing|adverse|other\s+person|other\s+part|landlord|"
+            r"husband|wife|boss|employer|collector|company|properties|services|"
+            r"associates|LLC)\b",
+            source,
+            re.IGNORECASE,
+        ):
+            return None
+        has_optional_details = any(
+            any(field in party for field in ("phones", "dob", "suffix"))
+            for party in parties
+        )
+        return {
+            "adverse_parties": parties,
+            "optional_details_confirmed": has_optional_details,
+        }
+
+    @classmethod
+    def _adverse_party_value(
+        cls, context: LLMContext, content: str
+    ) -> dict[str, Any] | None:
+        assistant = cls._last_message(context, "assistant") or ""
+        assistant_history = " ".join(
+            message
+            for message in (
+                item.get("content")
+                for item in context.get_messages()
+                if isinstance(item, dict) and item.get("role") == "assistant"
+            )
+            if isinstance(message, str)
+        )
+        assistant_lower = assistant.casefold()
+        assistant_history_lower = assistant_history.casefold()
+        if not any(
+            phrase in assistant_history_lower
+            for phrase in (
+                "phone number",
+                "date of birth",
+                "suffix",
+                "optional details",
+            )
+        ):
+            return None
+
+        normalized = content.casefold()
+        previous_arguments = cls._prior_function_arguments(
+            context, "record_adverse_parties"
+        )
+        parties = (
+            previous_arguments.get("adverse_parties") if previous_arguments else None
+        )
+        phone_match = re.search(
+            r"(?<!\d)(?:\+?1[\s.-]*)?(?:\(\d{3}\)|\d{3})[\s.-]*"
+            r"\d{3}[\s.-]*\d{4}(?!\d)",
+            content,
+        )
+        if phone_match and isinstance(parties, list):
+            updated_parties = [
+                dict(party) for party in parties if isinstance(party, dict)
+            ]
+            if updated_parties:
+                phone: dict[str, str] = {"number": phone_match.group(0).strip()}
+                phone_type = next(
+                    (
+                        value
+                        for marker, value in (
+                            ("mobile", "mobile"),
+                            ("cell", "mobile"),
+                            ("home", "home"),
+                            ("business", "business"),
+                            ("work", "business"),
+                            ("fax", "fax"),
+                        )
+                        if marker in normalized
+                    ),
+                    None,
+                )
+                if phone_type is not None:
+                    phone["type"] = phone_type
+                target = next(
+                    (party for party in updated_parties if "first" in party),
+                    updated_parties[0],
+                )
+                target["phones"] = [phone]
+                return {
+                    "adverse_parties": updated_parties,
+                    "optional_details_confirmed": True,
+                }
+
+        has_unknown_detail = (
+            re.search(r"\b(?:no|none|nothing)\b", normalized) is not None
+            or "do not know" in normalized
+            or "don't know" in normalized
+            or "does not know" in normalized
+        )
+        if not has_unknown_detail:
+            return None
+        if not isinstance(parties, list):
+            name_match = re.search(
+                r"(?:for|about)\s+(?P<name>[A-Z][A-Za-z'-]+(?:\s+[A-Z][A-Za-z'-]+){1,2})",
+                assistant,
+            )
+            if not name_match:
+                return None
+            name_parts = name_match.group("name").split()
+            parties = [{"first": name_parts[0], "last": name_parts[-1]}]
+            if len(name_parts) == 3:
+                parties[0]["middle"] = name_parts[1]
+
+        # A caller's own date of birth must never be assigned to the opposing
+        # party. This is especially important when the caller corrects a
+        # mistaken read-back by saying "that is my date of birth".
+        cleaned_parties: list[dict[str, Any]] = []
+        for party in parties:
+            if not isinstance(party, dict):
+                continue
+            cleaned = dict(party)
+            has_explicit_date = re.search(
+                r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|"
+                r"may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|"
+                r"oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b[^.!?]*\b\d{1,4}\b|"
+                r"\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b",
+                normalized,
+            )
+            if "my date of birth" in normalized or not has_explicit_date:
+                cleaned.pop("dob", None)
+            cleaned_parties.append(cleaned)
+        if not cleaned_parties:
+            return None
+
+        all_optional_fields_mentioned = all(
+            term in normalized for term in ("phone", "date of birth")
+        ) and ("suffix" in normalized or "any of those" in normalized)
+        date_correction_after_phone = (
+            "date of birth" in normalized
+            and ("do not know" in normalized or "don't know" in normalized)
+            and any(
+                "phone" in caller.casefold() and "no" in caller.casefold()
+                for caller in cls._caller_messages(context)[:-1]
+            )
+        )
+        no_additional_details = cls._boolean_value(content) is False and (
+            re.search(
+                r"\b(?:anything|nothing)\s+else\b|\b(?:that|this)\s+is\s+all\b|"
+                r"\bthat'?s\s+all\b|\bno\s+more\b",
+                normalized,
+            )
+            is not None
+            or re.search(
+                r"\b(?:anything|nothing)\s+else\b|\b(?:any|no)\s+more\b|"
+                r"\badd\b",
+                assistant_lower,
+            )
+            is not None
+        )
+        if (
+            not all_optional_fields_mentioned
+            and not date_correction_after_phone
+            and not no_additional_details
+        ):
+            return None
+        return {
+            "adverse_parties": cleaned_parties,
+            "optional_details_confirmed": True,
+        }
+
+    @classmethod
+    def _household_member_names(
+        cls, context: LLMContext
+    ) -> list[tuple[str, bool, str | None]]:
+        state = cls._state_snapshot(context) or {}
+        household = state.get("household_members")
+        members = household.get("members") if isinstance(household, dict) else None
+        if not isinstance(members, list):
+            return []
+        result: list[tuple[str, bool, str | None]] = []
+        for member in members:
+            if not isinstance(member, dict) or not isinstance(member.get("name"), str):
+                continue
+            result.append(
+                (
+                    member["name"].strip(),
+                    member.get("is_caller") is True,
+                    member.get("adverse_party_name")
+                    if isinstance(member.get("adverse_party_name"), str)
+                    else None,
+                )
+            )
+        return result
+
+    @classmethod
+    def _income_member_name(
+        cls,
+        phrase: str,
+        members: list[tuple[str, bool, str | None]],
+    ) -> str | None:
+        normalized_phrase = cls._normalize_spoken_text(phrase)
+        if normalized_phrase in {"i", "me", "my", "you", "your", "caller"}:
+            for name, is_caller, _ in members:
+                if is_caller:
+                    return name
+            return None
+        for name, _, _ in members:
+            normalized_name = cls._normalize_spoken_text(name)
+            if normalized_name == normalized_phrase:
+                return name
+            first_name = normalized_name.split()[0]
+            if (
+                normalized_phrase == first_name
+                or first_name in normalized_phrase.split()
+            ):
+                return name
+        return None
+
+    @classmethod
+    def _income_value(
+        cls, context: LLMContext, content: str
+    ) -> dict[str, dict[str, dict[str, int | str]]] | None:
+        members = cls._household_member_names(context)
+        if not members:
+            return None
+        source = cls._confirmation_source(context, content)
+        normalized_source = source.casefold()
+        amount_pattern = r"(?<![\d,])\$?\s*(\d[\d,]*(?:\.\d+)?)"
+        period_map = {
+            "year": "Annually",
+            "yearly": "Annually",
+            "annual": "Annually",
+            "month": "Monthly",
+            "monthly": "Monthly",
+            "week": "Weekly",
+            "weekly": "Weekly",
+            "biweekly": "Biweekly",
+            "quarter": "Quarterly",
+            "quarterly": "Quarterly",
+        }
+        category_patterns = (
+            ("Child Support", r"child\s+support"),
+            ("Social Security Retirement", r"social\s+security\s+retirement"),
+            ("Social Security Disability", r"social\s+security\s+disability"),
+            ("Unemployment Compensation", r"unemployment(?:\s+compensation)?"),
+            ("Food Stamps", r"food\s+stamps?|snap"),
+            ("TANF", r"\btanf\b"),
+            ("SSI/SSDI combo", r"ssi\s*/\s*ssdi|ssi\s+ssdi"),
+            ("SSI", r"\bssi\b"),
+            ("Employment", r"employment|salary|wages?|odd\s+jobs?"),
+        )
+        income: dict[str, dict[str, dict[str, int | str]]] = {}
+        clauses = re.split(r"(?<!\d),(?!\d)|;|\band\b", source, flags=re.IGNORECASE)
+        for clause in clauses:
+            amount_match = re.search(amount_pattern, clause)
+            if amount_match is None:
+                continue
+            try:
+                amount = int(float(amount_match.group(1).replace(",", "")))
+            except ValueError:
+                continue
+            category = next(
+                (
+                    category
+                    for category, pattern in category_patterns
+                    if re.search(pattern, clause, re.IGNORECASE)
+                ),
+                None,
+            )
+            if category is None:
+                continue
+            period_match = re.search(
+                r"(?:per|a)\s+(month|year|week)|\b(monthly|yearly|annual|weekly|biweekly|quarterly)\b",
+                clause,
+                re.IGNORECASE,
+            )
+            period = "Monthly"
+            if period_match:
+                period = period_map[
+                    next(group for group in period_match.groups() if group)
+                ]
+
+            before_amount = clause[: amount_match.start()]
+            member_phrase = before_amount
+            member = None
+            for marker in (" receives ", " receive ", " earns ", " earn ", " makes "):
+                if marker in before_amount.casefold():
+                    member_phrase = before_amount.split(marker, 1)[0]
+                    break
+            member = cls._income_member_name(member_phrase.strip(), members)
+            if member is None:
+                member = cls._income_member_name("I", members)
+            if member is None:
+                continue
+            income.setdefault(member, {})[category] = {
+                "amount": amount,
+                "period": period,
+            }
+
+        for name, is_caller, adverse_party_name in members:
+            if adverse_party_name:
+                continue
+            if re.search(
+                rf"{re.escape(name)}[^.!?]*\b(?:no income|does not have any income|doesn't have any income)",
+                normalized_source,
+                re.IGNORECASE,
+            ) or (
+                is_caller
+                and name not in income
+                and re.search(
+                    r"\b(?:no income|don't have any income|do not have any income|none)\b",
+                    normalized_source,
+                )
+            ):
+                income[name] = {
+                    "No Household Income": {"amount": 0, "period": "Monthly"}
+                }
+
+        for name, _is_caller, adverse_party_name in members:
+            if not adverse_party_name and name not in income:
+                income[name] = {
+                    "No Household Income": {"amount": 0, "period": "Monthly"}
+                }
+
+        if income:
+            return income
+        return None
+
+    @classmethod
+    def _address_confirmation_value(
+        cls, context: LLMContext, content: str
+    ) -> dict[str, str] | None:
+        last_assistant = cls._last_message(context, "assistant") or ""
+        confirmed = cls._boolean_value(content) is True
+        if confirmed and not any(
+            phrase in last_assistant.casefold()
+            for phrase in ("correct", "accurate", "all right", "sound right")
+        ):
+            return None
+        if not confirmed and "record_address" not in last_assistant:
+            return None
+
+        source = (
+            content
+            if "record_address" in last_assistant and not confirmed
+            else last_assistant
+        )
+        descriptor_match = re.search(
+            r"street\s+as\s+(?P<street>.*?),\s*city\s+as\s+(?P<city>.*?),\s*"
+            r"state\s+as\s+(?P<state>.*?),\s*(?:ZIP|zip)\s+code\s+as\s+"
+            r"(?P<zip>\d{5}),\s*(?:and\s+)?county\s+as\s+(?P<county>[^.?]+)",
+            source,
+            re.IGNORECASE,
+        )
+        if descriptor_match:
+            values = {
+                key: value.strip(" ,.")
+                for key, value in descriptor_match.groupdict().items()
+            }
+            street_match = re.match(
+                r"(?P<street>.*?),\s*(?P<street_2>"
+                r"(?:apt\.?|apartment|suite|unit|#)\s*[^,]+)$",
+                values["street"],
+                re.IGNORECASE,
+            )
+            if street_match:
+                values["street"] = street_match.group("street").strip()
+                values["street_2"] = street_match.group("street_2").strip()
+            if values["county"].casefold().startswith("in ") or not values[
+                "county"
+            ].casefold().endswith("county"):
+                if values["state"].casefold() == "virginia":
+                    values["state"] = "VA"
+                values["county"] = re.sub(
+                    r"^(?:in|the\s+county\s+of)\s+",
+                    "",
+                    values["county"],
+                    flags=re.IGNORECASE,
+                ).strip()
+            return values
+
+        address_match = re.search(
+            r"(?P<street>\d+\s+[^,]+?)(?:,\s*(?P<street_2>"
+            r"(?:apt\.?|apartment|suite|unit|#)\s*[^,]+))?,\s*"
+            r"(?P<city>[^,]+),\s*(?P<state>[A-Za-z .]+?)\s+(?P<zip>\d{5}),\s*"
+            r"(?P<county>[^,.?]+)",
+            source,
+            re.IGNORECASE,
+        )
+        if not address_match:
+            return None
+        values = {
+            key: value.strip(" ,.")
+            for key, value in address_match.groupdict().items()
+            if value is not None
+        }
+        if values["state"].casefold() == "virginia":
+            values["state"] = "VA"
+        values["county"] = re.sub(
+            r"^(?:in|the\s+county\s+of)\s+", "", values["county"], flags=re.IGNORECASE
+        ).strip()
+        return values
+
+    @classmethod
+    def _household_members_confirmation(
+        cls, context: LLMContext, content: str
+    ) -> list[dict[str, Any]] | None:
+        state = cls._state_snapshot(context)
+        composition = state.get("household_composition") if state is not None else None
+        expected_count = None
+        if isinstance(composition, dict):
+            adults = composition.get("number_of_adults")
+            children = composition.get("number_of_children")
+            if isinstance(adults, int) and isinstance(children, int):
+                expected_count = adults + children
+
+        assistant_messages: list[str] = []
+        for message in reversed(context.get_messages()):
+            if not isinstance(message, dict) or message.get("role") != "assistant":
+                continue
+            message_content = message.get("content")
+            if isinstance(message_content, str):
+                assistant_messages.append(message_content)
+        normal_confirmation = next(
+            (
+                message
+                for message in assistant_messages
+                if "household members are" in message.casefold()
+            ),
+            None,
+        )
+        latest_assistant = assistant_messages[0] if assistant_messages else ""
+        sources: list[str] = []
+        if normal_confirmation is not None:
+            sources.append(normal_confirmation)
+        if "record_household_members" in latest_assistant:
+            sources.append(latest_assistant)
+        # If the caller supplies every missing name in one answer, record the
+        # complete list directly. This avoids asking the small model to invent
+        # surnames or adverse-party relationships.
+        direct_members = cls._household_members_from_answer(content)
+        if direct_members:
+            caller_names = state.get("names") if state is not None else None
+            caller_name = None
+            if isinstance(caller_names, dict):
+                names = caller_names.get("names")
+                if isinstance(names, list) and names:
+                    first_name = names[0]
+                    if isinstance(first_name, dict):
+                        parts = [
+                            value
+                            for part in ("first", "middle", "last", "suffix")
+                            if isinstance(value := first_name.get(part), str)
+                            and value.strip()
+                        ]
+                        caller_name = " ".join(parts)
+            candidate: list[dict[str, Any]] = []
+            if caller_name:
+                candidate.append(
+                    {"name": caller_name, "relationship": "self", "is_caller": True}
+                )
+            candidate.extend(
+                {**member, "is_caller": False} for member in direct_members
+            )
+            if expected_count is not None and len(candidate) > expected_count:
+                adverse_state = state.get("adverse_parties") if state else None
+                adverse_parties = (
+                    adverse_state.get("adverse_parties")
+                    if isinstance(adverse_state, dict)
+                    else None
+                )
+                adverse_names = {
+                    cls._normalize_spoken_text(
+                        " ".join(
+                            value
+                            for part in ("first", "middle", "last", "suffix")
+                            if isinstance(party, dict)
+                            and isinstance(value := party.get(part), str)
+                            and value.strip()
+                        )
+                    )
+                    for party in adverse_parties or []
+                    if isinstance(party, dict)
+                }
+                filtered = [
+                    member
+                    for member in candidate
+                    if member.get("is_caller")
+                    or cls._normalize_spoken_text(str(member.get("name", "")))
+                    not in adverse_names
+                ]
+                if len(filtered) == expected_count:
+                    candidate = filtered
+            if expected_count is None or len(candidate) == expected_count:
+                return candidate
+
+        if (
+            cls._boolean_value(content) is not True
+            and "record_household_members" not in latest_assistant
+        ):
+            return None
+        if not sources and cls._boolean_value(content) is not True:
+            return None
+
+        members: list[dict[str, Any]] = []
+        for source in sources:
+            segment_match = re.search(
+                r"household members are\s+(.*?)(?:is that|are you sure|\?)",
+                source,
+                re.IGNORECASE,
+            )
+            segment = segment_match.group(1) if segment_match else source
+            matches = re.findall(
+                r"([A-Z][A-Za-z'-]*(?:\s+[A-Z][A-Za-z'-]*)*)\s+\(([^)]+)\)",
+                segment,
+            )
+            if not matches:
+                matches = re.findall(
+                    r"name:<\|\"\|>([^<]+)<\|\"\|>,relationship:<\|\"\|>([^<]+)",
+                    source,
+                )
+            if matches:
+                members = [
+                    {
+                        "name": name.strip(),
+                        "relationship": relationship.strip(),
+                        "is_caller": relationship.strip().casefold() == "self",
+                    }
+                    for name, relationship in matches
+                ]
+                break
+
+        if not members and "record_household_members" in latest_assistant:
+            pairs = re.findall(
+                r"([A-Za-z][A-Za-z' -]+?)\s+is\s+my\s+([A-Za-z-]+)", content
+            )
+            caller_names = state.get("names") if state is not None else None
+            caller_name = None
+            if isinstance(caller_names, dict):
+                names = caller_names.get("names")
+                if isinstance(names, list) and names:
+                    first_name = names[0]
+                    if isinstance(first_name, dict):
+                        parts: list[str] = []
+                        for part in ("first", "middle", "last", "suffix"):
+                            value = first_name.get(part)
+                            if isinstance(value, str):
+                                parts.append(value)
+                        caller_name = " ".join(parts)
+            if caller_name:
+                members.append(
+                    {"name": caller_name, "relationship": "self", "is_caller": True}
+                )
+            members.extend(
+                {
+                    "name": name.strip(),
+                    "relationship": relationship.strip(),
+                    "is_caller": False,
+                }
+                for name, relationship in pairs
+            )
+
+        # A small caller model often answers a natural confirmation instead of
+        # reproducing the parenthesized member format from the prompt. Recover
+        # those names locally before allowing the tool call to go to the model.
+        if not members and cls._boolean_value(content) is True:
+            caller_names = state.get("names") if state is not None else None
+            caller_name = None
+            if isinstance(caller_names, dict):
+                names = caller_names.get("names")
+                if isinstance(names, list) and names:
+                    first_name = names[0]
+                    if isinstance(first_name, dict):
+                        parts = [
+                            value
+                            for part in ("first", "middle", "last", "suffix")
+                            if isinstance(value := first_name.get(part), str)
+                            and value.strip()
+                        ]
+                        caller_name = " ".join(parts)
+
+            natural_sources = [
+                cls._previous_caller_message(context),
+                normal_confirmation,
+            ]
+            for source in natural_sources:
+                if not isinstance(source, str):
+                    continue
+                extracted = cls._household_members_from_answer(source)
+                if not extracted:
+                    continue
+                candidate: list[dict[str, Any]] = []
+                if caller_name:
+                    candidate.append(
+                        {
+                            "name": caller_name,
+                            "relationship": "self",
+                            "is_caller": True,
+                        }
+                    )
+                candidate.extend({**member, "is_caller": False} for member in extracted)
+                # Do not use an under-complete natural extraction: the remote
+                # model can still ask for the one missing member in that case.
+                if expected_count is None or len(candidate) == expected_count:
+                    members = candidate
+                    break
+
+        if expected_count is not None and len(members) != expected_count:
+            return None
+        return members or None
+
+    @classmethod
+    def _no_income_confirmation(
+        cls, context: LLMContext, content: str
+    ) -> dict[str, dict[str, dict[str, int | str]]] | None:
+        if cls._boolean_value(content) is not True:
+            return None
+        assistant = cls._last_message(context, "assistant") or ""
+        if "no income" not in assistant.casefold():
+            return None
+        state = cls._state_snapshot(context)
+        household = state.get("household_members") if state is not None else None
+        members = household.get("members") if isinstance(household, dict) else None
+        if not isinstance(members, list):
+            return None
+
+        income: dict[str, dict[str, dict[str, int | str]]] = {}
+        for member in members:
+            if not isinstance(member, dict):
+                return None
+            name = member.get("name")
+            if not isinstance(name, str) or not name.strip():
+                return None
+            income[name] = {"No Household Income": {"amount": 0, "period": "Monthly"}}
+        return income or None
+
+    @classmethod
+    def _household_members_from_answer(cls, content: str) -> list[dict[str, str]]:
+        """Extract plainly stated household names for the composition function."""
+        members: list[dict[str, str]] = []
+        name_pattern = r"[A-Z][A-Za-z'-]*"
+        ignored_names = {
+            "I",
+            "My",
+            "Our",
+            "The",
+            "And",
+            "Age",
+            "Aged",
+            "Under",
+            "From",
+            "With",
+        }
+
+        def add_member(name: str, relationship: str) -> None:
+            cleaned = re.sub(r"\s*\([^)]*\)", "", name).strip(' ,;:."')
+            cleaned = re.sub(
+                r",?\s+(?:age|aged)\s+\d+.*$",
+                "",
+                cleaned,
+                flags=re.IGNORECASE,
+            )
+            if not re.fullmatch(
+                rf"{name_pattern}(?:\s+{name_pattern}){{0,2}}", cleaned
+            ):
+                return
+            if cleaned in ignored_names:
+                return
+            member = {"name": cleaned, "relationship": relationship}
+            normalized_name = cls._normalize_spoken_text(cleaned)
+            for existing in members:
+                if cls._normalize_spoken_text(existing["name"]) != normalized_name:
+                    continue
+                if existing["relationship"] == "child" and relationship != "child":
+                    existing["relationship"] = relationship
+                return
+            members.append(member)
+
+        # Named singular relationships: "my daughter Brianna" and
+        # "my son is Noah" / "my daughter named Olivia".
+        singular_pattern = re.compile(
+            rf"\b(?:my|our|a|an|one|the)\s+(?:[0-9]+(?:\s+|-)?year(?:\s+|-)?old\s+)?"
+            rf"(?P<relationship>daughter|son|child|kid|boyfriend|girlfriend|"
+            rf"partner|roommate)\b\s*(?:named|called|is)?\s*"
+            rf"(?P<name>{name_pattern}(?:\s+{name_pattern}){{0,2}}?)"
+            rf"(?=\s+(?:and|or)\b|[,.!?]|$)",
+            re.IGNORECASE,
+        )
+        for match in singular_pattern.finditer(content):
+            relationship = match.group("relationship").casefold()
+            add_member(match.group("name"), relationship)
+
+        relationship_pattern = re.compile(
+            r"\b(?P<relationship>daughter|son|boyfriend|girlfriend|partner|"
+            r"child|children|kid|kids)\b",
+            re.IGNORECASE,
+        )
+        for match in relationship_pattern.finditer(content):
+            relationship = match.group("relationship").casefold()
+            relationship_value = (
+                "child"
+                if relationship
+                in {"child", "children", "kid", "kids", "daughter", "son"}
+                else relationship
+            )
+            tail = re.split(r"[.!?]", content[match.end() :], maxsplit=1)[0]
+            if relationship in {"boyfriend", "girlfriend", "partner", "roommate"}:
+                name_match = re.search(
+                    rf"(?:named|called|is)?\s*(?P<name>{name_pattern}(?:\s+{name_pattern}){{0,2}})",
+                    tail,
+                    re.IGNORECASE,
+                )
+                if name_match:
+                    add_member(name_match.group("name"), relationship_value)
+                continue
+
+            # A list after "children:" or "children are" is best handled by
+            # its delimiters. This covers both "James and Thomas" and
+            # "Michael, age 17; Sophie, age 12; and Emma, age 8".
+            list_segment = tail.lstrip(" ,;:")
+            list_segment = re.sub(
+                r"^(?:are|named|called)\s+", "", list_segment, flags=re.IGNORECASE
+            )
+            for list_match in re.finditer(
+                rf"(?:^|[,;:]|\band\s+)\s*(?P<name>{name_pattern})"
+                rf"(?=\s*(?:,?\s*(?:age|aged)\b|[,;.]|\band\b|$))",
+                list_segment,
+                re.IGNORECASE,
+            ):
+                add_member(list_match.group("name"), relationship_value)
+
+        return members
+
+    @classmethod
+    def _household_confirmation_value(
+        cls, context: LLMContext, content: str
+    ) -> bool | None:
+        boolean_value = cls._boolean_value(content)
+        composition = cls._household_composition_value(content)
+        assistant = cls._last_message(context, "assistant") or ""
+        proposed = cls._household_composition_value(assistant)
+        if (
+            composition is not None
+            and proposed is not None
+            and composition == proposed
+            and any(
+                phrase in assistant.casefold()
+                for phrase in ("correct", "confirm", "household", "adult", "children")
+            )
+        ):
+            return True
+
+        if boolean_value is not None:
+            return boolean_value
+        return None
+
+    @classmethod
+    def _confirmed_household_composition_value(
+        cls, context: LLMContext, content: str
+    ) -> dict[str, Any] | None:
+        if cls._boolean_value(content) is not True:
+            return None
+
+        messages = context.get_messages()
+        for index in range(len(messages) - 1, -1, -1):
+            message = messages[index]
+            if not isinstance(message, dict) or message.get("role") != "assistant":
+                continue
+            assistant_content = message.get("content")
+            if not isinstance(assistant_content, str):
+                continue
+            composition = cls._household_composition_value(assistant_content)
+            if composition is None or "correct" not in assistant_content.casefold():
+                continue
+
+            adults, children = composition
+            arguments: dict[str, Any] = {
+                "number_of_other_adults": adults,
+                "number_of_children": children,
+            }
+            for prior in reversed(messages[:index]):
+                if isinstance(prior, dict) and prior.get("role") == "user":
+                    prior_content = prior.get("content")
+                    if isinstance(prior_content, str):
+                        known_members = cls._household_members_from_answer(
+                            prior_content
+                        )
+                        if known_members:
+                            arguments["known_members"] = known_members
+                    break
+            return arguments
+
+        return None
+
+    @classmethod
+    def _household_missing_count_prompt(cls, content: str) -> str | None:
+        """Ask for the one household count missing from a caller answer."""
+        normalized = cls._normalize_spoken_text(content)
+        count_pattern = r"(?:0|[1-9][0-9]*|" + "|".join(cls._COUNT_WORDS) + r")"
+
+        def find_count(pattern: str) -> int | None:
+            match = re.search(pattern, normalized)
+            if not match:
+                return None
+            value = match.group(1)
+            return int(value) if value.isdigit() else cls._COUNT_WORDS[value]
+
+        children = find_count(rf"\b({count_pattern})\s+(?:under\s+18\s+)?children?\b")
+        if children is None:
+            children = find_count(rf"\b({count_pattern})\s+kids?\b")
+        if children is None and re.search(
+            r"\b(?:no|zero|none)\s+(?:(?:under\s+18)\s+)?(?:children|kids)"
+            r"(?:\s+under\s+18)?\b",
+            normalized,
+        ):
+            children = 0
+
+        adults = find_count(rf"\b({count_pattern})\s+other\s+adults?\b")
+        if adults is None and re.search(
+            r"\b(?:no|zero)\s+other\s+adults?\b", normalized
+        ):
+            adults = 0
+        if adults is None:
+            total_adults = find_count(
+                rf"\b({count_pattern})\s+adults?\s+(?:including|with)\s+"
+                r"(?:myself|me|the caller)\b"
+            )
+            if total_adults is not None:
+                adults = max(0, total_adults - 1)
+        if (
+            adults is None
+            and re.search(
+                r"\b(?:the\s+)?only\s+adult\b|\b(?:just|only)\s+me\b|"
+                r"\bone\s+adult\b|\blive\s+alone\b",
+                normalized,
+            )
+            and not re.search(
+                r"\b(?:boyfriend|girlfriend|partner|roommate)\b", normalized
+            )
+        ):
+            adults = 0
+        if (
+            adults is None
+            and re.search(r"\b(?:boyfriend|girlfriend|partner|roommate)\b", normalized)
+            and not re.search(
+                r"\b(?:not|doesn\s+t|does\s+not)\s+(?:live|in)\b", normalized
+            )
+        ):
+            adults = 1
+
+        if children is not None and adults is None:
+            return "Besides you, how many other adults live in your household?"
+        if adults is not None and children is None:
+            return "How many children under 18 live in your household?"
+        return None
+
+    @classmethod
+    def _household_composition_value(cls, content: str) -> tuple[int, int] | None:
+        normalized = cls._normalize_spoken_text(content)
+        count_pattern = r"(?:0|[1-9][0-9]*|" + "|".join(cls._COUNT_WORDS) + r")"
+
+        def find_count(pattern: str) -> int | None:
+            match = re.search(pattern, normalized)
+            if not match:
+                return None
+            value = match.group(1)
+            return int(value) if value.isdigit() else cls._COUNT_WORDS[value]
+
+        children = find_count(rf"\b({count_pattern})\s+(?:under\s+18\s+)?children?\b")
+        if children is None:
+            children = find_count(rf"\b({count_pattern})\s+kids?\b")
+        if children is None and re.search(
+            r"\b(?:no|zero|none)\s+(?:(?:under\s+18)\s+)?(?:children|kids)"
+            r"(?:\s+under\s+18)?\b",
+            normalized,
+        ):
+            children = 0
+        if children is None and re.search(
+            r"\b(?:my|a|an|one|1)\s+(?:[0-9]+\s*year\s*old\s+)?"
+            r"(?:daughter|son|child|kid)\b",
+            normalized,
+        ):
+            children = 1
+
+        adults = find_count(rf"\b({count_pattern})\s+other\s+adults?\b")
+        if adults is None and re.search(
+            r"\b(?:no|zero)\s+other\s+adults?\b", normalized
+        ):
+            adults = 0
+        if adults is None:
+            total_adults = find_count(
+                rf"\b({count_pattern})\s+adults?\s+(?:including|with)\s+"
+                r"(?:myself|me|the caller)\b"
+            )
+            if total_adults is not None:
+                adults = max(0, total_adults - 1)
+        if (
+            adults is None
+            and re.search(
+                r"\b(?:it\s+is|its|it)\s+me\b|\b(?:the|an?)?\s*only\s+adult\b|\b(?:just|only)\s+me\b|\bone\s+adult\b",
+                normalized,
+            )
+            and not re.search(
+                r"\b(?:boyfriend|girlfriend|partner|roommate)\b", normalized
+            )
+        ):
+            adults = 0
+        if adults is None and re.search(r"\blive\s+alone\b", normalized):
+            adults = 0
+            if children is None:
+                children = 0
+        if (
+            adults is None
+            and re.search(r"\b(?:boyfriend|girlfriend|partner|roommate)\b", normalized)
+            and not re.search(
+                r"\b(?:not|doesn't|does\s+not)\s+(?:live|in)\b", normalized
+            )
+        ):
+            adults = 1
+        if (
+            adults is None
+            and children is not None
+            and re.search(
+                r"\b(?:live|it\s+is|it's)\b.*\b(?:children|kids|daughter|son)\b",
+                normalized,
+            )
+        ):
+            adults = 0
+
+        if adults is None or children is None:
+            return None
+        return adults, children
+
+    @classmethod
+    def _household_composition_from_context(
+        cls, context: LLMContext, content: str
+    ) -> tuple[int, int] | None:
+        """Combine answers when the two household counts were given separately."""
+        composition = cls._household_composition_value(content)
+        if composition is not None:
+            return composition
+
+        caller_messages = cls._caller_messages(context)
+        if len(caller_messages) < 2:
+            return None
+        # A missing-count follow-up is a new assistant turn, so the answer that
+        # supplies the other count is normally the immediately preceding caller
+        # message. Try a few recent answers without allowing unrelated old turns
+        # to dominate the extraction.
+        for start in range(max(0, len(caller_messages) - 4), len(caller_messages) - 1):
+            combined = " ".join(caller_messages[start:])
+            composition = cls._household_composition_value(combined)
+            if composition is not None:
+                return composition
+        return None
+
+    @classmethod
+    def _names_value(
+        cls, context: LLMContext, content: str
+    ) -> list[dict[str, str]] | None:
+        """Extract an additional caller name before asking the local model."""
+        normalized = content.casefold()
+        if cls._boolean_value(content) is False and not re.search(
+            r"\b(?:maiden|birth|former|previous|legal|nick)\s+name\b",
+            normalized,
+        ):
+            return []
+
+        type_aliases = (
+            ("maiden name", "Maiden Name"),
+            ("birth name", "Maiden Name"),
+            ("former name", "Former Name"),
+            ("previous name", "Former Name"),
+            ("nickname", "Nickname"),
+            ("legal name", "Legal Name"),
+        )
+        assistant_history = " ".join(
+            message
+            for message in (
+                item.get("content")
+                for item in context.get_messages()
+                if isinstance(item, dict) and item.get("role") == "assistant"
+            )
+            if isinstance(message, str)
+        ).casefold()
+        hinted_type = next(
+            (value for alias, value in type_aliases if alias in assistant_history),
+            "Former Name",
+        )
+
+        def name_from(source: str) -> tuple[str, str] | None:
+            name_pattern = r"[A-Z][A-Za-z'’-]*(?:\s+[A-Z][A-Za-z'’-]*){1,3}"
+            type_value = next(
+                (value for alias, value in type_aliases if alias in source.casefold()),
+                hinted_type,
+            )
+            match = re.search(
+                rf"\b(?:my|the)\s+(?:maiden|birth|former|previous|legal|nick)"
+                rf"\s+name(?:\s+(?:is|was))?\s*[:,-]?\s*(?P<name>{name_pattern})"
+                rf"(?=\s*[,.!?]|$)",
+                source,
+                re.IGNORECASE,
+            )
+            if match is None:
+                match = re.search(
+                    rf"\b(?:my|the)\s+(?:maiden|birth|former|previous|legal|nick)"
+                    rf"\s+name\b[^.!?]*?\b(?:is|was)\s*(?P<name>{name_pattern})"
+                    rf"(?=\s*[,.!?]|$)",
+                    source,
+                    re.IGNORECASE,
+                )
+            if match is None:
+                match = re.search(
+                    rf"(?P<name>{name_pattern})\s*,?\s*(?:my\s+)?"
+                    rf"(?:maiden|birth|former|previous|legal|nick)\s+name\b",
+                    source,
+                    re.IGNORECASE,
+                )
+            if match is None:
+                simple_match = re.fullmatch(
+                    rf"\s*(?P<name>{name_pattern})\s*[.!?]?\s*", source
+                )
+                if simple_match and type_value != "Former Name":
+                    match = simple_match
+            if match is None:
+                return None
+            candidate = " ".join(match.group("name").split())
+            if any(
+                not part[:1].isupper()
+                or part.casefold() in {"such", "as", "a", "the", "type", "is", "and"}
+                for part in candidate.split()
+            ):
+                return None
+            return candidate, type_value
+
+        sources = [content]
+        previous = cls._previous_caller_message(context)
+        if previous is not None:
+            if any(alias in normalized for alias, _value in type_aliases):
+                sources.append(f"{previous}, {content}")
+            sources.append(previous)
+        assistant = cls._last_message(context, "assistant") or ""
+        if cls._boolean_value(content) is True and assistant:
+            sources.append(assistant)
+
+        extracted: tuple[str, str] | None = None
+        for source in sources:
+            extracted = name_from(source)
+            if extracted is not None:
+                break
+        if extracted is None:
+            return None
+
+        name, name_type = extracted
+        parts = name.split()
+        if len(parts) == 1:
+            state = cls._state_snapshot(context) or {}
+            current = state.get("names")
+            current_names = current.get("names") if isinstance(current, dict) else None
+            if isinstance(current_names, list) and current_names:
+                legal = current_names[0]
+                if isinstance(legal, dict) and isinstance(legal.get("last"), str):
+                    parts.append(legal["last"])
+        if len(parts) < 2 or len(parts) > 4:
+            return None
+
+        result: dict[str, str] = {
+            "first": parts[0],
+            "last": parts[-1],
+            "type": name_type,
+        }
+        if len(parts) > 2:
+            result["middle"] = " ".join(parts[1:-1])
+        return [result]
 
     def _deterministic_function_request(
         self, context: LLMContext
@@ -690,7 +2202,7 @@ class PhoneLLMService(OpenAILLMService):
         for name in getattr(self, "_phone_llm_active_tool_names", frozenset()):
             tools.setdefault(name, None)
 
-        user_content = self._last_message(context, "user")
+        user_content = self._last_caller_message(context)
         if not tools:
             return None
 
@@ -705,6 +2217,132 @@ class PhoneLLMService(OpenAILLMService):
 
         if user_content is None:
             return None
+
+        if "record_ssn_last_4" in tools:
+            ssn_value = self._ssn_value(context, user_content)
+            if ssn_value is not None:
+                ssn, reason = ssn_value
+                arguments: dict[str, Any] = {"ssn_last_4": ssn}
+                if reason is not None:
+                    arguments["ssn_unavailable_reason"] = reason
+                return "record_ssn_last_4", arguments
+
+        if "record_date_of_birth" in tools:
+            date_of_birth = self._date_of_birth_value(context, user_content)
+            if date_of_birth is not None:
+                return "record_date_of_birth", {"date_of_birth": date_of_birth}
+
+        if "record_names" in tools:
+            names = self._names_value(context, user_content)
+            if names is not None:
+                return "record_names", {"names": names}
+
+        if "record_case_type" in tools:
+            return "record_case_type", {
+                "case_description": self._case_description_value(context, user_content)
+            }
+
+        if "record_adverse_parties" in tools:
+            adverse_parties = self._adverse_party_value(context, user_content)
+            if adverse_parties is None:
+                adverse_parties = self._adverse_party_initial_value(
+                    context, user_content
+                )
+            if adverse_parties is not None:
+                return "record_adverse_parties", adverse_parties
+
+        if "record_household_members" in tools:
+            members = self._household_members_confirmation(context, user_content)
+            if members is not None:
+                return "record_household_members", {"members": members}
+
+        if "confirm_household_composition" in tools:
+            confirmation = self._household_confirmation_value(context, user_content)
+            if confirmation is not None:
+                return "confirm_household_composition", {"confirmed": confirmation}
+
+        if "record_income" in tools:
+            income = self._income_value(context, user_content)
+            if income is not None:
+                return "record_income", {"income": income}
+            income = self._no_income_confirmation(context, user_content)
+            if income is not None:
+                return "record_income", {"income": income}
+
+        if "record_address" in tools:
+            address = self._address_confirmation_value(context, user_content)
+            if address is not None:
+                return "record_address", address
+
+        if "record_household_composition" in tools:
+            confirmed_composition = self._confirmed_household_composition_value(
+                context, user_content
+            )
+            if confirmed_composition is not None:
+                return "record_household_composition", confirmed_composition
+
+            composition = self._household_composition_from_context(
+                context, user_content
+            )
+            if composition is not None:
+                adults, children = composition
+                arguments: dict[str, Any] = {
+                    "number_of_other_adults": adults,
+                    "number_of_children": children,
+                }
+                known_members = self._household_members_from_answer(user_content)
+                if known_members:
+                    arguments["known_members"] = known_members
+                return "record_household_composition", arguments
+
+        for asset_tool in (
+            "record_assets_cash_accounts",
+            "record_assets_investments",
+            "record_assets_other_property",
+        ):
+            if asset_tool not in tools:
+                continue
+            assets = self._asset_value(context, user_content, asset_tool)
+            if assets is not None:
+                return asset_tool, {"assets": assets}
+
+        if "record_assets_list" in tools:
+            confirmation = self._boolean_value(user_content)
+            last_assistant = self._last_message(context, "assistant") or ""
+            asset_summary = any(
+                phrase in last_assistant.casefold()
+                for phrase in (
+                    "asset",
+                    "savings",
+                    "checking",
+                    "jewelry",
+                    "does that sound right",
+                )
+            )
+            no_assets = (
+                re.search(
+                    r"\b(?:no|none|nothing|don't|do not|without)\b[^.!?]*"
+                    r"\b(?:assets?|property|savings|cash|investments?)\b",
+                    user_content,
+                    re.IGNORECASE,
+                )
+                is not None
+            )
+            if (
+                confirmation is True
+                or no_assets
+                or (
+                    asset_summary
+                    and re.search(r"\$?\s*\d[\d,]*", user_content) is not None
+                )
+            ):
+                return "record_assets_list", {}
+
+        empty_asset_tool = next(
+            (name for name in self._EMPTY_ASSET_TOOLS if name in tools), None
+        )
+        if empty_asset_tool is not None and self._boolean_value(user_content) is False:
+            return empty_asset_tool, {"assets": []}
 
         if "record_phone_type" in tools:
             phone_type = self._phone_type_value(user_content)
@@ -742,6 +2380,42 @@ class PhoneLLMService(OpenAILLMService):
 
         return None
 
+    @staticmethod
+    def _opening_prompt(context: LLMContext) -> str | None:
+        for message in reversed(context.get_messages()):
+            if not isinstance(message, dict) or message.get("role") != "user":
+                continue
+            content = message.get("content")
+            if (
+                not isinstance(content, str)
+                or PhoneLLMService._is_task_message(content) is False
+            ):
+                continue
+            if "[User Prompt]" not in content:
+                continue
+            prompt = content.split("[User Prompt]", 1)[1]
+            if "[Additional Notes]" in prompt:
+                prompt = prompt.split("[Additional Notes]", 1)[0]
+            # Remove the optional translation instruction that precedes the
+            # actual caller-facing question.
+            while prompt.lstrip().startswith("("):
+                opening = prompt.find(")")
+                if opening < 0:
+                    break
+                prompt = prompt[opening + 1 :]
+            prompt = prompt.strip()
+            if not prompt:
+                continue
+            first_line = prompt.splitlines()[0].strip()
+            if first_line.startswith("Ask what income or benefits"):
+                return "What income or benefits do you receive?"
+            if first_line.startswith(
+                ("Ask only", "Ask the caller", "If ", "Only ", "Do not", "Do NOT")
+            ):
+                continue
+            return first_line
+        return None
+
     async def _process_context(self, context: LLMContext):
         flow_context_ready_event = getattr(self, "_flow_context_ready_event", None)
         if (
@@ -749,6 +2423,28 @@ class PhoneLLMService(OpenAILLMService):
             and not flow_context_ready_event.is_set()
         ):
             await flow_context_ready_event.wait()
+
+        # RESET updates replace the node instructions, but the assistant/user
+        # transcript can still be present in the context used by the immediate
+        # run. For a newly entered node, retain only the current instructions
+        # and state before the first prior assistant message. This gives the
+        # model a real opening turn and prevents stale answers from triggering a
+        # tool call for the new node.
+        opening_pending = getattr(self, "_phone_llm_opening_pending", False)
+        if opening_pending:
+            self._phone_llm_opening_pending = False
+            opening_prompt = self._opening_prompt(context)
+            if opening_prompt is not None:
+                await self._push_llm_text(opening_prompt)
+                return
+            opening_messages = []
+            for message in context.get_messages():
+                if isinstance(message, dict) and message.get("role") == "assistant":
+                    break
+                opening_messages.append(message)
+            context = LLMContext(messages=opening_messages, tools=[])
+            await super()._process_context(context)
+            return
 
         deterministic_request = self._deterministic_function_request(context)
         logger.debug(
@@ -760,6 +2456,15 @@ class PhoneLLMService(OpenAILLMService):
             deterministic_request,
         )
         if deterministic_request is None:
+            if "record_household_composition" in getattr(
+                self, "_phone_llm_active_tool_names", frozenset()
+            ):
+                missing_count_prompt = self._household_missing_count_prompt(
+                    self._last_caller_message(context) or ""
+                )
+                if missing_count_prompt is not None:
+                    await self._push_llm_text(missing_count_prompt)
+                    return
             await super()._process_context(context)
             return
 
@@ -783,28 +2488,34 @@ class PhoneLLMService(OpenAILLMService):
         )
 
 
-def _build_conversational_llm() -> Any:
+def _build_conversational_llm(model: str | None = None) -> Any:
     provider = get_ev("CONVERSATIONAL_LLM_PROVIDER", "phonellm").strip().lower()
     if provider in {"phonellm", "omlx", "openai-compatible"}:
         return PhoneLLMService(
             api_key=get_ev("OMLX_API_KEY", "sk-no-key-required"),
             base_url=get_ev("OMLX_BASE_URL", "http://127.0.0.1:8000/v1"),
-            settings=_build_omlx_settings(),
+            settings=_build_omlx_settings(model=model),
         )
     if provider == "azure":
         return AzureLLMService(
             api_key=require_ev("AZURE_API_KEY"),
             endpoint=require_ev("AZURE_LLM_ENDPOINT"),
-            settings=AzureLLMService.Settings(model=require_ev("AZURE_LLM_MODEL")),
+            settings=AzureLLMService.Settings(
+                model=model if model is not None else require_ev("AZURE_LLM_MODEL")
+            ),
         )
     raise ValueError(
         "CONVERSATIONAL_LLM_PROVIDER must be one of: azure, omlx, openai-compatible, phonellm"
     )
 
 
-def _build_omlx_settings() -> OpenAILLMService.Settings:
+def _build_omlx_settings(model: str | None = None) -> OpenAILLMService.Settings:
     return OpenAILLMService.Settings(
-        model=get_ev("OMLX_MODEL", "phonellm-alpha-1-mlx-6Bit"),
+        model=(
+            model
+            if model is not None
+            else get_ev("OMLX_MODEL", "phonellm-alpha-1-mlx-6Bit")
+        ),
         temperature=0.0,
         top_p=1.0,
         max_tokens=1024,

@@ -1,10 +1,11 @@
 import asyncio
+import re
 import sys
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any, TypedDict, cast
 
 from loguru import logger
 from pipecat.flows import (
@@ -75,6 +76,11 @@ from intake_bot.utils.node_prompts import NodePrompts
 prompts = NodePrompts()
 validator = IntakeValidator()
 sms_service = SMS()
+
+
+class KnownHouseholdMember(TypedDict):
+    name: str
+    relationship: str
 
 
 @dataclass(frozen=True)
@@ -211,7 +217,7 @@ def _household_composition_pending(flow_manager: FlowManager) -> dict | None:
 
 
 def _normalize_known_household_members(
-    known_members: list[dict[str, Any]] | None,
+    known_members: list[KnownHouseholdMember] | list[dict[str, Any]] | None,
 ) -> tuple[list[dict[str, Any]] | None, str | None]:
     if known_members is None:
         return [], None
@@ -465,24 +471,15 @@ def _build_step_node(
     functions: list,
     *,
     prompt_kwargs: dict | None = None,
-    text_builder=None,
 ) -> NodeConfig:
-    node = node_partial_reset_with_state() | {
-        **prompts.get(prompt_key, **(prompt_kwargs or {})),
-        "functions": functions,
-    }
-
-    if text_builder is not None:
-        node["pre_actions"] = [
-            {
-                "type": "function",
-                "handler": _speak_dynamic_prompt,
-                "text_builder": text_builder,
-            }
-        ]
-        node["respond_immediately"] = False
-
-    return cast(NodeConfig, node)
+    return cast(
+        NodeConfig,
+        node_partial_reset_with_state()
+        | {
+            **prompts.get(prompt_key, **(prompt_kwargs or {})),
+            "functions": functions,
+        },
+    )
 
 
 def _build_static_tts_node(
@@ -801,76 +798,31 @@ def node_record_language(include_initial_greeting: bool = False) -> NodeConfig:
 
 
 def node_record_phone_number(phone_number: str | None = None) -> NodeConfig:
-    return cast(
-        NodeConfig,
-        {
-            **node_partial_reset_with_state(),
-            **prompts.get("record_phone_number", phone_number=phone_number or ""),
-            "functions": [record_phone_number],
-            "pre_actions": [
-                {
-                    "type": "function",
-                    "handler": _speak_dynamic_prompt,
-                    "text_builder": _phone_number_prompt_text,
-                }
-            ],
-            "respond_immediately": False,
-        },
+    return _build_step_node(
+        "record_phone_number",
+        [record_phone_number],
+        prompt_kwargs={"phone_number": phone_number or ""},
     )
 
 
 def node_record_phone_type(phone_number: str | None = None) -> NodeConfig:
-    return cast(
-        NodeConfig,
-        {
-            **node_partial_reset_with_state(),
-            **prompts.get("record_phone_type", phone_number=phone_number or ""),
-            "functions": [record_phone_type],
-            "pre_actions": [
-                {
-                    "type": "function",
-                    "handler": _speak_dynamic_prompt,
-                    "text_builder": _phone_type_prompt_text,
-                }
-            ],
-            "respond_immediately": False,
-        },
+    return _build_step_node(
+        "record_phone_type",
+        [record_phone_type],
+        prompt_kwargs={"phone_number": phone_number or ""},
     )
 
 
 def node_record_name() -> NodeConfig:
-    return cast(
-        NodeConfig,
-        {
-            **node_partial_reset_with_state(),
-            **prompts.get("record_name"),
-            "functions": [record_name],
-            "pre_actions": [
-                {
-                    "type": "function",
-                    "handler": _speak_dynamic_prompt,
-                    "text_builder": _name_prompt_text,
-                }
-            ],
-            "respond_immediately": False,
-        },
-    )
+    return _build_step_node("record_name", [record_name])
 
 
 def node_record_service_area() -> NodeConfig:
-    return _build_step_node(
-        "record_service_area",
-        [record_service_area],
-        text_builder=_service_area_prompt_text,
-    )
+    return _build_step_node("record_service_area", [record_service_area])
 
 
 def node_record_case_type() -> NodeConfig:
-    return _build_step_node(
-        "record_case_type",
-        [record_case_type],
-        text_builder=_case_type_prompt_text,
-    )
+    return _build_step_node("record_case_type", [record_case_type])
 
 
 def node_record_adverse_parties() -> NodeConfig:
@@ -881,17 +833,12 @@ def node_record_adverse_parties() -> NodeConfig:
 
 
 def node_record_domestic_violence() -> NodeConfig:
-    return _build_step_node(
-        "record_domestic_violence",
-        [record_domestic_violence],
-        text_builder=_domestic_violence_prompt_text,
-    )
+    return _build_step_node("record_domestic_violence", [record_domestic_violence])
 
 
 def node_record_household_composition() -> NodeConfig:
     return _build_step_node(
-        "record_household_composition",
-        [record_household_composition],
+        "record_household_composition", [record_household_composition]
     )
 
 
@@ -905,7 +852,6 @@ def node_confirm_household_composition(
             "number_of_adults": number_of_adults,
             "number_of_children": number_of_children,
         },
-        text_builder=_household_composition_confirmation_prompt_text,
     )
 
 
@@ -927,48 +873,28 @@ def node_confirm_income_over_limit() -> NodeConfig:
     return _build_step_node(
         "confirm_income_over_limit",
         [continue_intake, send_over_limit_referral_and_end],
-        text_builder=_spoken_prompt_text_builder("confirm_income_over_limit_question"),
     )
 
 
 def node_record_assets_receives_benefits() -> NodeConfig:
     return _build_step_node(
-        "record_assets_receives_benefits",
-        [record_assets_receives_benefits],
-        text_builder=_assets_receives_benefits_prompt_text,
+        "record_assets_receives_benefits", [record_assets_receives_benefits]
     )
 
 
 def node_record_assets_cash_accounts() -> NodeConfig:
     return _build_step_node(
-        "record_assets_cash_accounts",
-        [record_assets_cash_accounts],
-        text_builder=_spoken_prompt_text_builder(
-            "record_assets_cash_accounts_question",
-            _ACKNOWLEDGMENT_CONFIRMATION,
-        ),
+        "record_assets_cash_accounts", [record_assets_cash_accounts]
     )
 
 
 def node_record_assets_investments() -> NodeConfig:
-    return _build_step_node(
-        "record_assets_investments",
-        [record_assets_investments],
-        text_builder=_spoken_prompt_text_builder(
-            "record_assets_investments_question",
-            _ACKNOWLEDGMENT_INFORMATION,
-        ),
-    )
+    return _build_step_node("record_assets_investments", [record_assets_investments])
 
 
 def node_record_assets_other_property() -> NodeConfig:
     return _build_step_node(
-        "record_assets_other_property",
-        [record_assets_other_property],
-        text_builder=_spoken_prompt_text_builder(
-            "record_assets_other_property_question",
-            _ACKNOWLEDGMENT_INFORMATION,
-        ),
+        "record_assets_other_property", [record_assets_other_property]
     )
 
 
@@ -977,11 +903,6 @@ def node_record_assets_list(current_assets_summary: str) -> NodeConfig:
         "record_assets_list",
         [record_assets_list],
         prompt_kwargs={"current_assets_summary": current_assets_summary},
-        text_builder=_spoken_prompt_text_builder(
-            "record_assets_list_confirmation",
-            _ACKNOWLEDGMENT_INFORMATION,
-            {"current_assets_summary": current_assets_summary},
-        ),
     )
 
 
@@ -989,87 +910,39 @@ def node_confirm_assets_over_limit() -> NodeConfig:
     return _build_step_node(
         "confirm_assets_over_limit",
         [continue_intake, send_over_limit_referral_and_end],
-        text_builder=_spoken_prompt_text_builder("confirm_assets_over_limit_question"),
     )
 
 
 def node_record_citizenship() -> NodeConfig:
-    return _build_step_node(
-        "record_citizenship",
-        [record_citizenship],
-        text_builder=_spoken_prompt_text_builder(
-            "record_citizenship_question",
-            _ACKNOWLEDGMENT_CONFIRMATION,
-        ),
-    )
+    return _build_step_node("record_citizenship", [record_citizenship])
 
 
 def node_record_ssn_last_4() -> NodeConfig:
-    return _build_step_node(
-        "record_ssn_last_4",
-        [record_ssn_last_4],
-        text_builder=_spoken_prompt_text_builder(
-            "record_ssn_last_4_question",
-            _ACKNOWLEDGMENT_CONFIRMATION,
-        ),
-    )
+    return _build_step_node("record_ssn_last_4", [record_ssn_last_4])
 
 
 def node_record_date_of_birth() -> NodeConfig:
-    return _build_step_node(
-        "record_date_of_birth",
-        [record_date_of_birth],
-        text_builder=_spoken_prompt_text_builder(
-            "record_date_of_birth_question",
-            _ACKNOWLEDGMENT_CONFIRMATION,
-        ),
-    )
+    return _build_step_node("record_date_of_birth", [record_date_of_birth])
 
 
 def node_record_names() -> NodeConfig:
-    return _build_step_node(
-        "record_names",
-        [record_names],
-        text_builder=_spoken_prompt_text_builder(
-            "record_names_question",
-            _ACKNOWLEDGMENT_INFORMATION,
-        ),
-    )
+    return _build_step_node("record_names", [record_names])
 
 
 def node_record_address() -> NodeConfig:
-    return _build_step_node(
-        "record_address",
-        [record_address],
-        text_builder=_spoken_prompt_text_builder(
-            "record_address_question",
-            _ACKNOWLEDGMENT_INFORMATION,
-        ),
-    )
+    return _build_step_node("record_address", [record_address])
 
 
 def node_case_type_ineligible() -> NodeConfig:
-    return _build_step_node(
-        "case_type_ineligible",
-        [send_case_type_referral_and_end],
-        text_builder=_spoken_prompt_text_builder("case_type_ineligible_question"),
-    )
+    return _build_step_node("case_type_ineligible", [send_case_type_referral_and_end])
 
 
 def node_service_area_unserved() -> NodeConfig:
-    return _build_step_node(
-        "service_area_unserved",
-        [send_general_referral_and_end],
-        text_builder=_spoken_prompt_text_builder("service_area_unserved_question"),
-    )
+    return _build_step_node("service_area_unserved", [send_general_referral_and_end])
 
 
 def node_service_area_unresolved() -> NodeConfig:
-    return _build_step_node(
-        "service_area_unresolved",
-        [send_general_referral_and_end],
-        text_builder=_spoken_prompt_text_builder("service_area_unresolved_question"),
-    )
+    return _build_step_node("service_area_unresolved", [send_general_referral_and_end])
 
 
 def node_complete_intake(language: str = "English") -> NodeConfig:
@@ -1782,6 +1655,59 @@ async def record_adverse_parties(
     adverse_parties: list[dict],
     optional_details_confirmed: bool = False,
 ) -> tuple[IntakeFlowResult | None, NodeConfig | None]:
+    organization_suffixes = {
+        "llc",
+        "l.l.c.",
+        "inc",
+        "inc.",
+        "corp",
+        "corp.",
+        "company",
+        "associates",
+        "services",
+        "properties",
+    }
+    organizations: list[dict] = []
+    individuals: list[dict] = []
+    organization_names: set[str] = set()
+    for party in adverse_parties:
+        if not isinstance(party, dict):
+            individuals.append(party)
+            continue
+        organization_name = party.get("organization_name")
+        if isinstance(organization_name, str) and organization_name.strip():
+            normalized_organization = _normalize_person_name(organization_name)
+            if normalized_organization not in organization_names:
+                organizations.append(party)
+                organization_names.add(normalized_organization)
+            continue
+        last = party.get("last")
+        if (
+            isinstance(last, str)
+            and last.casefold().strip(" .") in organization_suffixes
+        ):
+            parts = [
+                value
+                for part in ("first", "middle", "last")
+                if isinstance(value := party.get(part), str) and value.strip()
+            ]
+            inferred_name = " ".join(parts)
+            normalized_inferred = _normalize_person_name(inferred_name)
+            if normalized_inferred not in organization_names:
+                organizations.append({"organization_name": inferred_name})
+                organization_names.add(normalized_inferred)
+            continue
+        normalized_name = _normalize_person_name(
+            " ".join(
+                str(party.get(part))
+                for part in ("first", "middle", "last")
+                if isinstance(party.get(part), str) and party[part].strip()
+            )
+        )
+        if normalized_name not in organization_names:
+            individuals.append(party)
+    adverse_parties = organizations + individuals
+
     try:
         adverse_parties_validated = AdverseParties.model_validate(adverse_parties)
     except ValidationError as e:
@@ -1833,7 +1759,7 @@ async def record_household_composition(
     flow_manager: FlowManager,
     number_of_other_adults: int,
     number_of_children: int,
-    known_members: list[dict[str, Any]] | None = None,
+    known_members: list[KnownHouseholdMember] | None = None,
 ) -> tuple[IntakeFlowResult | dict[str, Any] | None, NodeConfig | None]:
     """Propose household counts and preserve names supplied in the same answer."""
     if (
@@ -2422,14 +2348,28 @@ async def record_address(
         return result, next_node
 
     try:
+        normalized_state = {"virginia": "VA"}.get(
+            state.strip().casefold(), state.strip()
+        )
+        normalized_county = county.strip()
+        normalized_county = re.sub(
+            r"^(?:and\s+)?(?:the\s+)?county\s+as\s+",
+            "",
+            normalized_county,
+            flags=re.IGNORECASE,
+        )
+        if normalized_county.casefold().startswith("in "):
+            normalized_county = normalized_county[3:].strip()
+        if normalized_county.casefold().endswith(" county"):
+            normalized_county = normalized_county[:-7].strip()
         address_validated = Address.model_validate(
             {
                 "street": street,
                 "street_2": street_2,
                 "city": city,
-                "state": state,
+                "state": normalized_state,
                 "zip": zip,
-                "county": county,
+                "county": normalized_county,
             }
         )
     except ValidationError as e:

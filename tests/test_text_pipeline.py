@@ -1,19 +1,24 @@
 import asyncio
+import json
 from dataclasses import dataclass
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from pipecat.flows.types import FlowsDirectFunctionWrapper
 from pipecat.processors.aggregators.llm_context import LLMContext
+from pipecat.services.openai.llm import OpenAILLMService
 
 from intake_bot.bot import PhoneLLMService
 from intake_bot.nodes.nodes import (
     NodeDependencies,
+    node_record_address,
     node_record_domestic_violence,
     node_record_language,
     node_record_phone_type,
     node_record_service_area,
     node_start,
+    record_household_composition,
 )
 from intake_bot.testing.text_pipeline import (
     ScriptedFunctionCall,
@@ -63,12 +68,14 @@ class FakeSMS:
 async def test_text_session_runs_flow_function_and_returns_next_prompt():
     llm = ScriptedLLMService(
         [
+            ScriptedLLMResponse(text="What city or county did this happen in?"),
             ScriptedLLMResponse(
                 function_call=ScriptedFunctionCall(
                     name="record_service_area",
                     arguments={"location": SERVICE_AREA_TURN},
                 )
-            )
+            ),
+            ScriptedLLMResponse(text="What legal issue do you need help with?"),
         ]
     )
     dependencies = NodeDependencies(
@@ -84,8 +91,8 @@ async def test_text_session_runs_flow_function_and_returns_next_prompt():
     ) as session:
         initial = await session.start()
         turn = await session.send_user_turn(SERVICE_AREA_TURN)
+    assert initial.assistant_text == ("What city or county did this happen in?",)
     assert turn.state["service_area"] == SERVICE_AREA_EXPECTED_STATE
-    assert initial.assistant_text
     assert turn.current_node is not None
     assert turn.assistant_text
     assert "record_service_area" in llm.calls[0].tool_names
@@ -95,12 +102,14 @@ async def test_text_session_runs_flow_function_and_returns_next_prompt():
 async def test_text_session_waits_for_delayed_function_transition():
     llm = NonWaitingScriptedLLMService(
         [
+            ScriptedLLMResponse(text="What city or county did this happen in?"),
             ScriptedLLMResponse(
                 function_call=ScriptedFunctionCall(
                     name="record_service_area",
                     arguments={"location": SERVICE_AREA_TURN},
                 )
-            )
+            ),
+            ScriptedLLMResponse(text="What legal issue do you need help with?"),
         ]
     )
     dependencies = NodeDependencies(
@@ -121,12 +130,47 @@ async def test_text_session_waits_for_delayed_function_transition():
 
 
 @pytest.mark.asyncio
+async def test_text_session_returns_when_terminal_node_ends_pipeline():
+    llm = ScriptedLLMService(
+        [
+            ScriptedLLMResponse(text="What is your mailing address?"),
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall(
+                    name="record_address",
+                    arguments={
+                        "street": "245 Oak Ridge Road",
+                        "city": "Amelia",
+                        "state": "Virginia",
+                        "zip": "23002",
+                        "county": "Amelia",
+                    },
+                )
+            ),
+        ]
+    )
+
+    async with TextSession(
+        llm=llm,
+        initial_node=node_record_address(),
+        call_id="text-terminal",
+    ) as session:
+        initial = await session.start()
+        turn = await session.send_user_turn(
+            "245 Oak Ridge Road, Amelia, Virginia 23002"
+        )
+
+    assert initial.assistant_text == ("What is your mailing address?",)
+    assert turn.state["address"]["address"]["street"] == "245 Oak Ridge Road"
+    assert session.finished
+
+
+@pytest.mark.asyncio
 async def test_text_session_captures_scripted_llm_text():
     llm = ScriptedLLMService([ScriptedLLMResponse(text="Please provide more detail.")])
 
     async with TextSession(
         llm=llm,
-        initial_node=node_record_service_area(),
+        initial_node=node_record_language(),
         call_id="text-test-2",
     ) as session:
         await session.start()
@@ -152,6 +196,416 @@ async def test_phone_llm_uses_registered_tools_when_context_tools_are_missing():
     function_calls = llm.run_function_calls.await_args.args[0]
     assert function_calls[0].function_name == "record_language"
     assert function_calls[0].arguments == {"language": "English"}
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_does_not_reuse_previous_turn_on_node_opening(monkeypatch):
+    llm = PhoneLLMService(
+        api_key="test-key",
+        base_url="http://127.0.0.1:9/v1",
+    )
+    llm._phone_llm_opening_pending = True
+    llm.run_function_calls = AsyncMock()
+    seen_contexts: list[LLMContext] = []
+
+    async def capture_context(self, context):
+        seen_contexts.append(context)
+
+    monkeypatch.setattr(OpenAILLMService, "_process_context", capture_context)
+    context = LLMContext(
+        messages=[
+            {"role": "developer", "content": "state"},
+            {"role": "user", "content": "new instructions"},
+            {"role": "assistant", "content": "previous question"},
+            {"role": "user", "content": "previous answer"},
+        ]
+    )
+
+    await llm._process_context(context)
+
+    llm.run_function_calls.assert_not_awaited()
+    assert [message["content"] for message in seen_contexts[0].get_messages()] == [
+        "state",
+        "new instructions",
+    ]
+    assert getattr(seen_contexts[0].tools, "standard_tools", ()) == ()
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_extracts_household_counts_without_remote_inference():
+    llm = PhoneLLMService(
+        api_key="test-key",
+        base_url="http://127.0.0.1:9/v1",
+    )
+    llm._phone_llm_active_tool_names = frozenset({"record_household_composition"})
+    llm.run_function_calls = AsyncMock()
+
+    await llm._process_context(
+        LLMContext(
+            messages=[
+                {
+                    "role": "user",
+                    "content": "It is me and my two children, James and Thomas.",
+                }
+            ]
+        )
+    )
+
+    function_call = llm.run_function_calls.await_args.args[0][0]
+    assert function_call.function_name == "record_household_composition"
+    assert function_call.arguments == {
+        "number_of_other_adults": 0,
+        "number_of_children": 2,
+        "known_members": [
+            {"name": "James", "relationship": "child"},
+            {"name": "Thomas", "relationship": "child"},
+        ],
+    }
+
+
+def test_household_composition_tool_schema_describes_known_members():
+    schema = FlowsDirectFunctionWrapper(record_household_composition).properties
+    known_members = schema["known_members"]["anyOf"][0]
+
+    assert known_members["type"] == "array"
+    assert known_members["items"]["properties"] == {
+        "name": {"type": "string"},
+        "relationship": {"type": "string"},
+    }
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_records_confirmed_household_composition_without_remote_inference(
+    monkeypatch,
+):
+    llm = PhoneLLMService(
+        api_key="test-key",
+        base_url="http://127.0.0.1:9/v1",
+    )
+    llm._phone_llm_active_tool_names = frozenset({"record_household_composition"})
+    llm.run_function_calls = AsyncMock()
+    monkeypatch.setattr(OpenAILLMService, "_process_context", AsyncMock())
+
+    await llm._process_context(
+        LLMContext(
+            messages=[
+                {
+                    "role": "user",
+                    "content": "I live with my 7-year-old daughter Brianna. No other adults.",
+                },
+                {
+                    "role": "assistant",
+                    "content": "I have 0 other adults and 1 child in your household. Is that correct?",
+                },
+                {"role": "user", "content": "Yes, that's correct."},
+            ]
+        )
+    )
+
+    function_call = llm.run_function_calls.await_args.args[0][0]
+    assert function_call.function_name == "record_household_composition"
+    assert function_call.arguments == {
+        "number_of_other_adults": 0,
+        "number_of_children": 1,
+        "known_members": [{"name": "Brianna", "relationship": "daughter"}],
+    }
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_records_confirmed_household_members_without_remote_inference():
+    llm = PhoneLLMService(
+        api_key="test-key",
+        base_url="http://127.0.0.1:9/v1",
+    )
+    llm._phone_llm_active_tool_names = frozenset({"record_household_members"})
+    llm.run_function_calls = AsyncMock()
+    state = {"household_composition": {"number_of_adults": 1, "number_of_children": 2}}
+
+    await llm._process_context(
+        LLMContext(
+            messages=[
+                {"role": "developer", "content": json.dumps(state)},
+                {
+                    "role": "assistant",
+                    "content": (
+                        "The household members are Celeste Caroline Campbell (self), "
+                        "James Campbell (son), and Thomas Campbell (son). Is that correct?"
+                    ),
+                },
+                {"role": "user", "content": "Yes"},
+            ]
+        )
+    )
+
+    function_call = llm.run_function_calls.await_args.args[0][0]
+    assert function_call.function_name == "record_household_members"
+    assert function_call.arguments == {
+        "members": [
+            {
+                "name": "Celeste Caroline Campbell",
+                "relationship": "self",
+                "is_caller": True,
+            },
+            {"name": "James Campbell", "relationship": "son", "is_caller": False},
+            {
+                "name": "Thomas Campbell",
+                "relationship": "son",
+                "is_caller": False,
+            },
+        ]
+    }
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_records_confirmed_address_without_remote_inference():
+    llm = PhoneLLMService(
+        api_key="test-key",
+        base_url="http://127.0.0.1:9/v1",
+    )
+    llm._phone_llm_active_tool_names = frozenset({"record_address"})
+    llm.run_function_calls = AsyncMock()
+
+    await llm._process_context(
+        LLMContext(
+            messages=[
+                {
+                    "role": "assistant",
+                    "content": (
+                        "I have your street as 245 Oak Ridge Road, city as Amelia, "
+                        "state as Virginia, ZIP code as 23002, and county as Amelia County. "
+                        "Is that all correct?"
+                    ),
+                },
+                {"role": "user", "content": "Yes"},
+            ]
+        )
+    )
+
+    function_call = llm.run_function_calls.await_args.args[0][0]
+    assert function_call.function_name == "record_address"
+    assert function_call.arguments == {
+        "street": "245 Oak Ridge Road",
+        "city": "Amelia",
+        "state": "Virginia",
+        "zip": "23002",
+        "county": "Amelia County",
+    }
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_records_confirmed_zero_income_without_remote_inference():
+    llm = PhoneLLMService(
+        api_key="test-key",
+        base_url="http://127.0.0.1:9/v1",
+    )
+    llm._phone_llm_active_tool_names = frozenset({"record_income"})
+    llm.run_function_calls = AsyncMock()
+    state = {
+        "household_members": {
+            "members": [
+                {"name": "Celeste Caroline Campbell", "is_caller": True},
+                {"name": "James Campbell", "is_caller": False},
+            ]
+        }
+    }
+
+    await llm._process_context(
+        LLMContext(
+            messages=[
+                {"role": "developer", "content": json.dumps(state)},
+                {
+                    "role": "assistant",
+                    "content": "I will record no income for you and James. Is that correct?",
+                },
+                {"role": "user", "content": "Yes"},
+            ]
+        )
+    )
+
+    function_call = llm.run_function_calls.await_args.args[0][0]
+    assert function_call.function_name == "record_income"
+    assert function_call.arguments == {
+        "income": {
+            "Celeste Caroline Campbell": {
+                "No Household Income": {"amount": 0, "period": "Monthly"}
+            },
+            "James Campbell": {
+                "No Household Income": {"amount": 0, "period": "Monthly"}
+            },
+        }
+    }
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_records_empty_asset_category_without_remote_inference():
+    llm = PhoneLLMService(
+        api_key="test-key",
+        base_url="http://127.0.0.1:9/v1",
+    )
+    llm._phone_llm_active_tool_names = frozenset({"record_assets_cash_accounts"})
+    llm.run_function_calls = AsyncMock()
+
+    await llm._process_context(
+        LLMContext(messages=[{"role": "user", "content": "No, I do not."}])
+    )
+
+    function_call = llm.run_function_calls.await_args.args[0][0]
+    assert function_call.function_name == "record_assets_cash_accounts"
+    assert function_call.arguments == {"assets": []}
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_extracts_cash_asset_amount_without_remote_inference():
+    llm = PhoneLLMService(
+        api_key="test-key",
+        base_url="http://127.0.0.1:9/v1",
+    )
+    llm._phone_llm_active_tool_names = frozenset({"record_assets_cash_accounts"})
+    llm.run_function_calls = AsyncMock()
+
+    await llm._process_context(
+        LLMContext(
+            messages=[
+                {
+                    "role": "user",
+                    "content": "I have $2,100 in a savings account.",
+                }
+            ]
+        )
+    )
+
+    function_call = llm.run_function_calls.await_args.args[0][0]
+    assert function_call.function_name == "record_assets_cash_accounts"
+    assert function_call.arguments == {"assets": [{"Savings account": 2100}]}
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_retries_case_type_with_original_description():
+    llm = PhoneLLMService(
+        api_key="test-key",
+        base_url="http://127.0.0.1:9/v1",
+    )
+    llm._phone_llm_active_tool_names = frozenset({"record_case_type"})
+    llm.run_function_calls = AsyncMock()
+
+    await llm._process_context(
+        LLMContext(
+            messages=[
+                {
+                    "role": "assistant",
+                    "content": "Could you please describe your legal situation in more detail?",
+                },
+                {
+                    "role": "user",
+                    "content": "I need help with reducing my child support payments because I lost my full-time job.",
+                },
+                {
+                    "role": "assistant",
+                    "content": "Could you please describe your legal situation in more detail?",
+                },
+                {"role": "user", "content": "Family."},
+            ]
+        )
+    )
+
+    function_call = llm.run_function_calls.await_args.args[0][0]
+    assert function_call.function_name == "record_case_type"
+    assert function_call.arguments == {
+        "case_description": (
+            "I need help with reducing my child support payments because I lost "
+            "my full-time job. Family."
+        )
+    }
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_completes_adverse_party_unknown_details_without_remote_inference():
+    llm = PhoneLLMService(
+        api_key="test-key",
+        base_url="http://127.0.0.1:9/v1",
+    )
+    llm._phone_llm_active_tool_names = frozenset({"record_adverse_parties"})
+    llm.run_function_calls = AsyncMock()
+
+    await llm._process_context(
+        LLMContext(
+            messages=[
+                {
+                    "role": "assistant",
+                    "content": (
+                        "I need to confirm whether you know a phone number, date of birth, "
+                        "or suffix for Tommy Vance. Do you have any of those?"
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": (
+                        "No, I do not know a phone number for Tommy Vance, and I do not "
+                        "know his date of birth or suffix."
+                    ),
+                },
+            ]
+        )
+    )
+
+    function_call = llm.run_function_calls.await_args.args[0][0]
+    assert function_call.function_name == "record_adverse_parties"
+    assert function_call.arguments == {
+        "adverse_parties": [{"first": "Tommy", "last": "Vance"}],
+        "optional_details_confirmed": True,
+    }
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_extracts_positive_income_without_remote_inference():
+    llm = PhoneLLMService(
+        api_key="test-key",
+        base_url="http://127.0.0.1:9/v1",
+    )
+    llm._phone_llm_active_tool_names = frozenset({"record_income"})
+    llm.run_function_calls = AsyncMock()
+    state = {
+        "household_members": {
+            "members": [
+                {"name": "Victoria Lynn Rodriguez", "is_caller": True},
+                {"name": "Michael", "is_caller": False},
+                {"name": "Sophie", "is_caller": False},
+            ]
+        }
+    }
+
+    await llm._process_context(
+        LLMContext(
+            messages=[
+                {"role": "developer", "content": json.dumps(state)},
+                {
+                    "role": "assistant",
+                    "content": "What income or benefits do you receive?",
+                },
+                {
+                    "role": "user",
+                    "content": (
+                        "Victoria receives $1,200 per month from employment, Victoria "
+                        "receives $350 per month in child support, and Michael receives "
+                        "$400 per month from employment."
+                    ),
+                },
+            ]
+        )
+    )
+
+    function_call = llm.run_function_calls.await_args.args[0][0]
+    assert function_call.function_name == "record_income"
+    assert function_call.arguments == {
+        "income": {
+            "Victoria Lynn Rodriguez": {
+                "Employment": {"amount": 1200, "period": "Monthly"},
+                "Child Support": {"amount": 350, "period": "Monthly"},
+            },
+            "Michael": {"Employment": {"amount": 400, "period": "Monthly"}},
+            "Sophie": {"No Household Income": {"amount": 0, "period": "Monthly"}},
+        }
+    }
 
 
 @pytest.mark.asyncio
@@ -189,6 +643,42 @@ async def test_phone_llm_handles_boolean_choice_without_remote_inference():
         turn = await session.send_user_turn("No.")
 
     assert turn.current_node == "record_household_composition"
+
+
+@pytest.mark.asyncio
+async def test_next_node_prompt_comes_from_llm_without_flow_tts():
+    llm = ScriptedLLMService(
+        [
+            ScriptedLLMResponse(
+                text="Are you experiencing or have you experienced domestic violence?"
+            ),
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall(
+                    name="record_domestic_violence",
+                    arguments={"is_experiencing": False},
+                )
+            ),
+            ScriptedLLMResponse(
+                text="Besides you, how many other adults live in your household, and how many children under 18?"
+            ),
+        ]
+    )
+
+    async with TextSession(
+        llm=llm,
+        initial_node=node_record_domestic_violence(),
+        call_id="text-llm-prompt",
+    ) as session:
+        initial = await session.start()
+        turn = await session.send_user_turn("No.")
+
+    assert initial.assistant_text == (
+        "Are you experiencing or have you experienced domestic violence?",
+    )
+    assert turn.current_node == "record_household_composition"
+    assert turn.assistant_text == (
+        "Besides you, how many other adults live in your household, and how many children under 18?",
+    )
 
 
 @pytest.mark.asyncio
@@ -247,7 +737,8 @@ async def test_text_session_handles_language_prompt_and_tts_switch_frames():
                     name="record_language",
                     arguments={"language": "English"},
                 )
-            )
+            ),
+            ScriptedLLMResponse(text="Please provide your phone number."),
         ]
     )
 

@@ -95,12 +95,18 @@ boundaries.
 ## Text pipeline client
 
 The text client runs the real intake pipeline without WebSocket, STT, TTS, or
-audio timing. Azure GPT-4.1-mini acts as the automated caller, while the bot
-uses the deployment in `AZURE_LLM_MODEL`:
+audio timing. Azure GPT-4.1-mini acts as the automated caller. The intake bot
+uses the provider selected by `CONVERSATIONAL_LLM_PROVIDER` (PhoneLLM/oMLX by
+default), so a local PhoneLLM run needs `OMLX_BASE_URL`, `OMLX_API_KEY`, and
+`OMLX_MODEL` configured in `.env`:
 
 ```sh
 python ./client/python/text_client.py --script celeste
 ```
+
+To compare against Azure for the intake bot, set
+`CONVERSATIONAL_LLM_PROVIDER=azure` and configure `AZURE_LLM_MODEL`. The
+`--bot-model` option overrides the model for whichever provider is selected.
 
 Run every scenario sequentially with `--all`. Override the caller deployment
 with `--caller-model` or `AZURE_CALLER_MODEL` (default: `gpt-4.1-mini`).
@@ -108,3 +114,15 @@ The client writes comparison results to
 `logs/text_client_results.json` and state snapshots to
 `logs/text_flow_manager_state.json`. Referral SMS is recorded locally and is
 not sent to Dialpad.
+
+For manual prompt development, use interactive mode instead of a scripted
+caller:
+
+```sh
+python ./client/python/text_client.py --interactive
+```
+
+Type each caller response at the `You:` prompt. Use `/quit` or `/exit` to
+close the session; the current state is saved to
+`logs/text_flow_manager_state.json`. The `--phone` option controls the caller
+phone number seeded into the intake state.

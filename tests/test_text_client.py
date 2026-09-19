@@ -12,7 +12,10 @@ try:
     from text_client import (
         AzureCaller,
         TextScenarioResult,
+        _build_text_bot_llm,
         _scenario_phone_number,
+        build_parser,
+        run_interactive_session,
         run_text_scenario,
     )
 finally:
@@ -32,6 +35,37 @@ def test_scenario_phone_number_uses_expected_scenario_phone():
 
     assert _scenario_phone_number(scripts["angela"], "0000000000") == "(434) 555-0643"
     assert _scenario_phone_number({}, "0000000000") == "0000000000"
+
+
+def test_text_client_builds_phone_llm_from_provider(monkeypatch):
+    monkeypatch.setenv("CONVERSATIONAL_LLM_PROVIDER", "phonellm")
+    monkeypatch.setenv("OMLX_BASE_URL", "http://127.0.0.1:8000/v1")
+    monkeypatch.setenv("OMLX_MODEL", "test-phone-model")
+
+    llm = _build_text_bot_llm()
+
+    from intake_bot.bot import PhoneLLMService
+
+    assert isinstance(llm, PhoneLLMService)
+    assert llm._settings.model == "test-phone-model"
+
+
+def test_text_client_overrides_phone_llm_model(monkeypatch):
+    monkeypatch.setenv("CONVERSATIONAL_LLM_PROVIDER", "phonellm")
+    monkeypatch.setenv("OMLX_BASE_URL", "http://127.0.0.1:8000/v1")
+    monkeypatch.setenv("OMLX_MODEL", "env-phone-model")
+
+    llm = _build_text_bot_llm("cli-phone-model")
+
+    assert llm._settings.model == "cli-phone-model"
+
+
+def test_text_client_parser_accepts_interactive_mode():
+    args = build_parser().parse_args(["--interactive"])
+
+    assert args.interactive is True
+    assert args.script is None
+    assert args.all is False
 
 
 class FakeAzureResponse:
@@ -175,6 +209,30 @@ class FakeTextSession:
 class FakeCaller:
     async def reply(self, assistant_text):
         return "Taylor"
+
+
+@pytest.mark.asyncio
+async def test_run_interactive_session_sends_manual_responses():
+    prompts: list[str] = []
+    outputs: list[str] = []
+
+    async def input_reader(prompt: str) -> str:
+        prompts.append(prompt)
+        return "Taylor"
+
+    result = await run_interactive_session(
+        bot_llm=object(),
+        call_id="interactive-1",
+        caller_phone_number="8665345243",
+        input_reader=input_reader,
+        output_writer=outputs.append,
+        session_factory=FakeTextSession,
+    )
+
+    assert prompts == ["You: "]
+    assert outputs == ["Bot: What is your name?", "Bot: Thank you. Goodbye."]
+    assert result.turn_count == 1
+    assert result.state == {"name": "Taylor"}
 
 
 @pytest.mark.asyncio

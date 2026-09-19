@@ -854,7 +854,6 @@ async def test_fallback_missing_phone(monkeypatch):
     monkeypatch.setattr("intake_bot.nodes.nodes.sms_service", sms_mock)
 
     _, next_node = await send_general_referral_and_end(fm, "text")
-    # Fallback: phone delivery text, not SMS text
     assert next_node["pre_actions"][0]["text"] == REFERRAL.phone_delivery_text(
         "English"
     )
@@ -909,7 +908,6 @@ async def test_fallback_send_failure_phone(monkeypatch):
     assert result["accepted"] is False
     assert result["reason"] == "send_failed"
 
-    # send_general_referral_and_end falls back to phone speech
     _, next_node = await send_general_referral_and_end(fm, "text")
     assert next_node["pre_actions"][0]["text"] == REFERRAL.phone_delivery_text(
         "English"
@@ -978,7 +976,6 @@ async def test_fallback_sms_accepted_speech_used(monkeypatch):
     monkeypatch.setattr("intake_bot.nodes.nodes.sms_service", sms_mock)
 
     _, next_node = await send_general_referral_and_end(fm, "text")
-    # Text delivery speech, not phone
     assert next_node["pre_actions"][0]["text"] == REFERRAL.text_delivery_text("English")
 
 

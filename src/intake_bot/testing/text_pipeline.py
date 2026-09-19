@@ -7,7 +7,7 @@ from collections import deque
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Self
+from typing import Any, Self, cast
 
 from pipecat.flows import NodeConfig
 from pipecat.frames.frames import (
@@ -35,13 +35,18 @@ from pipecat.services.settings import LLMSettings
 from pipecat.transcriptions.language import Language
 from pipecat.workers.runner import WorkerRunner
 
-from intake_bot.bot import StateContextFlowManager, build_context_aggregator
+from intake_bot.bot import (
+    PhoneLLMService,
+    StateContextFlowManager,
+    build_context_aggregator,
+)
 from intake_bot.nodes.nodes import (
     NodeDependencies,
     caller_ended_conversation,
     end_conversation,
     node_start,
 )
+from intake_bot.utils.node_prompts import NodePrompts
 
 
 @dataclass(frozen=True)
@@ -252,15 +257,16 @@ class _TextFlowManager(StateContextFlowManager):
     async def _set_node(self, node_id: str, node_config: NodeConfig) -> None:
         await super()._set_node(node_id, node_config)
         self._node_set_event.set()
-        if any(
-            action.get("type") == "end_conversation"
-            for action in node_config.get("post_actions", [])
-        ):
+        terminal_actions = [
+            *node_config.get("pre_actions", []),
+            *node_config.get("post_actions", []),
+        ]
+        if any(action.get("type") == "end_conversation" for action in terminal_actions):
             self._terminal_event.set()
 
 
 class TextSession:
-    """Run the real intake flow without STT, TTS, transport, or network calls."""
+    """Run the real intake flow without STT, TTS, or transport."""
 
     def __init__(
         self,
@@ -314,6 +320,15 @@ class TextSession:
             node_set_event=self._node_set_event,
             terminal_event=self._terminal_event,
         )
+        flow_context_ready_event = asyncio.Event()
+        flow_context_ready_event.set()
+        self.flow_manager._flow_context_ready_event = flow_context_ready_event
+        cast(Any, self.llm)._flow_context_ready_event = flow_context_ready_event
+        if isinstance(self.llm, PhoneLLMService):
+            self.flow_manager._llm_prompt_profile = "phone_llm"
+            self.flow_manager._phone_llm_role_message = NodePrompts().get(
+                "phone_llm_role_message"
+            )["role_message"]
         self.flow_manager._transcript_handler = _TextTranscriptHandler(self.output)
         self.flow_manager.state["call_id"] = call_id
         self.flow_manager.state["phone"] = caller_phone_number
@@ -362,8 +377,14 @@ class TextSession:
             await asyncio.wait_for(
                 self._pipeline_started.wait(), timeout=self._flush_timeout_secs
             )
-            await self.flow_manager.initialize(self._initial_node or node_start())
+            initial_node = self._initial_node or node_start()
+            await self.flow_manager.initialize(initial_node)
             self._node_set_event.clear()
+            if initial_node.get("respond_immediately", True):
+                await asyncio.wait_for(
+                    self._assistant_response.wait(), timeout=self._flush_timeout_secs
+                )
+                await self._flush()
         except BaseException:
             await self.close()
             raise
@@ -420,7 +441,11 @@ class TextSession:
         stable_polls = 0
         max_polls = max(20, int(self._flush_timeout_secs / 0.01))
         for _ in range(max_polls):
+            if self.finished:
+                return
             if not await self.worker.flush_pipeline(timeout=self._flush_timeout_secs):
+                if self.finished:
+                    return
                 raise TimeoutError("TextSession pipeline did not drain")
 
             await asyncio.sleep(0)
