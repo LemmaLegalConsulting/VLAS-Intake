@@ -41,3 +41,12 @@ recovery) on that stack.
 - `scripts/benchmark_phone_llm.py`
 - `docs/phonellm-hardening-plan.md`
 - `.env.dist` (`OPENAI_COMPATIBLE_*`)
+
+Blocking infrastructure note (ticket 12): the audio websocket caller-simulation
+client (`client/python/client.py`) is currently broken for every scenario with
+`AttributeError ('WebsocketClientInputTransport' object has no attribute
+'_audio_in_queue')`, and the server's Deepgram Flux STT connection is rejected
+with HTTP 400. Until that is fixed, use `client/python/text_client.py` for
+real-PhoneLLM scenario runs; it exercises the real PhoneLLM service, FlowManager,
+and node functions with an Azure caller. The `vicky_guided` scenario is the
+first guided-flow example.

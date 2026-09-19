@@ -58,3 +58,11 @@ single "Do you receive any other income or benefits?" question.
   `_deterministic_function_requests`)
 - `src/intake_bot/data/node_prompts.yml` (`record_income_source`)
 - Spec: "give an income source, amount, and frequency together"
+
+Real-program verification (ticket 12, commit `dec318b`): a caller answer with
+one complete packet and one incomplete packet ("$1,200 a month from my job and
+I don't know how much child support I get") records the complete packet, keeps
+the flow on the source step for the missing detail, and commits both the known
+source and `Income Not Provided`. That run also exposed and fixed two bugs:
+guided error results were not JSON-serializable, and batched function calls
+ran in parallel over shared draft state.
