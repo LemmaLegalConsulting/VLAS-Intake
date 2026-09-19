@@ -2002,9 +2002,7 @@ async def record_household_composition(
 
 def _after_household_roster_node(flow_manager: FlowManager) -> NodeConfig:
     if guided_intake_enabled(flow_manager):
-        return NodeConfig(
-            node_income_who_receives(_income_who_receives_question(flow_manager))
-        )
+        return NodeConfig(node_income_who_receives(_income_who_receives_question()))
     return NodeConfig(node_record_income())
 
 
@@ -2264,7 +2262,7 @@ async def record_income(
     )
     if is_eligible:
         next_node = NodeConfig(
-            node_assets_presence(_assets_presence_question(flow_manager))
+            node_assets_presence(_assets_presence_question())
             if guided_intake_enabled(flow_manager)
             else node_record_assets_receives_benefits()
         )
@@ -2401,121 +2399,64 @@ def _member_is_caller(flow_manager: FlowManager, person_id: str) -> bool:
     )
 
 
-def _localized_question(flow_manager: FlowManager, english: str, spanish: str) -> str:
-    return spanish if _caller_language(flow_manager) == "spanish" else english
-
-
 def _income_source_question(flow_manager: FlowManager, person_id: str) -> str:
     if _member_is_caller(flow_manager, person_id):
-        return _localized_question(
-            flow_manager,
-            "What income or benefits do you receive, and how much and how often?",
-            "¿Qué ingresos o beneficios recibe usted, y cuánto y con qué frecuencia?",
-        )
+        return "What income or benefits do you receive, and how much and how often?"
     name = _member_name_by_id(flow_manager).get(person_id, "this household member")
-    return _localized_question(
-        flow_manager,
-        f"What income or benefits does {name} receive, and how much and how often?",
-        f"¿Qué ingresos o beneficios recibe {name}, y cuánto y con qué frecuencia?",
-    )
+    return f"What income or benefits does {name} receive, and how much and how often?"
 
 
 def _income_more_question(flow_manager: FlowManager, person_id: str) -> str:
     if _member_is_caller(flow_manager, person_id):
-        return _localized_question(
-            flow_manager,
-            "Do you receive any other income or benefits?",
-            "¿Recibe usted algún otro ingreso o beneficio?",
-        )
+        return "Do you receive any other income or benefits?"
     name = _member_name_by_id(flow_manager).get(person_id, "this household member")
-    return _localized_question(
-        flow_manager,
-        f"Does {name} receive any other income or benefits?",
-        f"¿Recibe {name} algún otro ingreso o beneficio?",
+    return f"Does {name} receive any other income or benefits?"
+
+
+def _income_no_other_question(remaining_names: str) -> str:
+    return (
+        "Just to confirm, none of these household members receive income or "
+        f"benefits: {remaining_names}. Is that correct?"
     )
 
 
-def _income_no_other_question(flow_manager: FlowManager, remaining_names: str) -> str:
-    return _localized_question(
-        flow_manager,
-        (
-            "Just to confirm, none of these household members receive income or "
-            f"benefits: {remaining_names}. Is that correct?"
-        ),
-        (
-            "Para confirmar, ninguno de estos miembros del hogar recibe ingresos o "
-            f"beneficios: {remaining_names}. ¿Es correcto?"
-        ),
+def _income_essential_expenses_question() -> str:
+    return (
+        "With no income in the household, how are essential expenses like "
+        "housing, utilities, and food paid?"
     )
 
 
-def _income_essential_expenses_question(flow_manager: FlowManager) -> str:
-    return _localized_question(
-        flow_manager,
-        (
-            "With no income in the household, how are essential expenses like "
-            "housing, utilities, and food paid?"
-        ),
-        (
-            "Si nadie en el hogar recibe ingresos, ¿cómo se pagan los gastos "
-            "esenciales como vivienda, servicios públicos y comida?"
-        ),
+def _income_correction_question() -> str:
+    return "What would you like to change about the income information?"
+
+
+def _income_summary_question(income_summary: str) -> str:
+    return f"Here is what I have: {income_summary}. Is that correct?"
+
+
+def _assets_presence_question() -> str:
+    return (
+        "Do you have any countable assets, such as money in bank accounts, "
+        "investments, or other property? Do not count the home you live in, "
+        "your main vehicle, or retirement accounts."
     )
 
 
-def _income_correction_question(flow_manager: FlowManager) -> str:
-    return _localized_question(
-        flow_manager,
-        "What would you like to change about the income information?",
-        "¿Qué le gustaría cambiar sobre la información de ingresos?",
-    )
-
-
-def _income_summary_question(flow_manager: FlowManager) -> str:
-    return _localized_question(
-        flow_manager,
-        f"Here is what I have: {_income_summary_text(flow_manager)}. Is that correct?",
-        f"Esto es lo que tengo: {_income_summary_text(flow_manager)}. ¿Es correcto?",
-    )
-
-
-def _assets_presence_question(flow_manager: FlowManager) -> str:
-    return _localized_question(
-        flow_manager,
-        (
-            "Do you have any countable assets, such as money in bank accounts, "
-            "investments, or other property? Do not count the home you live in, "
-            "your main vehicle, or retirement accounts."
-        ),
-        (
-            "¿Tiene bienes contables, como dinero en cuentas bancarias, inversiones "
-            "u otras propiedades? No cuente la vivienda donde vive, su vehículo "
-            "principal ni cuentas de jubilación."
-        ),
-    )
-
-
-def _income_who_receives_question(flow_manager: FlowManager) -> str:
-    return _localized_question(
-        flow_manager,
-        "Which members of your household receive income or benefits?",
-        "¿Qué miembros de su hogar reciben ingresos o beneficios?",
-    )
+def _income_who_receives_question() -> str:
+    return "Which members of your household receive income or benefits?"
 
 
 def _income_summary_text(flow_manager: FlowManager) -> str:
     interview = load_interview(flow_manager.state)
     if interview is None:
         return ""
-    language = _caller_language(flow_manager)
-    language_label = "Spanish" if language == "spanish" else "English"
     sentences = summary_sentences(
         interview,
         _member_name_by_id(flow_manager),
         _caller_person_id(flow_manager),
-        language_label,
     )
-    return format_summary(sentences, language_label)
+    return format_summary(sentences)
 
 
 def _after_income_recipient_node(
@@ -2532,20 +2473,16 @@ def _after_income_recipient_node(
     if remaining:
         remaining_names = [_member_name_by_id(flow_manager)[pid] for pid in remaining]
         return NodeConfig(
-            node_income_no_other(
-                _income_no_other_question(flow_manager, ", ".join(remaining_names))
-            )
+            node_income_no_other(_income_no_other_question(", ".join(remaining_names)))
         )
     if not has_any_positive_income(interview):
         return NodeConfig(
-            node_income_essential_expenses(
-                _income_essential_expenses_question(flow_manager)
-            )
+            node_income_essential_expenses(_income_essential_expenses_question())
         )
     return NodeConfig(
         node_confirm_income_summary(
             _income_summary_text(flow_manager),
-            _income_summary_question(flow_manager),
+            _income_summary_question(_income_summary_text(flow_manager)),
         )
     )
 
@@ -2583,9 +2520,7 @@ async def record_income_who_receives(
         for person_id, _, _ in household:
             mark_no_income(interview, person_id)
         return None, NodeConfig(
-            node_income_essential_expenses(
-                _income_essential_expenses_question(flow_manager)
-            )
+            node_income_essential_expenses(_income_essential_expenses_question())
         )
 
     resolved_ids: list[str] = []
@@ -2849,7 +2784,7 @@ async def record_income_essential_expenses(
     return None, NodeConfig(
         node_confirm_income_summary(
             _income_summary_text(flow_manager),
-            _income_summary_question(flow_manager),
+            _income_summary_question(_income_summary_text(flow_manager)),
         )
     )
 
@@ -2869,9 +2804,7 @@ async def confirm_income_summary(
         )
 
     if not confirmed:
-        return None, NodeConfig(
-            node_income_correction(_income_correction_question(flow_manager))
-        )
+        return None, NodeConfig(node_income_correction(_income_correction_question()))
 
     listing = to_income_listing(interview, _member_name_by_id(flow_manager))
     result, next_node = await record_income(
@@ -2973,7 +2906,7 @@ async def record_income_correction(
         return None, NodeConfig(
             node_confirm_income_summary(
                 _income_summary_text(flow_manager),
-                _income_summary_question(flow_manager),
+                _income_summary_question(_income_summary_text(flow_manager)),
             )
         )
 
@@ -2988,7 +2921,7 @@ async def record_income_correction(
     return None, NodeConfig(
         node_confirm_income_summary(
             _income_summary_text(flow_manager),
-            _income_summary_question(flow_manager),
+            _income_summary_question(_income_summary_text(flow_manager)),
         )
     )
 

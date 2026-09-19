@@ -182,26 +182,3 @@ def test_summary_sentences_use_second_person_for_caller():
         "you receive $1,200 a month from Employment, "
         "Michael receives $350 a month from Child Support and no income for Sophie"
     )
-
-
-def test_summary_sentences_support_spanish():
-    from intake_bot.guided_income import format_summary, summary_sentences
-
-    _, interview = _started()
-    add_entry(interview, "person-2", "Employment", 1200, "Monthly")
-    mark_no_income(interview, "person-3")
-
-    sentences = summary_sentences(
-        interview,
-        {"person-2": "Victoria Rodriguez", "person-3": "Michael"},
-        caller_id="person-2",
-        language="Spanish",
-    )
-
-    assert sentences == [
-        "usted recibe $1,200 al mes de Empleo",
-        "sin ingresos para Michael",
-    ]
-    assert format_summary(sentences, "Spanish") == (
-        "usted recibe $1,200 al mes de Empleo y sin ingresos para Michael"
-    )

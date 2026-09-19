@@ -22,6 +22,12 @@ def test_benchmark_cases_cover_bounded_tool_choices():
         "language",
         "phone_type",
         "boolean",
+        "income_receivers",
+        "income_no_one",
+        "income_packet",
+        "income_ss_clarification",
+        "assets_presence",
+        "income_correction",
     ]
 
 

@@ -118,16 +118,6 @@ spoken_prompts:
       I'm still here. Let me continue.
     spanish: >-
       Todavia estoy aqui. Continuemos.
-  record_income_who_receives_question:
-    english: >-
-      Which members of your household receive income or benefits?
-    spanish: >-
-      ¿Qué miembros de su hogar reciben ingresos o beneficios?
-  record_assets_presence_question:
-    english: >-
-      Do you have any countable assets, such as money in bank accounts, investments, or other property? Do not count the home you live in, your main vehicle, or retirement accounts.
-    spanish: >-
-      ¿Tiene bienes contables, como dinero en cuentas bancarias, inversiones u otras propiedades? No cuente la vivienda donde vive, su vehículo principal ni cuentas de jubilación.
   record_phone_number_confirmation:
     english: >-
       Please say yes or no. I have your phone number as {spoken_phone_number}. Is that correct?
@@ -525,7 +515,6 @@ record_household_composition:
         [User Prompt]
         (Translate this to the caller's language if they are not speaking English)
         Besides you, how many other adults live in your household, and how many children under 18?
-        (Only if the caller reported domestic violence: "Do not count anyone who has harmed you.")
 
         [Additional Notes]
         - Adults must be at least 18 years old.

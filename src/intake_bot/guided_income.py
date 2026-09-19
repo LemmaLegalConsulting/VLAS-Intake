@@ -194,42 +194,13 @@ def to_income_listing(
     return listing
 
 
-_SPANISH_INCOME_CATEGORIES = {
-    "Employment": "Empleo",
-    "Child Support": "Manutención de menores",
-    "Spousal Support": "Manutención conyugal",
-    "Social Security Retirement": "Seguro Social por jubilación",
-    "Social Security Disability": "Seguro Social por discapacidad",
-    "SSI": "SSI",
-    "SSI/SSDI combo": "SSI/SSDI",
-    "Long-Term/Short-Term Disability": "Discapacidad a largo o corto plazo",
-    "Workers Compensation": "Compensación laboral",
-    "Unemployment Compensation": "Compensación por desempleo",
-    "Pension/Retirement (Not Soc. Sec.)": "Pensión o jubilación",
-    "TANF": "TANF",
-    "Food Stamps": "Estampillas de comida",
-    "Veterans Benefits": "Beneficios de veteranos",
-    "Trust/Dividends/Annuity": "Fideicomiso, dividendos o anualidad",
-    "Other": "Otros",
-}
-
 _PERIOD_PHRASES = {
-    "english": {
-        "Annually": "a year",
-        "Monthly": "a month",
-        "Weekly": "a week",
-        "Biweekly": "every two weeks",
-        "Semi-Monthly": "twice a month",
-        "Quarterly": "each quarter",
-    },
-    "spanish": {
-        "Annually": "al año",
-        "Monthly": "al mes",
-        "Weekly": "a la semana",
-        "Biweekly": "cada dos semanas",
-        "Semi-Monthly": "dos veces al mes",
-        "Quarterly": "cada tres meses",
-    },
+    "Annually": "a year",
+    "Monthly": "a month",
+    "Weekly": "a week",
+    "Biweekly": "every two weeks",
+    "Semi-Monthly": "twice a month",
+    "Quarterly": "each quarter",
 }
 
 
@@ -237,34 +208,22 @@ def summary_sentences(
     interview: dict[str, Any],
     name_by_id: dict[str, str],
     caller_id: str | None,
-    language: str = "English",
 ) -> list[str]:
     """Build short spoken sentences for the one-time income summary."""
-    spanish = language.strip().lower() == "spanish"
-    periods = _PERIOD_PHRASES["spanish" if spanish else "english"]
     sentences: list[str] = []
 
     for entry in interview.get("entries", []):
         name = name_by_id.get(entry["person_id"])
         if not name:
             continue
-        is_caller = entry["person_id"] == caller_id
-        category = entry["category"]
-        if spanish:
-            category = _SPANISH_INCOME_CATEGORIES.get(category, category)
-        period = periods.get(entry["period"], str(entry["period"]).lower())
-        if spanish:
-            person = "usted" if is_caller else name
+        period = _PERIOD_PHRASES.get(entry["period"], str(entry["period"]).lower())
+        if entry["person_id"] == caller_id:
             sentences.append(
-                f"{person} recibe ${entry['amount']:,} {period} de {category}"
-            )
-        elif is_caller:
-            sentences.append(
-                f"you receive ${entry['amount']:,} {period} from {category}"
+                f"you receive ${entry['amount']:,} {period} from {entry['category']}"
             )
         else:
             sentences.append(
-                f"{name} receives ${entry['amount']:,} {period} from {category}"
+                f"{name} receives ${entry['amount']:,} {period} from {entry['category']}"
             )
 
     for person_id in interview.get("no_income_ids", []):
@@ -272,21 +231,16 @@ def summary_sentences(
         if not name:
             continue
         if person_id == caller_id:
-            sentences.append(
-                "no income for you" if not spanish else "sin ingresos para usted"
-            )
+            sentences.append("no income for you")
         else:
-            sentences.append(
-                f"no income for {name}" if not spanish else f"sin ingresos para {name}"
-            )
+            sentences.append(f"no income for {name}")
 
     return sentences
 
 
-def format_summary(sentences: list[str], language: str = "English") -> str:
+def format_summary(sentences: list[str]) -> str:
     if not sentences:
         return ""
     if len(sentences) == 1:
         return sentences[0]
-    conjunction = "y" if language.strip().lower() == "spanish" else "and"
-    return f"{', '.join(sentences[:-1])} {conjunction} {sentences[-1]}"
+    return f"{', '.join(sentences[:-1])} and {sentences[-1]}"

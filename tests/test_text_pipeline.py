@@ -15,6 +15,7 @@ from intake_bot.nodes.nodes import (
     node_income_source,
     node_record_address,
     node_record_domestic_violence,
+    node_record_household_composition,
     node_record_language,
     node_record_phone_number,
     node_record_phone_type,
@@ -1117,21 +1118,50 @@ async def test_phone_llm_stops_call_when_caller_says_stop():
 
 
 @pytest.mark.asyncio
-async def test_phone_llm_opens_localized_guided_question():
+async def test_phone_llm_opens_guided_income_source_question():
     llm = PhoneLLMService(
         api_key="test-key",
         base_url="http://127.0.0.1:9/v1",
     )
     question = (
-        "¿Qué ingresos o beneficios recibe Michael, y cuánto y con qué frecuencia?"
+        "What income or benefits does Michael receive, and how much and how often?"
     )
 
     async with TextSession(
         llm=llm,
         initial_node=node_income_source(question),
-        call_id="text-phone-guided-spanish",
+        call_id="text-phone-guided-question",
     ) as session:
-        session.flow_manager.state["language"] = {"language": "Spanish"}
         initial = await session.start()
 
     assert initial.assistant_text == (question,)
+
+
+def test_phone_llm_boolean_value_accepts_confirmation_phrases():
+    assert PhoneLLMService._boolean_value("That's correct.") is True
+    assert PhoneLLMService._boolean_value("that is right") is True
+    assert PhoneLLMService._boolean_value("Yes, that's right.") is True
+    assert PhoneLLMService._boolean_value("Confirmed") is True
+    assert PhoneLLMService._boolean_value("That's wrong.") is False
+    assert PhoneLLMService._boolean_value("That is not right") is False
+    assert PhoneLLMService._boolean_value("I am not sure") is None
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_household_opening_does_not_leak_internal_dv_instruction():
+    llm = PhoneLLMService(
+        api_key="test-key",
+        base_url="http://127.0.0.1:9/v1",
+    )
+
+    async with TextSession(
+        llm=llm,
+        initial_node=node_record_household_composition(),
+        call_id="text-phone-household-opening",
+    ) as session:
+        initial = await session.start()
+
+    spoken = " ".join(initial.assistant_text).lower()
+    assert "how many other adults" in spoken
+    assert "harm" not in spoken
+    assert "only if" not in spoken

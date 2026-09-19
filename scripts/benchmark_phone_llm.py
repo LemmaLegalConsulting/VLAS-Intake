@@ -70,6 +70,10 @@ def benchmark_cases() -> tuple[BenchmarkCase, ...]:
         "Use exactly one available function when the caller has supplied the required "
         "answer. Do not explain the function call."
     )
+    household_context = (
+        "Household members already confirmed: Victoria Lynn Rodriguez (caller); "
+        "Michael (son); Sophie (daughter)."
+    )
     return (
         BenchmarkCase(
             name="language",
@@ -129,6 +133,164 @@ def benchmark_cases() -> tuple[BenchmarkCase, ...]:
             ),
             expected_tool="record_domestic_violence",
             required_arguments=("is_experiencing",),
+        ),
+        BenchmarkCase(
+            name="income_receivers",
+            messages=(
+                {"role": "system", "content": f"{system} {household_context}"},
+                {
+                    "role": "user",
+                    "content": (
+                        "Which members of your household receive income or benefits? "
+                        "Victoria and Michael receive income."
+                    ),
+                },
+            ),
+            tool=function_tool(
+                "record_income_who_receives",
+                "Record which household members receive income or benefits.",
+                {
+                    "receivers": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                    },
+                    "no_one_receives": {"type": "boolean"},
+                },
+                ["receivers"],
+            ),
+            expected_tool="record_income_who_receives",
+            required_arguments=("receivers",),
+        ),
+        BenchmarkCase(
+            name="income_no_one",
+            messages=(
+                {"role": "system", "content": f"{system} {household_context}"},
+                {
+                    "role": "user",
+                    "content": (
+                        "Which members of your household receive income or benefits? "
+                        "No one in my household has income."
+                    ),
+                },
+            ),
+            tool=function_tool(
+                "record_income_who_receives",
+                "Record which household members receive income or benefits.",
+                {
+                    "receivers": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                    },
+                    "no_one_receives": {"type": "boolean"},
+                },
+                ["no_one_receives"],
+            ),
+            expected_tool="record_income_who_receives",
+            required_arguments=("no_one_receives",),
+        ),
+        BenchmarkCase(
+            name="income_packet",
+            messages=(
+                {"role": "system", "content": f"{system} {household_context}"},
+                {
+                    "role": "user",
+                    "content": (
+                        "What income or benefits do you receive, and how much and how "
+                        "often? I get $1,200 a month from my job."
+                    ),
+                },
+            ),
+            tool=function_tool(
+                "record_income_source",
+                "Record one income source for a household member.",
+                {
+                    "category": {"type": "string"},
+                    "amount": {"type": "integer"},
+                    "period": {"type": "string"},
+                    "recipient_name": {"type": "string"},
+                },
+                ["category", "amount", "period"],
+            ),
+            expected_tool="record_income_source",
+            required_arguments=("category", "amount", "period"),
+        ),
+        BenchmarkCase(
+            name="income_ss_clarification",
+            messages=(
+                {"role": "system", "content": f"{system} {household_context}"},
+                {"role": "user", "content": "I get Social Security, $800 a month."},
+                {
+                    "role": "assistant",
+                    "content": "Is that Social Security retirement, disability, or SSI?",
+                },
+                {"role": "user", "content": "Retirement."},
+            ),
+            tool=function_tool(
+                "record_income_source",
+                "Record one income source for a household member.",
+                {
+                    "category": {"type": "string"},
+                    "amount": {"type": "integer"},
+                    "period": {"type": "string"},
+                    "recipient_name": {"type": "string"},
+                },
+                ["category", "amount", "period"],
+            ),
+            expected_tool="record_income_source",
+            required_arguments=("category", "amount", "period"),
+        ),
+        BenchmarkCase(
+            name="assets_presence",
+            messages=(
+                {"role": "system", "content": system},
+                {
+                    "role": "user",
+                    "content": (
+                        "Do you have any countable assets, such as money in bank "
+                        "accounts, investments, or other property? "
+                        "No, nothing like that."
+                    ),
+                },
+            ),
+            tool=function_tool(
+                "record_assets_presence",
+                "Record whether the household has countable assets.",
+                {"has_countable_assets": {"type": "boolean"}},
+                ["has_countable_assets"],
+            ),
+            expected_tool="record_assets_presence",
+            required_arguments=("has_countable_assets",),
+        ),
+        BenchmarkCase(
+            name="income_correction",
+            messages=(
+                {"role": "system", "content": f"{system} {household_context}"},
+                {
+                    "role": "assistant",
+                    "content": (
+                        "Here is what I have: you receive $1,200 a month from "
+                        "Employment. Is that correct?"
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": "Change my job income to $950 a month.",
+                },
+            ),
+            tool=function_tool(
+                "record_income_correction",
+                "Apply one targeted correction to the income summary.",
+                {
+                    "person_name": {"type": "string"},
+                    "category": {"type": "string"},
+                    "amount": {"type": "integer"},
+                    "period": {"type": "string"},
+                    "remove": {"type": "boolean"},
+                },
+                ["person_name", "category"],
+            ),
+            expected_tool="record_income_correction",
+            required_arguments=("person_name", "category"),
         ),
     )
 

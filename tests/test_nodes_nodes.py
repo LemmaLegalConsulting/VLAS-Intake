@@ -3759,14 +3759,13 @@ def test_guided_intake_enabled_prefers_per_call_override(flow_manager, monkeypat
     assert guided_intake_enabled(flow_manager) is False
 
 
-def test_guided_income_questions_localize_for_spanish(flow_manager):
+def test_guided_income_questions_use_recorded_names(flow_manager):
     from intake_bot.nodes.nodes import (
         _income_more_question,
         _income_source_question,
         _income_who_receives_question,
     )
 
-    flow_manager.state["language"] = {"language": "Spanish"}
     flow_manager.state["household_members"] = {
         "members": [
             {"name": "Victoria Rodriguez", "is_caller": True},
@@ -3774,16 +3773,15 @@ def test_guided_income_questions_localize_for_spanish(flow_manager):
         ]
     }
 
-    caller_question = _income_source_question(flow_manager, "Victoria Rodriguez")
-    member_question = _income_source_question(flow_manager, "Michael")
-
-    assert caller_question.startswith("¿Qué ingresos o beneficios recibe usted")
-    assert member_question == (
-        "¿Qué ingresos o beneficios recibe Michael, y cuánto y con qué frecuencia?"
+    assert _income_source_question(flow_manager, "Victoria Rodriguez") == (
+        "What income or benefits do you receive, and how much and how often?"
     )
-    assert _income_more_question(flow_manager, "Michael").startswith(
-        "¿Recibe Michael algún otro ingreso"
+    assert _income_source_question(flow_manager, "Michael") == (
+        "What income or benefits does Michael receive, and how much and how often?"
     )
-    assert _income_who_receives_question(flow_manager).startswith(
-        "¿Qué miembros de su hogar"
+    assert _income_more_question(flow_manager, "Michael") == (
+        "Does Michael receive any other income or benefits?"
+    )
+    assert _income_who_receives_question() == (
+        "Which members of your household receive income or benefits?"
     )

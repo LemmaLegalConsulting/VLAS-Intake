@@ -641,6 +641,43 @@ class PhoneLLMService(OpenAILLMService):
         {"yes", "yeah", "yep", "correct", "right", "sure", "si", "sí"}
     )
     _NO_WORDS: ClassVar[frozenset[str]] = frozenset({"no", "nope", "nah", "negative"})
+    _YES_PHRASES: ClassVar[frozenset[str]] = frozenset(
+        {
+            "that s correct",
+            "that is correct",
+            "that s right",
+            "that is right",
+            "yes that s correct",
+            "yes that is correct",
+            "yes that s right",
+            "yes that is right",
+            "correct",
+            "right",
+            "ok",
+            "okay",
+            "sure",
+            "absolutely",
+            "exactly",
+            "confirmed",
+            "confirm",
+            "that s it",
+            "you got it",
+        }
+    )
+    _NO_PHRASES: ClassVar[frozenset[str]] = frozenset(
+        {
+            "that s wrong",
+            "that is wrong",
+            "that s not right",
+            "that is not right",
+            "that s incorrect",
+            "that is incorrect",
+            "not correct",
+            "not right",
+            "incorrect",
+            "wrong",
+        }
+    )
     _COUNT_WORDS: ClassVar[dict[str, int]] = {
         "zero": 0,
         "one": 1,
@@ -919,6 +956,10 @@ class PhoneLLMService(OpenAILLMService):
         if normalized in cls._YES_WORDS or (words and words[0] in cls._YES_WORDS):
             return True
         if normalized in cls._NO_WORDS or (words and words[0] in cls._NO_WORDS):
+            return False
+        if normalized in cls._YES_PHRASES:
+            return True
+        if normalized in cls._NO_PHRASES:
             return False
         return None
 
