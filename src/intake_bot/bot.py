@@ -924,6 +924,51 @@ class PhoneLLMService(OpenAILLMService):
         "sibling": frozenset({"brother", "sister", "siblings"}),
         "adult": frozenset({"adult", "adults"}),
     }
+    _ADULT_RELATIONSHIP_WORDS: ClassVar[dict[str, str]] = {
+        "mother": "mother",
+        "mom": "mother",
+        "mommy": "mother",
+        "mama": "mother",
+        "father": "father",
+        "dad": "father",
+        "daddy": "father",
+        "papa": "father",
+        "husband": "spouse",
+        "wife": "spouse",
+        "spouse": "spouse",
+        "partner": "spouse",
+        "boyfriend": "spouse",
+        "girlfriend": "spouse",
+        "fiance": "spouse",
+        "fiancee": "spouse",
+        "brother": "brother",
+        "sister": "sister",
+        "roommate": "roommate",
+        "friend": "friend",
+        "aunt": "aunt",
+        "uncle": "uncle",
+        "cousin": "cousin",
+        "grandmother": "grandmother",
+        "grandfather": "grandfather",
+        "nephew": "nephew",
+        "niece": "niece",
+        "parent": "parent",
+    }
+    _PLURAL_ADULT_RELATIONSHIP_WORDS: ClassVar[frozenset[str]] = frozenset(
+        {
+            "brothers",
+            "sisters",
+            "parents",
+            "friends",
+            "roommates",
+            "aunts",
+            "uncles",
+            "cousins",
+            "nephews",
+            "nieces",
+            "grandparents",
+        }
+    )
     _GLOBAL_REPEAT_PHRASES: ClassVar[frozenset[str]] = frozenset(
         {
             "repeat",
@@ -1730,31 +1775,70 @@ class PhoneLLMService(OpenAILLMService):
 
     @classmethod
     def _word_amount(cls, text: str) -> int | None:
-        """Parse spoken amounts like 'twelve hundred' or 'two thousand'.
+        """Parse spoken amounts like 'twelve hundred' or 'eight fifty'.
 
-        Only scale words (hundred/thousand/grand) trigger this path so common
-        words like 'one' in 'no one' are never mistaken for an amount.
+        Number words are read in runs so unrelated numbers elsewhere in the
+        sentence ('two kids and twelve hundred dollars') are not combined.
+        The short '<ones> <change>' money form ('eight fifty' -> 850) is only
+        used when a currency or period cue is present, because it is otherwise
+        ambiguous.
         """
-        tokens = cls._normalize_spoken_text(text).split()
-        values = [
-            cls._NUMBER_WORD_VALUES[token]
-            for token in tokens
-            if token in cls._NUMBER_WORD_VALUES
-        ]
-        if not values or not any(value >= 100 for value in values):
-            return None
-        total = 0
-        current = 0
-        for value in values:
-            if value == 100:
-                current = (current or 1) * 100
-            elif value == 1000:
-                total += (current or 1) * 1000
-                current = 0
+        normalized = cls._normalize_spoken_text(text)
+        runs: list[list[int]] = []
+        current_run: list[int] = []
+        for token in normalized.split():
+            value = cls._NUMBER_WORD_VALUES.get(token)
+            if value is None:
+                if current_run:
+                    runs.append(current_run)
+                    current_run = []
             else:
-                current += value
-        result = total + current
-        return result or None
+                current_run.append(value)
+        if current_run:
+            runs.append(current_run)
+        if not runs:
+            return None
+
+        has_money_context = bool(
+            re.search(
+                r"\b(?:dollars?|bucks|grand|month|monthly|week|weekly|year|"
+                r"yearly|annual|annually|quarter|quarterly)\b",
+                normalized,
+            )
+        )
+        best: int | None = None
+        for run in runs:
+            value = cls._number_run_value(run, allow_short_money=has_money_context)
+            if value is not None and (best is None or value > best):
+                best = value
+        return best
+
+    @classmethod
+    def _number_run_value(
+        cls, run: list[int], *, allow_short_money: bool
+    ) -> int | None:
+        if any(value >= 100 for value in run):
+            total = 0
+            current = 0
+            for value in run:
+                if value == 100:
+                    current = (current or 1) * 100
+                elif value == 1000:
+                    total += (current or 1) * 1000
+                    current = 0
+                else:
+                    current += value
+            return (total + current) or None
+
+        if not allow_short_money:
+            # Without a scale word or money context, a bare number word ('one'
+            # in 'no one') must not become an amount.
+            return None
+        if len(run) >= 2:
+            head, rest = run[0], sum(run[1:])
+            if 1 <= head <= 19 and 1 <= rest <= 99:
+                return head * 100 + rest
+        return sum(run) or None
 
     @classmethod
     def _income_category(cls, text: str) -> str | None:
@@ -1788,6 +1872,23 @@ class PhoneLLMService(OpenAILLMService):
             if any(keyword in normalized for keyword in keywords):
                 return group
         return ""
+
+    @classmethod
+    def _inferred_adult_relationships(cls, normalized: str) -> set[str] | None:
+        """Adult relationships the caller named without a count.
+
+        Returns None when the answer mentions a plural adult relationship
+        (which needs an explicit count) or names no adult relationships at all.
+        """
+        words = normalized.split()
+        if any(word in cls._PLURAL_ADULT_RELATIONSHIP_WORDS for word in words):
+            return None
+        found = {
+            cls._ADULT_RELATIONSHIP_WORDS[word]
+            for word in words
+            if word in cls._ADULT_RELATIONSHIP_WORDS
+        }
+        return found or None
 
     @classmethod
     def _income_receivers_value(
@@ -2683,25 +2784,23 @@ class PhoneLLMService(OpenAILLMService):
             adults = 0
             if children is None:
                 children = 0
-        if (
-            adults is None
-            and re.search(
-                r"\b(?:boyfriend|girlfriend|partner|roommate|husband|wife|spouse)\b",
-                normalized,
-            )
-            and not re.search(
-                r"\b(?:not|doesn\s*t|does\s+not)\s+(?:live|in)\b", normalized
-            )
-        ):
-            adults = 1
-            if children is None and not re.search(
-                r"\b(?:son|daughter|child|children|kid|kids|baby)\b", normalized
-            ):
-                children = 0
         if adults is None:
             adults = find_count(
                 rf"\b({count_pattern})\s+(?:of\s+)?(?:other\s+)?adults?\b"
             )
+        if adults is None:
+            inferred = cls._inferred_adult_relationships(normalized)
+            if inferred is not None:
+                adults = len(inferred)
+                if (
+                    inferred == {"spouse"}
+                    and children is None
+                    and not re.search(
+                        r"\b(?:son|daughter|child|children|kid|kids|baby)\b",
+                        normalized,
+                    )
+                ):
+                    children = 0
         if (
             adults is None
             and children is not None

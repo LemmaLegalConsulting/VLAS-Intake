@@ -529,6 +529,7 @@ record_household_composition:
         - `number_of_other_adults` excludes the caller. The caller is added automatically.
         - "It is me and my two children" means 0 other adults and 2 children. "I live alone" means 0 other adults and 0 children. Do not ask the caller to count themselves.
         - "None," "nobody," or "no one" means 0 other adults and 0 children. "A couple of adults" means 2 other adults.
+        - A named adult relationship such as "my mom" or "my brother" counts as one other adult. If the caller uses a plural ("my brothers") without a number, ask how many.
         - "My husband and me" means 1 other adult and 0 children unless the caller also mentions children.
         - If the caller says someone who harmed them is not in the household, exclude that person from the counts. Household composition still counts people who live there otherwise.
         - If the caller names someone previously recorded as excluded because they caused harm, do not include them unless the caller explicitly confirms. Only then pass `include_dv_excluded=true`.
@@ -710,6 +711,7 @@ record_income_source:
         For a straightforward answer, accept the source, the amount, and how often it is received together.
         If the caller gave a source but not an amount or frequency, ask only for the missing detail.
         If the caller says the person has no income, no job, or does not work, record "No Household Income" with amount 0 and period "Monthly".
+        Spoken amounts like "eight fifty" or "twelve hundred" are numbers: convert them before calling the function.
         If the caller does not know the amount, ask once for an approximate amount or range. If they still cannot provide one, use the "Income Not Provided" category with amount 0 and period "Monthly".
         If the caller says only "Social Security," ask whether it is Social Security Retirement, Social Security Disability, or SSI before recording it.
 

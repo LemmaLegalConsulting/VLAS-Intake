@@ -1820,3 +1820,82 @@ def test_phone_llm_deterministic_gate_returns_multiple_income_requests():
         "amount": 200,
         "period": "Monthly",
     }
+
+
+def test_phone_llm_amount_and_period_handles_short_spoken_money():
+    assert PhoneLLMService._amount_and_period("eight fifty a month") == (
+        850,
+        "Monthly",
+    )
+    assert PhoneLLMService._amount_and_period("fifteen fifty per month") == (
+        1550,
+        "Monthly",
+    )
+    assert PhoneLLMService._amount_and_period("two fifty a week") == (250, "Weekly")
+    assert PhoneLLMService._amount_and_period("eight twenty five a month") == (
+        825,
+        "Monthly",
+    )
+    assert PhoneLLMService._amount_and_period("twenty five dollars") == (25, "")
+    # Without a currency or period cue the short form stays ambiguous.
+    assert PhoneLLMService._amount_and_period("eight fifty") == (None, "")
+
+
+def test_phone_llm_word_amount_does_not_combine_unrelated_numbers():
+    assert (
+        PhoneLLMService._word_amount("I have two kids and earn twelve hundred a month")
+        == 1200
+    )
+    assert PhoneLLMService._word_amount("no one has anything") is None
+    assert PhoneLLMService._word_amount("one thousand two hundred dollars") == 1200
+
+
+def test_phone_llm_deterministic_gate_parses_short_spoken_amount():
+    llm = PhoneLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    llm._phone_llm_active_tool_names = frozenset({"record_income_source"})
+    context = _income_context_with("I get eight fifty a month from my job")
+
+    requests = llm._deterministic_function_requests(context)
+
+    assert requests == [
+        (
+            "record_income_source",
+            {"category": "Employment", "amount": 850, "period": "Monthly"},
+        )
+    ]
+
+
+def test_phone_llm_household_counts_infer_named_adult_relationships():
+    assert PhoneLLMService._household_composition_value("my mom and my two kids") == (
+        1,
+        2,
+    )
+    assert PhoneLLMService._household_counts("my brother and my sister") == (2, None)
+    assert PhoneLLMService._household_counts("my brothers") == (None, None)
+    assert (
+        PhoneLLMService._household_missing_count_prompt("my brother and my sister")
+        == "How many children under 18 live in your household?"
+    )
+    assert PhoneLLMService._household_composition_value("my husband and me") == (1, 0)
+    assert PhoneLLMService._household_composition_value(
+        "my mom and dad and my two kids"
+    ) == (2, 2)
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_household_composition_uses_named_adult_relationships():
+    llm = PhoneLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+
+    async with TextSession(
+        llm=llm,
+        initial_node=node_record_domestic_violence(),
+        call_id="text-phone-household-relationships",
+    ) as session:
+        await session.start()
+        await session.send_user_turn("No")
+        turn = await session.send_user_turn("It's me, my mom, and my two kids")
+
+    assert turn.current_node == "confirm_household_composition"
+    pending = turn.state["_pending_household_composition"]
+    assert pending["number_of_adults"] == 2
+    assert pending["number_of_children"] == 2
