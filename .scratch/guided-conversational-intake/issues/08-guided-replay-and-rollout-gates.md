@@ -53,14 +53,19 @@ client now connects and runs. Three problems were fixed:
 - The client validated state before the server persisted it, reporting
   `call_id_not_found`; it now waits up to 15s for the call id.
 
-Remaining audio-run blocker (caller simulation, not transport): a full audio
-run of `vicky_guided` does not complete. The transcript shows the bot's own
-speech being transcribed back as caller input and a "Thank you" / "You're
+Audio caller simulation (accepted as out of scope for this effort): a full
+audio run of `vicky_guided` does not complete. The transcript shows the bot's
+own speech being transcribed back as caller input and a "Thank you" / "You're
 welcome" politeness loop, then the bot's fallback "I'm sorry, I'm not able to
-help with that." The caller simulator's echo detection is weaker on STT text
-than on the generated text, and the name step is sensitive to truncated
-transcripts. Until that is improved, use `client/python/text_client.py` for
-real-PhoneLLM scenario runs (it exercises the real PhoneLLM service,
-FlowManager, and node functions with an Azure caller); the `vicky_guided`
-scenario passes there in 28 turns. Fixing the audio caller simulation is part
-of this ticket before controlled calls and rollout gates.
+help with that." Bot-to-bot audio with STT/TTS is known not to work well for
+this use case, which is why `client/python/text_client.py` was added.
+
+Use these paths instead:
+
+- `client/python/text_client.py` for automated real-PhoneLLM scenario runs
+  (real PhoneLLM service, FlowManager, and node functions with an Azure
+  caller). The `vicky_guided` scenario passes there in 28 turns.
+- The Vite client for hands-on manual audio testing.
+
+Do not re-invest in the audio caller simulator; keep the transport fixes from
+`cc367f6` and move on.
