@@ -4,6 +4,7 @@ import json
 import os
 import random
 import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -79,6 +80,36 @@ def _patch_pipecat_websocket_client_double_connect() -> None:
 
 
 _patch_pipecat_websocket_client_double_connect()
+
+
+def _patch_pipecat_websocket_client_early_audio() -> None:
+    """Create the input audio queue before the pipeline StartFrame arrives.
+
+    Pipecat connects the websocket in the input transport's setup(), but only
+    creates the audio queue in start(). Server audio can arrive in that window,
+    and on_message would then raise AttributeError on _audio_in_queue.
+    """
+
+    try:
+        from pipecat.transports.websocket.client import WebsocketClientInputTransport
+    except Exception:  # noqa: BLE001 - patch is optional across Pipecat versions
+        return
+
+    if getattr(WebsocketClientInputTransport, "_vlas_early_audio_patch", False):
+        return
+
+    original_on_message = WebsocketClientInputTransport.on_message
+
+    async def on_message(self, websocket, message):
+        if getattr(self, "_audio_in_queue", None) is None:
+            self._create_audio_task()
+        return await original_on_message(self, websocket, message)
+
+    WebsocketClientInputTransport.on_message = on_message  # type: ignore[method-assign]
+    WebsocketClientInputTransport._vlas_early_audio_patch = True  # type: ignore[attr-defined]
+
+
+_patch_pipecat_websocket_client_early_audio()
 
 
 load_dotenv(override=True)
@@ -225,6 +256,25 @@ def _new_call_id(client_name: str, prefix: str = "ws-test") -> str:
     if prefix:
         return f"""{prefix}-{timestamp}-{normalized_client_name}"""
     return f"""{timestamp}-{normalized_client_name}"""
+
+
+async def _wait_for_saved_state(
+    call_id: str, state_file: Path, timeout_secs: float = 15.0
+) -> None:
+    """Wait for the server to persist the call state after disconnect.
+
+    The server writes state on pipeline finish, which can land after the client
+    has disconnected, so validation must not read the file immediately.
+    """
+    deadline = time.monotonic() + timeout_secs
+    while time.monotonic() < deadline:
+        try:
+            saved = json.loads(state_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            saved = {}
+        if isinstance(saved, dict) and call_id in saved:
+            return
+        await asyncio.sleep(0.5)
 
 
 async def run_client(
@@ -452,6 +502,7 @@ async def run_client(
                     results_file=str(client_test_results_file),
                     flow_manager_state_file=str(flow_manager_state_file),
                 )
+                await _wait_for_saved_state(call_id, flow_manager_state_file)
                 passed, mismatches = await validator.validate_call(
                     call_id,
                     script,

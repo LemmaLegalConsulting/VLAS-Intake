@@ -573,7 +573,9 @@ async def bot(runner_args: RunnerArguments):
 
 def _get_flux_settings(call_id: str) -> dict:
     default_eager_eot = "0.3" if call_id.startswith("ws-test") else "0.6"
-    default_eot = "0.3" if call_id.startswith("ws-test") else "0.6"
+    # Deepgram Flux requires eot_threshold to be between 0.5 and 1.0; 0.5 is
+    # the most eager valid value for responsive websocket test calls.
+    default_eot = "0.5" if call_id.startswith("ws-test") else "0.6"
     default_eot_timeout = "1500" if call_id.startswith("ws-test") else "800"
     default_min_conf = "0.1" if call_id.startswith("ws-test") else "0.5"
     return {
