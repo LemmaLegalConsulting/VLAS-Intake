@@ -72,3 +72,24 @@ Initial three-run 6-bit oMLX baseline (`2026-09-12`): language and phone-type to
 ## Current evidence
 
 The latest live log showed that the initial prompt delivery works, but an early turn was processed before the language node's tools/context were installed. Later PhoneLLM requests successfully called `record_phone_number` and `record_phone_type`, so the model is not categorically unable to use tools. The evidence currently favors fixing application sequencing and prompt/model compatibility before blaming 6-bit MLX inference.
+
+## 6. Stack portability
+
+The PhoneLLM adapter is an OpenAI-compatible `LLMService`; nothing in the
+guided-flow guards depends on oMLX specifically.
+
+- Point it at another stack with the provider-neutral `OPENAI_COMPATIBLE_BASE_URL`,
+  `OPENAI_COMPATIBLE_API_KEY`, and `OPENAI_COMPATIBLE_MODEL` variables. The
+  `OMLX_*` names remain the defaults for the current local server.
+- Set `OPENAI_COMPATIBLE_DISABLE_THINKING=false` if a server rejects the
+  `chat_template_kwargs` thinking-disable hint.
+- Unparsed tool calls are recovered in the adapter, not the server. The guard
+  recognizes the model's qwen3_coder XML, its native `call:name{...}` syntax,
+  and JSON tool-call bodies (`<tool_call>{"name": ..., "arguments": {...}}</tool_call>`)
+  leaked as content. If a new stack or checkpoint uses another format, add it
+  to `PhoneLLMService._MARKUP_MARKERS` / `_parse_streamed_tool_call` rather
+  than relying on server-side parser configuration.
+- Bounded decisions (language, yes/no, phone type, guided income packets,
+  assets gate, DV exclusion) are handled deterministically from the caller's
+  words before any model inference, so a change of serving stack does not
+  change flow behavior.

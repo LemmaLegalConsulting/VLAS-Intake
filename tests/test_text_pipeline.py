@@ -1442,3 +1442,208 @@ def test_phone_llm_household_composition_handles_caller_only_households():
     assert (
         PhoneLLMService._household_composition_value("It's me and my brother") is None
     )
+
+
+def _income_context() -> LLMContext:
+    return LLMContext(
+        messages=[
+            {
+                "role": "developer",
+                "content": json.dumps(
+                    {
+                        "household_members": {
+                            "members": [
+                                {
+                                    "name": "Victoria Lynn Rodriguez",
+                                    "is_caller": True,
+                                    "relationship": "self",
+                                },
+                                {
+                                    "name": "Michael",
+                                    "is_caller": False,
+                                    "relationship": "son",
+                                },
+                                {
+                                    "name": "Sophie",
+                                    "is_caller": False,
+                                    "relationship": "daughter",
+                                },
+                            ]
+                        }
+                    }
+                ),
+            }
+        ]
+    )
+
+
+def test_phone_llm_income_receivers_handles_group_answers():
+    context = _income_context()
+
+    assert PhoneLLMService._income_receivers_value(
+        context, "Everyone gets something"
+    ) == {"receivers": ["Victoria Lynn Rodriguez", "Michael", "Sophie"]}
+    assert PhoneLLMService._income_receivers_value(
+        context, "The kids get benefits"
+    ) == {"receivers": ["Michael", "Sophie"]}
+    assert PhoneLLMService._income_receivers_value(
+        context, "both of us get income"
+    ) == {"receivers": ["Victoria Lynn Rodriguez", "Michael", "Sophie"]}
+    assert PhoneLLMService._income_receivers_value(context, "nope") == {
+        "receivers": [],
+        "no_one_receives": True,
+    }
+    assert PhoneLLMService._income_receivers_value(
+        context, "My household has no income"
+    ) == {"receivers": [], "no_one_receives": True}
+    assert PhoneLLMService._income_receivers_value(context, "No, Michael does") == {
+        "receivers": ["Michael"]
+    }
+
+
+def test_phone_llm_income_receivers_handles_relationships():
+    context = LLMContext(
+        messages=[
+            {
+                "role": "developer",
+                "content": json.dumps(
+                    {
+                        "household_members": {
+                            "members": [
+                                {
+                                    "name": "Victoria Rodriguez",
+                                    "is_caller": True,
+                                    "relationship": "self",
+                                },
+                                {
+                                    "name": "David",
+                                    "is_caller": False,
+                                    "relationship": "spouse",
+                                },
+                            ]
+                        }
+                    }
+                ),
+            }
+        ]
+    )
+
+    assert PhoneLLMService._income_receivers_value(
+        context, "my husband receives income"
+    ) == {"receivers": ["David"]}
+    assert (
+        PhoneLLMService._income_receivers_value(
+            context, "the kids don't receive anything"
+        )
+        is None
+    )
+
+
+def test_phone_llm_income_more_handles_phrases():
+    assert PhoneLLMService._income_more_value("That's all") is False
+    assert PhoneLLMService._income_more_value("nothing else") is False
+    assert PhoneLLMService._income_more_value("nope, that's everything") is False
+    assert PhoneLLMService._income_more_value("she also gets SSI") is True
+    assert PhoneLLMService._income_more_value("there's more") is True
+    assert PhoneLLMService._income_more_value("No") is False
+
+
+def test_phone_llm_amount_and_period_handles_spoken_amounts_and_periods():
+    assert PhoneLLMService._amount_and_period("twelve hundred a month from my job") == (
+        1200,
+        "Monthly",
+    )
+    assert PhoneLLMService._amount_and_period("two thousand dollars a year") == (
+        2000,
+        "Annually",
+    )
+    assert PhoneLLMService._amount_and_period("$800 every other week") == (
+        800,
+        "Biweekly",
+    )
+    assert PhoneLLMService._amount_and_period("no one has anything") == (None, "")
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_income_source_handles_no_income_phrases():
+    llm = PhoneLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    llm._phone_llm_active_tool_names = frozenset({"record_income_source"})
+    llm.run_function_calls = AsyncMock()
+
+    await llm._process_context(
+        LLMContext(
+            messages=[
+                {
+                    "role": "developer",
+                    "content": json.dumps(
+                        {
+                            "household_members": {
+                                "members": [
+                                    {"name": "Victoria Rodriguez", "is_caller": True}
+                                ]
+                            }
+                        }
+                    ),
+                },
+                {"role": "user", "content": "She doesn't work, she has no income."},
+            ]
+        )
+    )
+
+    function_call = llm.run_function_calls.await_args.args[0][0]
+    assert function_call.function_name == "record_income_source"
+    assert function_call.arguments == {
+        "category": "No Household Income",
+        "amount": 0,
+        "period": "Monthly",
+    }
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_summary_confirmation_detects_corrections():
+    llm = PhoneLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    llm._phone_llm_active_tool_names = frozenset({"confirm_income_summary"})
+    llm.run_function_calls = AsyncMock()
+
+    await llm._process_context(
+        LLMContext(
+            messages=[
+                {"role": "user", "content": "Yes, but Michael's amount is wrong."}
+            ]
+        )
+    )
+
+    function_call = llm.run_function_calls.await_args.args[0][0]
+    assert function_call.function_name == "confirm_income_summary"
+    assert function_call.arguments == {"confirmed": False}
+
+
+def test_phone_llm_household_counts_handle_couple_none_and_partner():
+    assert PhoneLLMService._household_composition_value("none") == (0, 0)
+    assert PhoneLLMService._household_composition_value("no one else") == (0, 0)
+    assert PhoneLLMService._household_composition_value(
+        "a couple of adults and one child"
+    ) == (2, 1)
+    assert PhoneLLMService._household_composition_value("my husband and me") == (1, 0)
+    assert PhoneLLMService._household_composition_value(
+        "two other adults and I don't have any children"
+    ) == (2, 0)
+
+
+def test_phone_llm_repeat_phrases_include_short_clarifications():
+    for phrase in ("what?", "huh", "sorry?", "come again"):
+        normalized = PhoneLLMService._normalize_spoken_text(phrase)
+        assert normalized in PhoneLLMService._GLOBAL_REPEAT_PHRASES
+
+
+def test_phone_llm_parses_json_tool_call_body():
+    context = _markup_context("record_assets_presence")
+    text = (
+        '<tool_call>{"name": "record_assets_presence", '
+        '"arguments": {"has_countable_assets": false}}</tool_call>'
+    )
+
+    assert PhoneLLMService._parse_streamed_tool_call(text, context) == (
+        "record_assets_presence",
+        {"has_countable_assets": False},
+    )

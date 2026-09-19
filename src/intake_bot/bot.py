@@ -683,6 +683,7 @@ class PhoneLLMService(OpenAILLMService):
         "zero": 0,
         "one": 1,
         "two": 2,
+        "couple": 2,
         "three": 3,
         "four": 4,
         "five": 5,
@@ -691,6 +692,38 @@ class PhoneLLMService(OpenAILLMService):
         "eight": 8,
         "nine": 9,
         "ten": 10,
+    }
+    _NUMBER_WORD_VALUES: ClassVar[dict[str, int]] = {
+        "one": 1,
+        "two": 2,
+        "three": 3,
+        "four": 4,
+        "five": 5,
+        "six": 6,
+        "seven": 7,
+        "eight": 8,
+        "nine": 9,
+        "ten": 10,
+        "eleven": 11,
+        "twelve": 12,
+        "thirteen": 13,
+        "fourteen": 14,
+        "fifteen": 15,
+        "sixteen": 16,
+        "seventeen": 17,
+        "eighteen": 18,
+        "nineteen": 19,
+        "twenty": 20,
+        "thirty": 30,
+        "forty": 40,
+        "fifty": 50,
+        "sixty": 60,
+        "seventy": 70,
+        "eighty": 80,
+        "ninety": 90,
+        "hundred": 100,
+        "thousand": 1000,
+        "grand": 1000,
     }
     _INCOME_PERIOD_MAP: ClassVar[dict[str, str]] = {
         "year": "Annually",
@@ -744,6 +777,7 @@ class PhoneLLMService(OpenAILLMService):
         "<tool_call",
         "<|tool_call",
         "<start_function_call",
+        "<function_call",
     )
     _QWEN_FUNCTION_RE: ClassVar[re.Pattern[str]] = re.compile(
         r"<function=([\w.\-]+)>(.*?)</function>", re.DOTALL
@@ -759,7 +793,7 @@ class PhoneLLMService(OpenAILLMService):
     )
     _DV_EXCLUSION_DECLINE_RE: ClassVar[re.Pattern[str]] = re.compile(
         r"^(?:no|nope|nah|nobody|no one)\b"
-        r"|\b(?:doesn'?t|does not|didn'?t|did not)\s+live\b"
+        r"|\b(?:doesn\s*t|does not|didn\s*t|did not)\s+live\b"
         r"|\bnot\s+with\s+me\b"
         r"|\b(?:rather\s+not|prefer\s+not|skip)\b"
     )
@@ -825,6 +859,24 @@ class PhoneLLMService(OpenAILLMService):
             "pass",
         }
     )
+    _RELATIONSHIP_GROUP_WORDS: ClassVar[dict[str, frozenset[str]]] = {
+        "spouse": frozenset(
+            {
+                "husband",
+                "wife",
+                "spouse",
+                "partner",
+                "boyfriend",
+                "girlfriend",
+                "fiance",
+                "fiancee",
+            }
+        ),
+        "child": frozenset({"son", "daughter", "child", "children", "kid", "kids"}),
+        "parent": frozenset({"mother", "father", "mom", "dad", "parent", "parents"}),
+        "sibling": frozenset({"brother", "sister", "siblings"}),
+        "adult": frozenset({"adult", "adults"}),
+    }
     _GLOBAL_REPEAT_PHRASES: ClassVar[frozenset[str]] = frozenset(
         {
             "repeat",
@@ -832,13 +884,22 @@ class PhoneLLMService(OpenAILLMService):
             "repeat the question",
             "can you repeat that",
             "could you repeat that",
+            "can you say that again",
+            "could you say that again",
             "say that again",
             "say it again",
+            "say again",
             "one more time",
             "i didn t catch that",
             "i did not catch that",
+            "i missed that",
             "pardon",
             "what was that",
+            "what did you say",
+            "come again",
+            "what",
+            "huh",
+            "sorry",
         }
     )
     _GLOBAL_END_PHRASES: ClassVar[frozenset[str]] = frozenset(
@@ -1596,20 +1657,57 @@ class PhoneLLMService(OpenAILLMService):
                 amount = int(float(amount_match.group(1).replace(",", "")))
             except ValueError:
                 amount = None
+        if amount is None:
+            amount = cls._word_amount(text)
         period_match = re.search(
             r"(?:per|a|each)\s+(month|year|week|quarter)|"
             r"\b(monthly|yearly|annual|annually|weekly|biweekly|bi weekly|"
-            r"semi monthly|semimonthly|twice a month|quarterly)\b",
+            r"semi monthly|semimonthly|twice a month|quarterly|every other week|"
+            r"every two weeks|fortnightly)\b",
             text,
             re.IGNORECASE,
         )
         period = ""
         if period_match is not None:
             token = next(group for group in period_match.groups() if group)
-            period = cls._INCOME_PERIOD_MAP.get(
-                " ".join(token.casefold().replace("-", " ").split()), ""
-            )
+            normalized_token = " ".join(token.casefold().replace("-", " ").split())
+            if normalized_token in {
+                "every other week",
+                "every two weeks",
+                "fortnightly",
+            }:
+                period = "Biweekly"
+            else:
+                period = cls._INCOME_PERIOD_MAP.get(normalized_token, "")
         return amount, period
+
+    @classmethod
+    def _word_amount(cls, text: str) -> int | None:
+        """Parse spoken amounts like 'twelve hundred' or 'two thousand'.
+
+        Only scale words (hundred/thousand/grand) trigger this path so common
+        words like 'one' in 'no one' are never mistaken for an amount.
+        """
+        tokens = cls._normalize_spoken_text(text).split()
+        values = [
+            cls._NUMBER_WORD_VALUES[token]
+            for token in tokens
+            if token in cls._NUMBER_WORD_VALUES
+        ]
+        if not values or not any(value >= 100 for value in values):
+            return None
+        total = 0
+        current = 0
+        for value in values:
+            if value == 100:
+                current = (current or 1) * 100
+            elif value == 1000:
+                total += (current or 1) * 1000
+                current = 0
+            else:
+                current += value
+        result = total + current
+        return result or None
 
     @classmethod
     def _income_category(cls, text: str) -> str | None:
@@ -1624,29 +1722,115 @@ class PhoneLLMService(OpenAILLMService):
         )
 
     @classmethod
+    def _household_member_records(cls, context: LLMContext) -> list[dict[str, Any]]:
+        state = cls._state_snapshot(context) or {}
+        household = state.get("household_members")
+        members = household.get("members") if isinstance(household, dict) else None
+        if not isinstance(members, list):
+            return []
+        return [
+            member
+            for member in members
+            if isinstance(member, dict) and isinstance(member.get("name"), str)
+        ]
+
+    @classmethod
+    def _relationship_group(cls, relationship: str) -> str:
+        normalized = relationship.casefold()
+        for group, keywords in cls._RELATIONSHIP_GROUP_WORDS.items():
+            if any(keyword in normalized for keyword in keywords):
+                return group
+        return ""
+
+    @classmethod
     def _income_receivers_value(
         cls, context: LLMContext, content: str
     ) -> dict[str, Any] | None:
         members = cls._household_member_names(context)
         if not members:
             return None
+        records = cls._household_member_records(context)
         normalized = cls._normalize_spoken_text(content)
-        if re.search(r"\b(?:no\s+one|nobody|none|no\s+income)\b", normalized):
-            return {"receivers": [], "no_one_receives": True}
         words = set(normalized.split())
+
         receivers: list[str] = []
-        for name, is_caller, _ in members:
+        for record in records:
+            name = record["name"]
             name_words = cls._normalize_spoken_text(name).split()
             if (
-                is_caller
-                and words & {"i", "me", "my", "myself"}
+                record.get("is_caller") is True
+                and words
+                & {
+                    "i",
+                    "me",
+                    "myself",
+                    "mine",
+                }
                 or name_words
                 and name_words[0] in words
             ):
                 receivers.append(name)
-        if not receivers:
-            return None
-        return {"receivers": receivers}
+        if receivers:
+            return {"receivers": receivers}
+
+        everyone = re.search(
+            r"\b(?:everyone|everybody|all of us|all of them|the whole household|"
+            r"both of us|all the adults)\b",
+            normalized,
+        )
+        if everyone or (re.search(r"\bboth\b", normalized) and len(records) == 2):
+            return {"receivers": [record["name"] for record in records]}
+
+        for group, keywords in cls._RELATIONSHIP_GROUP_WORDS.items():
+            if not (words & keywords):
+                continue
+            matched = [
+                record["name"]
+                for record in records
+                if (
+                    group == "adult"
+                    and cls._relationship_group(record.get("relationship", ""))
+                    != "child"
+                )
+                or (
+                    group != "adult"
+                    and cls._relationship_group(record.get("relationship", "")) == group
+                )
+            ]
+            if not matched:
+                return None
+            negated = re.search(
+                rf"\b(?:{'|'.join(sorted(keywords))})\b[^.]*?"
+                r"\b(?:don\s*t|doesn\s*t|do not|does not|no|not)\b",
+                normalized,
+            )
+            if negated:
+                return None
+            return {"receivers": matched}
+
+        if re.search(
+            r"\b(?:no one|nobody|none|no income|no benefits|not receiving|"
+            r"doesn\s*t receive|don\s*t receive|does not receive|do not receive)\b",
+            normalized,
+        ) or words & {"no", "nope"}:
+            return {"receivers": [], "no_one_receives": True}
+        return None
+
+    @classmethod
+    def _income_more_value(cls, content: str) -> bool | None:
+        normalized = cls._normalize_spoken_text(content)
+        if re.search(
+            r"\b(?:that s all|that s it|that s everything|nothing else|"
+            r"nothing more|no more|no other|all done|nothing|none)\b",
+            normalized,
+        ):
+            return False
+        if re.search(
+            r"\b(?:also|another|plus|one more|as well|there s more|more)\b",
+            normalized,
+        ):
+            return True
+        return cls._boolean_value(content)
 
     @classmethod
     def _income_packet_value(
@@ -1740,7 +1924,7 @@ class PhoneLLMService(OpenAILLMService):
         amount, period = cls._amount_and_period(content)
         remove = bool(
             re.search(
-                r"\b(?:remove|delete|take\s+out|no\s+longer|doesn'?t\s+get|"
+                r"\b(?:remove|delete|take\s+out|no\s+longer|doesn\s*t\s+get|"
                 r"does\s+not\s+get|not\s+receiving)\b",
                 normalized,
             )
@@ -2335,8 +2519,8 @@ class PhoneLLMService(OpenAILLMService):
         return None
 
     @classmethod
-    def _household_missing_count_prompt(cls, content: str) -> str | None:
-        """Ask for the one household count missing from a caller answer."""
+    def _household_counts(cls, content: str) -> tuple[int | None, int | None]:
+        """Extract ``(other_adults, children)``; either may be ``None``."""
         normalized = cls._normalize_spoken_text(content)
         count_pattern = r"(?:0|[1-9][0-9]*|" + "|".join(cls._COUNT_WORDS) + r")"
 
@@ -2346,6 +2530,11 @@ class PhoneLLMService(OpenAILLMService):
                 return None
             value = match.group(1)
             return int(value) if value.isdigit() else cls._COUNT_WORDS[value]
+
+        if re.fullmatch(
+            r"(?:none|nobody|no one(?: else)?|nothing|not anyone|no)", normalized
+        ):
+            return 0, 0
 
         children = find_count(rf"\b({count_pattern})\s+(?:under\s+18\s+)?children?\b")
         if children is None:
@@ -2356,64 +2545,9 @@ class PhoneLLMService(OpenAILLMService):
             normalized,
         ):
             children = 0
-
-        adults = find_count(rf"\b({count_pattern})\s+other\s+adults?\b")
-        if adults is None and re.search(
-            r"\b(?:no|zero)\s+other\s+adults?\b", normalized
-        ):
-            adults = 0
-        if adults is None:
-            total_adults = find_count(
-                rf"\b({count_pattern})\s+adults?\s+(?:including|with)\s+"
-                r"(?:myself|me|the caller)\b"
-            )
-            if total_adults is not None:
-                adults = max(0, total_adults - 1)
-        if (
-            adults is None
-            and re.search(
-                r"\b(?:the\s+)?only\s+adult\b|\b(?:just|only)\s+me\b|"
-                r"\bone\s+adult\b|\blive\s+alone\b",
-                normalized,
-            )
-            and not re.search(
-                r"\b(?:boyfriend|girlfriend|partner|roommate)\b", normalized
-            )
-        ):
-            adults = 0
-        if (
-            adults is None
-            and re.search(r"\b(?:boyfriend|girlfriend|partner|roommate)\b", normalized)
-            and not re.search(
-                r"\b(?:not|doesn\s+t|does\s+not)\s+(?:live|in)\b", normalized
-            )
-        ):
-            adults = 1
-
-        if children is not None and adults is None:
-            return "Besides you, how many other adults live in your household?"
-        if adults is not None and children is None:
-            return "How many children under 18 live in your household?"
-        return None
-
-    @classmethod
-    def _household_composition_value(cls, content: str) -> tuple[int, int] | None:
-        normalized = cls._normalize_spoken_text(content)
-        count_pattern = r"(?:0|[1-9][0-9]*|" + "|".join(cls._COUNT_WORDS) + r")"
-
-        def find_count(pattern: str) -> int | None:
-            match = re.search(pattern, normalized)
-            if not match:
-                return None
-            value = match.group(1)
-            return int(value) if value.isdigit() else cls._COUNT_WORDS[value]
-
-        children = find_count(rf"\b({count_pattern})\s+(?:under\s+18\s+)?children?\b")
-        if children is None:
-            children = find_count(rf"\b({count_pattern})\s+kids?\b")
         if children is None and re.search(
-            r"\b(?:no|zero|none)\s+(?:(?:under\s+18)\s+)?(?:children|kids)"
-            r"(?:\s+under\s+18)?\b",
+            r"\b(?:don\s*t|do not|doesn\s*t|does not)\s+have\s+(?:any\s+)?"
+            r"(?:children|kids)\b",
             normalized,
         ):
             children = 0
@@ -2439,11 +2573,13 @@ class PhoneLLMService(OpenAILLMService):
         if (
             adults is None
             and re.search(
-                r"\b(?:it\s+is|its|it)\s+me\b|\b(?:the|an?)?\s*only\s+adult\b|\b(?:just|only)\s+me\b|\bone\s+adult\b",
+                r"\b(?:it\s+is|its|it)\s+me\b|\b(?:the|an?)?\s*only\s+adult\b|"
+                r"\b(?:just|only)\s+me\b|\bone\s+adult\b",
                 normalized,
             )
             and not re.search(
-                r"\b(?:boyfriend|girlfriend|partner|roommate)\b", normalized
+                r"\b(?:boyfriend|girlfriend|partner|roommate|husband|wife|spouse)\b",
+                normalized,
             )
         ):
             adults = 0
@@ -2460,12 +2596,23 @@ class PhoneLLMService(OpenAILLMService):
                 children = 0
         if (
             adults is None
-            and re.search(r"\b(?:boyfriend|girlfriend|partner|roommate)\b", normalized)
+            and re.search(
+                r"\b(?:boyfriend|girlfriend|partner|roommate|husband|wife|spouse)\b",
+                normalized,
+            )
             and not re.search(
-                r"\b(?:not|doesn't|does\s+not)\s+(?:live|in)\b", normalized
+                r"\b(?:not|doesn\s*t|does\s+not)\s+(?:live|in)\b", normalized
             )
         ):
             adults = 1
+            if children is None and not re.search(
+                r"\b(?:son|daughter|child|children|kid|kids|baby)\b", normalized
+            ):
+                children = 0
+        if adults is None:
+            adults = find_count(
+                rf"\b({count_pattern})\s+(?:of\s+)?(?:other\s+)?adults?\b"
+            )
         if (
             adults is None
             and children is not None
@@ -2476,6 +2623,21 @@ class PhoneLLMService(OpenAILLMService):
         ):
             adults = 0
 
+        return adults, children
+
+    @classmethod
+    def _household_missing_count_prompt(cls, content: str) -> str | None:
+        """Ask for the one household count missing from a caller answer."""
+        adults, children = cls._household_counts(content)
+        if children is not None and adults is None:
+            return "Besides you, how many other adults live in your household?"
+        if adults is not None and children is None:
+            return "How many children under 18 live in your household?"
+        return None
+
+    @classmethod
+    def _household_composition_value(cls, content: str) -> tuple[int, int] | None:
+        adults, children = cls._household_counts(content)
         if adults is None or children is None:
             return None
         return adults, children
@@ -2726,8 +2888,42 @@ class PhoneLLMService(OpenAILLMService):
             if clarification is not None:
                 return "record_income_source", clarification
             packet = self._income_packet_value(context, user_content)
+            if packet is not None and "amount" in packet:
+                return "record_income_source", packet
+            normalized = self._normalize_spoken_text(user_content)
+            if re.search(
+                r"\b(?:no income|no money|doesn\s*t work|does not work|unemployed|"
+                r"no job|not working|no earnings|no benefits|nothing)\b",
+                normalized,
+            ):
+                return "record_income_source", {
+                    "category": "No Household Income",
+                    "amount": 0,
+                    "period": "Monthly",
+                }
             if packet is not None:
                 return "record_income_source", packet
+
+        if "record_income_more" in tools and not self._function_call_after_last_caller(
+            context, "record_income_more"
+        ):
+            has_more = self._income_more_value(user_content)
+            if has_more is not None:
+                return "record_income_more", {"has_more": has_more}
+
+        if (
+            "confirm_income_summary" in tools
+            and not self._function_call_after_last_caller(
+                context, "confirm_income_summary"
+            )
+        ):
+            normalized = self._normalize_spoken_text(user_content)
+            if re.search(
+                r"\b(?:but|actually|wait|change|wrong|incorrect|instead|"
+                r"remove|take out|not right)\b",
+                normalized,
+            ) and not re.search(r"\bno changes\b", normalized):
+                return "confirm_income_summary", {"confirmed": False}
 
         if (
             "record_income_correction" in tools
@@ -3004,6 +3200,40 @@ class PhoneLLMService(OpenAILLMService):
             )
             if inline_arguments is not None:
                 return name, inline_arguments
+
+        # Some OpenAI-compatible servers leak a JSON tool-call body as content,
+        # for example <tool_call>{"name": ..., "arguments": {...}}</tool_call>
+        # (Hermes/llama.cpp style). Parse it the same way so the guard is not
+        # tied to one serving stack.
+        json_match = re.search(r"\{.*\}", text, re.DOTALL)
+        if json_match is not None:
+            try:
+                payload = json.loads(json_match.group(0))
+            except json.JSONDecodeError:
+                payload = None
+            if isinstance(payload, dict):
+                function = payload.get("function")
+                if isinstance(function, dict):
+                    name = function.get("name")
+                    json_arguments = function.get("arguments")
+                else:
+                    name = payload.get("name") or payload.get("tool")
+                    json_arguments = payload.get("arguments") or payload.get(
+                        "parameters"
+                    )
+                if isinstance(name, str) and isinstance(json_arguments, str):
+                    try:
+                        json_arguments = json.loads(json_arguments)
+                    except json.JSONDecodeError:
+                        json_arguments = None
+                if isinstance(name, str) and isinstance(json_arguments, dict):
+                    properties = cls._tool_properties(tools, name)
+                    return name, {
+                        str(key): cls._coerce_tool_argument(
+                            value, properties.get(str(key))
+                        )
+                        for key, value in json_arguments.items()
+                    }
         return None
 
     @staticmethod
@@ -3565,9 +3795,11 @@ def _build_conversational_llm(model: str | None = None) -> Any:
     provider = get_ev("CONVERSATIONAL_LLM_PROVIDER", "phonellm").strip().lower()
     if provider in {"phonellm", "omlx", "openai-compatible"}:
         return PhoneLLMService(
-            api_key=get_ev("OMLX_API_KEY", "sk-no-key-required"),
-            base_url=get_ev("OMLX_BASE_URL", "http://127.0.0.1:8000/v1"),
-            settings=_build_omlx_settings(model=model),
+            api_key=get_ev("OPENAI_COMPATIBLE_API_KEY")
+            or get_ev("OMLX_API_KEY", "sk-no-key-required"),
+            base_url=get_ev("OPENAI_COMPATIBLE_BASE_URL")
+            or get_ev("OMLX_BASE_URL", "http://127.0.0.1:8000/v1"),
+            settings=_build_openai_compatible_settings(model=model),
         )
     if provider == "azure":
         return AzureLLMService(
@@ -3582,21 +3814,44 @@ def _build_conversational_llm(model: str | None = None) -> Any:
     )
 
 
-def _build_omlx_settings(model: str | None = None) -> OpenAILLMService.Settings:
-    return OpenAILLMService.Settings(
-        model=(
-            model
-            if model is not None
-            else get_ev("OMLX_MODEL", "phonellm-alpha-1-mlx-6Bit")
-        ),
-        temperature=0.0,
-        top_p=1.0,
-        max_tokens=1024,
+def _openai_compatible_model(model: str | None = None) -> str:
+    if model is not None:
+        return model
+    return (
+        get_ev("OPENAI_COMPATIBLE_MODEL")
+        or get_ev("OMLX_MODEL")
+        or "phonellm-alpha-1-mlx-6Bit"
+    )
+
+
+def _build_openai_compatible_settings(
+    model: str | None = None,
+) -> OpenAILLMService.Settings:
+    """Build settings for any OpenAI-compatible PhoneLLM server.
+
+    ``OPENAI_COMPATIBLE_*`` variables are provider-neutral aliases; the
+    ``OMLX_*`` names remain the defaults for the current local stack. The
+    thinking-disable hint is sent as ``chat_template_kwargs`` because that is
+    what mlx-lm/oMLX accepts; set ``OPENAI_COMPATIBLE_DISABLE_THINKING=false``
+    for a server that rejects the extra body instead of returning it.
+    """
+    settings_kwargs: dict[str, Any] = {
+        "model": _openai_compatible_model(model),
+        "temperature": 0.0,
+        "top_p": 1.0,
+        "max_tokens": 1024,
+    }
+    if get_ev("OPENAI_COMPATIBLE_DISABLE_THINKING", "true").strip().lower() in {
+        "true",
+        "1",
+    }:
         # OpenAI's SDK accepts provider-specific request fields through
         # extra_body; putting chat_template_kwargs at the top level makes
         # AsyncCompletions.create reject the request before it is sent.
-        extra={"extra_body": {"chat_template_kwargs": {"enable_thinking": False}}},
-    )
+        settings_kwargs["extra"] = {
+            "extra_body": {"chat_template_kwargs": {"enable_thinking": False}}
+        }
+    return OpenAILLMService.Settings(**settings_kwargs)
 
 
 async def run_bot(
@@ -3758,7 +4013,7 @@ async def run_bot(
         llm_model = (
             get_ev("AZURE_LLM_MODEL")
             if llm_provider == "azure"
-            else get_ev("OMLX_MODEL")
+            else _openai_compatible_model()
         )
         telemetry = TelemetryRecorder(
             call_id=call_id, provider=llm_provider, model=llm_model

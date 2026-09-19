@@ -527,6 +527,8 @@ record_household_composition:
         Extract both counts from the caller's latest answer.
         - `number_of_other_adults` excludes the caller. The caller is added automatically.
         - "It is me and my two children" means 0 other adults and 2 children. "I live alone" means 0 other adults and 0 children. Do not ask the caller to count themselves.
+        - "None," "nobody," or "no one" means 0 other adults and 0 children. "A couple of adults" means 2 other adults.
+        - "My husband and me" means 1 other adult and 0 children unless the caller also mentions children.
         - If the caller says someone who harmed them is not in the household, exclude that person from the counts. Household composition still counts people who live there otherwise.
         - If the caller names someone previously recorded as excluded because they caused harm, do not include them unless the caller explicitly confirms. Only then pass `include_dv_excluded=true`.
         - A bare "none," "no one," or "nobody" means zero other adults and zero children (0 and 0).
@@ -684,7 +686,9 @@ record_income_who_receives:
         [After the caller answers]
         Call `record_income_who_receives` with `receivers` as the list of recorded household member names the caller identified.
         - Use the exact recorded names from the household state.
+        - The caller may answer with names, relationships ("my kids", "my husband"), or "everyone". Map those to the recorded household members.
         - If the caller says no one receives income or benefits, call `record_income_who_receives` with `receivers=[]` and `no_one_receives=true`.
+        - If the caller says they are not sure or does not know, name the household members and ask which ones receive income. Do not guess and do not record zero income for anyone yet.
         - Do not call the function with an empty `receivers` list unless the caller clearly said no one receives income.
 
         [User Prompt]
@@ -701,6 +705,8 @@ record_income_source:
 
         For a straightforward answer, accept the source, the amount, and how often it is received together.
         If the caller gave a source but not an amount or frequency, ask only for the missing detail.
+        If the caller says the person has no income, no job, or does not work, record "No Household Income" with amount 0 and period "Monthly".
+        If the caller does not know the amount, ask once for an approximate amount or range. If they still cannot provide one, use the "Income Not Provided" category with amount 0 and period "Monthly".
         If the caller says only "Social Security," ask whether it is Social Security Retirement, Social Security Disability, or SSI before recording it.
 
         [After the caller answers]
@@ -722,6 +728,7 @@ record_income_more:
 
         [After the caller answers]
         Call `record_income_more` with `has_more=true` if they have another income source, or `has_more=false` if they do not.
+        Answers like "that's all", "that's it", "nothing else", or "no more" mean `has_more=false`. Answers like "also", "another", or "plus" mean `has_more=true`.
 
         [User Prompt]
         (Translate this to the caller's language if they are not speaking English)
@@ -770,6 +777,7 @@ confirm_income_summary:
         Do not calculate eligibility and do not tell the caller whether they qualify.
         If the caller confirms the summary is correct, call `confirm_income_summary` with `confirmed=true`.
         If the caller says anything is wrong or wants a change, call `confirm_income_summary` with `confirmed=false`.
+        If the caller starts with "yes" but also mentions a change ("yes, but...", "actually...", "wait..."), treat it as a correction and call with `confirmed=false`.
 
         [User Prompt]
         (Translate this to the caller's language if they are not speaking English)

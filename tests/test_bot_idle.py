@@ -13,7 +13,7 @@ from intake_bot.bot import (
     StateContextFlowManager,
     TranscriptHandler,
     _build_conversational_llm,
-    _build_omlx_settings,
+    _build_openai_compatible_settings,
     schedule_flow_initialization,
 )
 from intake_bot.utils.node_prompts import NodePrompts
@@ -83,12 +83,27 @@ def test_conversational_llm_provider_selects_azure(monkeypatch):
     assert isinstance(llm, AzureLLMService)
 
 
-def test_omlx_settings_put_chat_template_args_in_extra_body():
-    settings = _build_omlx_settings()
+def test_openai_compatible_settings_put_chat_template_args_in_extra_body():
+    settings = _build_openai_compatible_settings()
 
     assert settings.extra == {
         "extra_body": {"chat_template_kwargs": {"enable_thinking": False}}
     }
+
+
+def test_openai_compatible_settings_can_omit_chat_template_args(monkeypatch):
+    monkeypatch.setenv("OPENAI_COMPATIBLE_DISABLE_THINKING", "false")
+
+    settings = _build_openai_compatible_settings()
+
+    assert not settings.extra
+
+
+def test_openai_compatible_settings_prefer_neutral_env_aliases(monkeypatch):
+    monkeypatch.setenv("OMLX_MODEL", "omlx-model")
+    monkeypatch.setenv("OPENAI_COMPATIBLE_MODEL", "other-stack-model")
+
+    assert _build_openai_compatible_settings().model == "other-stack-model"
 
 
 def test_idle_retry_handler_progresses_through_prompts():

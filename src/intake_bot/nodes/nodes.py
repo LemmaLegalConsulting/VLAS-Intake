@@ -2802,7 +2802,9 @@ async def record_income_source(
             None,
         )
 
-    if detail.amount == 0 or normalized_category == "No Household Income":
+    if normalized_category == "No Household Income" or (
+        detail.amount == 0 and normalized_category != "Income Not Provided"
+    ):
         mark_no_income(interview, person_id)
         advance_recipient(interview)
         return None, _after_income_recipient_node(flow_manager, interview)
