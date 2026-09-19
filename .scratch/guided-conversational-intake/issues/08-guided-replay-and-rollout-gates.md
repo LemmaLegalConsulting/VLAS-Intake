@@ -42,11 +42,25 @@ recovery) on that stack.
 - `docs/phonellm-hardening-plan.md`
 - `.env.dist` (`OPENAI_COMPATIBLE_*`)
 
-Blocking infrastructure note (ticket 12): the audio websocket caller-simulation
-client (`client/python/client.py`) is currently broken for every scenario with
-`AttributeError ('WebsocketClientInputTransport' object has no attribute
-'_audio_in_queue')`, and the server's Deepgram Flux STT connection is rejected
-with HTTP 400. Until that is fixed, use `client/python/text_client.py` for
-real-PhoneLLM scenario runs; it exercises the real PhoneLLM service, FlowManager,
-and node functions with an Azure caller. The `vicky_guided` scenario is the
-first guided-flow example.
+Transport status (fixed in `cc367f6`): the audio websocket caller-simulation
+client now connects and runs. Three problems were fixed:
+
+- ws-test Flux defaults set `eot_threshold=0.3`, which Deepgram rejects (valid
+  range 0.5..1.0); the server STT websocket no longer returns HTTP 400.
+- The client created its input audio queue only in `start()`, so server audio
+  arriving during `setup()` raised AttributeError; the queue is now created
+  lazily in `on_message`.
+- The client validated state before the server persisted it, reporting
+  `call_id_not_found`; it now waits up to 15s for the call id.
+
+Remaining audio-run blocker (caller simulation, not transport): a full audio
+run of `vicky_guided` does not complete. The transcript shows the bot's own
+speech being transcribed back as caller input and a "Thank you" / "You're
+welcome" politeness loop, then the bot's fallback "I'm sorry, I'm not able to
+help with that." The caller simulator's echo detection is weaker on STT text
+than on the generated text, and the name step is sensitive to truncated
+transcripts. Until that is improved, use `client/python/text_client.py` for
+real-PhoneLLM scenario runs (it exercises the real PhoneLLM service,
+FlowManager, and node functions with an Azure caller); the `vicky_guided`
+scenario passes there in 28 turns. Fixing the audio caller simulation is part
+of this ticket before controlled calls and rollout gates.
