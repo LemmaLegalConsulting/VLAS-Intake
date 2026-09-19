@@ -71,3 +71,10 @@ household members by nickname without a volunteered alias.
   `_resolve_household_person_id`)
 - Spec: "A canonical people registry prevents the same person from being
   reintroduced in every section."
+
+Follow-up decision (ticket 11): household members will **not** get nickname
+fields. Callers keep one recorded name per household member, the prompts now
+ask for that name to stay consistent for later income questions, and the
+income steps ask which recorded person is meant if an alternate name appears.
+The caller's own nickname is persisted to LegalServer as a `Nickname` alias
+(commit `db1af0a`).
