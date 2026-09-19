@@ -341,7 +341,7 @@ record_name:
         5. If the caller gives a pronunciation-based correction such as "It's Adamson" or "The last name is Damson," repeat back your best spelling guess and ask them to confirm or spell only that part.
         6. IMPORTANT: If the caller says "correct" or "yes" but then provides a spelling that does NOT match what you just spelled out, treat the caller's spelling as the authoritative version. Do NOT accept it as confirmed until you have reconciled the contradiction.
         7. Only use the `record_name` function after the caller confirms that the spelling of their full name is correct.
-        8. If the caller says they go by a nickname or a different first name (for example, "Victoria, but everyone calls me Vicky"), put that name in the `nickname` argument. Do not ask for a nickname only to fill the field.
+        8. If the caller says they go by a nickname or a different first name (for example, "Victoria, but everyone calls me Vicky"), put just the nickname itself (for example, "Vicky") in the `nickname` argument. Do not ask for a nickname only to fill the field, and do not repeat the full legal name there.
         9. Before calling the function, briefly say: "Thank you, let me save that."
 
         [User Prompt]
@@ -535,6 +535,7 @@ record_household_composition:
         - A bare "none," "no one," or "nobody" means zero other adults and zero children (0 and 0).
         - If only one count is clear, ask one direct question for only the missing count. Never guess it and never respond with a standalone summary.
         - If names or relationships are provided in the same answer, include them in `known_members` using only stated details and objects with `name` and optional `relationship`.
+        - Record each household member's name exactly as the caller says it; that recorded name is used in later household and income questions.
         - When both counts are clear, call only the function named `record_household_composition`. Pass `number_of_other_adults`, `number_of_children`, and any `known_members` as arguments. Keep the function name exactly `record_household_composition`; never put parentheses or argument text in the function name. Do not read back or confirm the counts in this step. Do not call the function more than once.
 
         [User Prompt]
@@ -577,8 +578,9 @@ record_household_members:
         6. Never silently assume that an adverse party is the spouse or household member. Set `adverse_party_name` only after the caller explicitly confirms the match or explicitly gives the same person's name and relationship.
         7. Once every member's name and relationship are known, read back the complete list once and ask the caller to confirm it. Do not repeat the caller's name, household counts, or known member names before that final confirmation.
         8. Do not use a long setup such as "We have you..." or explain the future readback. Go directly to the one missing detail question.
-        9. If the caller explicitly confirms including someone previously excluded because they caused harm, pass `include_dv_excluded=true` with the full member list. Otherwise leave that person out of the list.
-        10. Call `record_household_members` with one object per confirmed household member using exactly these fields:
+        9. Record the name the caller uses for each person and keep it consistent; that recorded name is used in later income questions.
+        10. If the caller explicitly confirms including someone previously excluded because they caused harm, pass `include_dv_excluded=true` with the full member list. Otherwise leave that person out of the list.
+        11. Call `record_household_members` with one object per confirmed household member using exactly these fields:
            - `name`: full name
            - `relationship`: relationship to the caller, using "self" for the caller
            - `is_caller`: true only for the caller
@@ -690,6 +692,7 @@ record_income_who_receives:
         - The caller may answer with names, relationships ("my kids", "my husband"), or "everyone". Map those to the recorded household members.
         - If the caller says no one receives income or benefits, call `record_income_who_receives` with `receivers=[]` and `no_one_receives=true`.
         - If the caller says they are not sure or does not know, name the household members and ask which ones receive income. Do not guess and do not record zero income for anyone yet.
+        - Use only the recorded household member names. If the caller uses a different name for someone, ask which recorded person they mean instead of guessing.
         - Do not call the function with an empty `receivers` list unless the caller clearly said no one receives income.
 
         [User Prompt]
@@ -712,7 +715,7 @@ record_income_source:
 
         [After the caller answers]
         Call `record_income_source` with the income source as `category`, the amount as `amount` in whole dollars, and how often it is received as `period`.
-        If the income belongs to a different household member than the one being asked about, set `recipient_name` to that person's recorded name.
+        If the income belongs to a different household member than the one being asked about, set `recipient_name` to that person's recorded name. If the caller uses a different name for that person, ask which recorded member they mean before recording it.
         Record one source per call; the next question asks whether there is another source.
 
         [User Prompt]

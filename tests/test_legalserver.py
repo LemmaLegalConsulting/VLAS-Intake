@@ -2352,3 +2352,27 @@ async def test_income_not_provided_is_posted_as_an_income_record():
     assert posted[0]["type"] == {"lookup_value_name": "Income Not Provided"}
     assert posted[0]["amount"] == "0"
     assert posted[0]["period"] == "Monthly"
+
+
+@pytest.mark.asyncio
+async def test_nickname_alias_is_posted_with_nickname_type():
+    session = _FakeClientSession(
+        {
+            "GET": _FakeResponse(200, {"data": []}),
+            "POST": _FakeResponse(201),
+        }
+    )
+    names = [
+        {"first": "Victoria", "last": "Rodriguez", "type": "Legal Name"},
+        {"first": "Vicky", "last": "Rodriguez", "type": "Nickname"},
+    ]
+
+    results = await _save_additional_names(session, "m-1", names, _far_deadline())
+
+    assert results[0].outcome == OperationOutcome.SUCCESS
+    posted = [
+        call["kwargs"]["json"] for call in session.calls if call["method"] == "POST"
+    ]
+    assert posted[0]["type"] == {"lookup_value_name": "Nickname"}
+    assert posted[0]["first"] == "Vicky"
+    assert posted[0]["last"] == "Rodriguez"

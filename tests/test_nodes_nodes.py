@@ -3968,3 +3968,43 @@ async def test_guided_income_resolves_nickname_alias(flow_manager):
     assert result is None
     assert "record_income_source_prompt" in next_node
     assert flow_manager.state["_income_interview"]["recipient_ids"] == [caller.id]
+
+
+@pytest.mark.asyncio
+async def test_record_name_persists_nickname_as_additional_name(flow_manager):
+    result, _ = await record_name(
+        flow_manager, "Victoria", "Lynn", "Rodriguez", nickname="Vicky"
+    )
+
+    assert len(result["names"]) == 2
+    nickname = result["names"][1]
+    assert nickname["first"] == "Vicky"
+    assert nickname["last"] == "Rodriguez"
+    assert nickname["type"] == "Nickname"
+    assert flow_manager.state["names"]["names"][1]["type"] == "Nickname"
+    people = flow_manager.state["people"]["people"]
+    assert people[0]["aliases"] == ["Vicky"]
+
+
+@pytest.mark.asyncio
+async def test_record_name_skips_redundant_nickname(flow_manager):
+    result, _ = await record_name(
+        flow_manager, "Victoria", "Lynn", "Rodriguez", nickname="Victoria"
+    )
+
+    assert len(result["names"]) == 1
+    people = flow_manager.state["people"]["people"]
+    assert people[0]["aliases"] == []
+
+
+@pytest.mark.asyncio
+async def test_record_name_strips_legal_last_name_from_nickname(flow_manager):
+    result, _ = await record_name(
+        flow_manager, "Victoria", "Lynn", "Rodriguez", nickname="Vicky Rodriguez"
+    )
+
+    nickname = result["names"][1]
+    assert nickname["first"] == "Vicky"
+    assert nickname["last"] == "Rodriguez"
+    people = flow_manager.state["people"]["people"]
+    assert people[0]["aliases"] == ["Vicky Rodriguez"]

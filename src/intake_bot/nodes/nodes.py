@@ -1554,7 +1554,7 @@ async def record_name(
         )
         return result, None
 
-    result = CallerNamesResult(status=Status.SUCCESS, names=[name_validated])
+    result_names = [name_validated]
     registry = _people_registry(flow_manager)
     caller = registry.register_caller(
         first=name_validated.first,
@@ -1562,9 +1562,38 @@ async def record_name(
         last=name_validated.last,
         suffix=name_validated.suffix,
     )
-    if nickname.strip():
-        registry.register_alias(caller, nickname)
+    cleaned_nickname = nickname.strip()
+    if cleaned_nickname:
+        normalized_nickname = _normalize_person_name(cleaned_nickname)
+        redundant = {
+            _normalize_person_name(name_validated.first),
+            _normalize_person_name(name_validated.last),
+            caller.normalized_name,
+        }
+        if normalized_nickname not in redundant:
+            registry.register_alias(caller, cleaned_nickname)
+            nickname_parts = cleaned_nickname.split()
+            nickname_last = name_validated.last
+            if len(nickname_parts) > 1 and _normalize_person_name(
+                nickname_parts[-1]
+            ) == _normalize_person_name(name_validated.last):
+                nickname_first = " ".join(nickname_parts[:-1])
+            else:
+                nickname_first = cleaned_nickname
+            try:
+                result_names.append(
+                    CallerName.model_validate(
+                        {
+                            "first": nickname_first,
+                            "last": nickname_last,
+                            "type": "Nickname",
+                        }
+                    )
+                )
+            except ValidationError:
+                logger.debug("Ignoring invalid caller nickname for persistence")
     _store_people_registry(flow_manager, registry)
+    result = CallerNamesResult(status=Status.SUCCESS, names=result_names)
     next_node = NodeConfig(node_record_service_area())
     return result, next_node
 
