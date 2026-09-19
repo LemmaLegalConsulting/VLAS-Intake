@@ -3923,8 +3923,8 @@ async def test_guided_income_rejects_dv_excluded_person(flow_manager):
         flow_manager, receivers=["Tommy"]
     )
 
-    assert result.status == Status.ERROR
-    assert "harmed them" in result.error
+    assert result["status"] == Status.ERROR
+    assert "harmed them" in result["error"]
     assert next_node is None
 
 
@@ -4008,3 +4008,68 @@ async def test_record_name_strips_legal_last_name_from_nickname(flow_manager):
     assert nickname["last"] == "Rodriguez"
     people = flow_manager.state["people"]["people"]
     assert people[0]["aliases"] == ["Vicky Rodriguez"]
+
+
+@pytest.mark.asyncio
+async def test_record_income_source_clears_pending_transition_on_repair(flow_manager):
+    from intake_bot.nodes.nodes import (
+        record_income_source,
+        record_income_who_receives,
+    )
+
+    await record_name(flow_manager, "Victoria", "", "Rodriguez")
+    registry = PeopleRegistry.from_state(flow_manager.state)
+    flow_manager.state["household_members"] = {
+        "members": registry.to_household_members()
+    }
+    await record_income_who_receives(flow_manager, receivers=["Victoria Rodriguez"])
+    await record_income_source(
+        flow_manager, category="Employment", amount=1200, period="Monthly"
+    )
+
+    # Simulate the transition queued by the earlier successful call in the
+    # same batched turn.
+    flow_manager._pending_transition = {"next_node": "record_income_more"}
+
+    result, next_node = await record_income_source(
+        flow_manager, category="Child Support"
+    )
+
+    assert result["status"] == Status.ERROR
+    assert next_node is None
+    assert flow_manager._pending_transition is None
+    entries = flow_manager.state["_income_interview"]["entries"]
+    assert entries == [
+        {
+            "person_id": registry.caller_record().id,
+            "category": "Employment",
+            "amount": 1200,
+            "period": "Monthly",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_guided_income_error_results_are_json_serializable(flow_manager):
+    import json
+
+    from intake_bot.nodes.nodes import (
+        record_income_source,
+        record_income_who_receives,
+    )
+
+    await record_name(flow_manager, "Victoria", "", "Rodriguez")
+    registry = PeopleRegistry.from_state(flow_manager.state)
+    flow_manager.state["household_members"] = {
+        "members": registry.to_household_members()
+    }
+    await record_income_who_receives(flow_manager, receivers=["Victoria Rodriguez"])
+
+    result, next_node = await record_income_source(
+        flow_manager, category="Child Support"
+    )
+
+    assert isinstance(result, dict)
+    assert result["status"] == Status.ERROR
+    assert next_node is None
+    json.dumps(result)

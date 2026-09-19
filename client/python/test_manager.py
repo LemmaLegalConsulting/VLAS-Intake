@@ -166,6 +166,9 @@ class StateValidator:
             "service_area.candidates",
             "service_area.match_type",
             "household_members",
+            # Internal canonical people registry; not part of the caller-facing
+            # intake contract.
+            "people",
         }
     )
 

@@ -83,6 +83,28 @@ def log_pydantic_validation_error(subject: str, error: ValidationError) -> None:
     )
 
 
+def serialize_flow_result(func):
+    """Ensure an undecorated flow handler never returns a Pydantic model.
+
+    Pipecat serializes function-call results into frames, so a raw
+    ``IntakeFlowResult`` crashes the assistant aggregator. Decorated handlers
+    already convert their result; this wrapper covers handlers that manage
+    their state directly.
+    """
+
+    @wraps(func)
+    async def wrapper(flow_manager, *args, **kwargs):
+        result, next_node = await func(flow_manager, *args, **kwargs)
+        if isinstance(result, IntakeFlowResult):
+            if isinstance(result, ServiceAreaResult):
+                result = result.model_dump(mode="json")
+            else:
+                result = result.model_dump(exclude_none=True, mode="json")
+        return result, next_node
+
+    return wrapper
+
+
 def convert_and_log_result(state_key: str):
     def decorator(func):
         @wraps(func)

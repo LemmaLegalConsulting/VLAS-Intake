@@ -79,6 +79,7 @@ from intake_bot.nodes.utils import (
     clean_pydantic_error_message,
     convert_and_log_result,
     log_pydantic_validation_error,
+    serialize_flow_result,
     status_helper,
 )
 from intake_bot.nodes.validator import IntakeValidator
@@ -1973,6 +1974,7 @@ async def record_domestic_violence(
     return result, next_node
 
 
+@serialize_flow_result
 async def record_dv_exclusion(
     flow_manager: FlowManager,
     excluded_person_name: str = "",
@@ -2643,6 +2645,7 @@ def _after_income_recipient_node(
     )
 
 
+@serialize_flow_result
 async def record_income_who_receives(
     flow_manager: FlowManager,
     receivers: list[str] | None = None,
@@ -2723,6 +2726,7 @@ async def record_income_who_receives(
     )
 
 
+@serialize_flow_result
 async def record_income_source(
     flow_manager: FlowManager,
     category: str = "",
@@ -2731,6 +2735,12 @@ async def record_income_source(
     recipient_name: str = "",
 ) -> tuple[IntakeFlowResult | None, NodeConfig | None]:
     """Record one income source/amount/period packet for a household member."""
+    # A caller may give several sources in one turn, which queues one call per
+    # source. An earlier call can leave a transition to the follow-up node
+    # pending; cancel it here so a validation error keeps the flow on this
+    # step. A successful call returns its own next node below.
+    if getattr(flow_manager, "_pending_transition", None) is not None:
+        flow_manager._pending_transition = None
     interview = load_interview(flow_manager.state)
     if interview is None:
         return (
@@ -2857,6 +2867,7 @@ async def record_income_source(
     )
 
 
+@serialize_flow_result
 async def record_income_more(
     flow_manager: FlowManager, has_more: bool
 ) -> tuple[IntakeFlowResult | None, NodeConfig | None]:
@@ -2881,6 +2892,7 @@ async def record_income_more(
     return None, _after_income_recipient_node(flow_manager, interview)
 
 
+@serialize_flow_result
 async def confirm_income_no_other(
     flow_manager: FlowManager, confirmed: bool
 ) -> tuple[IntakeFlowResult | None, NodeConfig | None]:
@@ -2920,6 +2932,7 @@ async def confirm_income_no_other(
     return None, _after_income_recipient_node(flow_manager, interview)
 
 
+@serialize_flow_result
 async def record_income_essential_expenses(
     flow_manager: FlowManager, explanation: str = ""
 ) -> tuple[IntakeFlowResult | None, NodeConfig | None]:
@@ -2953,6 +2966,7 @@ async def record_income_essential_expenses(
     )
 
 
+@serialize_flow_result
 async def confirm_income_summary(
     flow_manager: FlowManager, confirmed: bool
 ) -> tuple[IntakeFlowResult | None, NodeConfig | None]:
@@ -2981,6 +2995,7 @@ async def confirm_income_summary(
     return result, next_node
 
 
+@serialize_flow_result
 async def record_income_correction(
     flow_manager: FlowManager,
     person_name: str = "",

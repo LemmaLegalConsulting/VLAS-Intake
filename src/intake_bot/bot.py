@@ -627,6 +627,12 @@ class PhoneLLMService(OpenAILLMService):
     leave the rest of the intake flow on PhoneLLM.
     """
 
+    def __init__(self, **kwargs: Any) -> None:
+        # Intake handlers mutate shared draft state (for example several income
+        # packets from one caller answer), so function calls must run in order.
+        kwargs.setdefault("run_in_parallel", False)
+        super().__init__(**kwargs)
+
     _LANGUAGE_ALIASES: ClassVar[dict[str, str]] = {
         "english": "English",
         "ingles": "English",

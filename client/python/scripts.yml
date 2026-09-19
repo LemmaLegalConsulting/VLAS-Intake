@@ -741,3 +741,96 @@ angela:
         county: "Campbell"
     ssn_last_4:
       ssn_last_4: "2157"
+
+# ---------- Guided flow: nickname + unknown amount + multiple sources ----------
+vicky_guided:
+  system_prompt: >-
+    This conversation is being converted to voice.
+    You are an adult woman seeking help with a custody issue and you are calling a legal aid service.
+    You will need to answer questions to complete your legal aid intake.
+    When you are asked a question please respond with the appropriate information.
+    The following is information about you:
+      - Your phone number is (804) 555-0182 and it is a mobile phone.
+      - Your legal name is Victoria Lynn Rodriguez, but everyone calls you Vicky.
+      - When asked for your full legal name, answer exactly: "Victoria Lynn Rodriguez, but everyone calls me Vicky."
+      - If the assistant asks you to confirm or spell your name, confirm with: "Yes, that's correct."
+      - You have no other names to add to your legal file.
+      - You live in Amelia County.
+      - Your ex-husband is Jason Michael Chen. He is the opposing party.
+      - When asked who is on the other side, answer exactly: "My ex-husband Jason Michael Chen."
+      - If asked for his phone number, date of birth, or suffix, answer exactly: "I don't know."
+      - Nobody has been violent or threatening toward you. If asked, say no.
+      - You live alone.
+      - When asked who receives income or benefits, answer exactly: "Vicky receives income."
+      - When asked what income you receive, answer exactly: "I get $1,200 a month from my job and I don't know how much child support I get."
+      - If the assistant asks how much child support you receive or how often, answer exactly: "I don't know."
+      - You do not receive any other income or benefits.
+      - When asked about countable assets, answer exactly: "No, I don't have any countable assets."
+      - You do not receive Medicaid, SSI, or TANF. If asked, say no.
+      - You are a US citizen.
+      - Your date of birth is January 15, 1985.
+      - The last 4 digits of your social security number are 1234.
+      - When asked for your address, answer exactly: "245 Oak Ridge Road, Amelia, Virginia 23002, Amelia County."
+  expected_state:
+    language:
+      language: English
+    phone:
+      is_valid: true
+      phone_number: "(804) 555-0182"
+      phone_type: "mobile"
+    names:
+      names:
+        - first: "Victoria"
+          middle: "Lynn"
+          last: "Rodriguez"
+          type: "Legal Name"
+        - first: "Vicky"
+          last: "Rodriguez"
+          type: "Nickname"
+    service_area:
+      location: "Amelia County"
+      is_eligible: true
+      fips_code: 51007
+    case_type:
+      is_eligible: true
+      legal_problem_code: "31 Custody/Visitation"
+    adverse_parties:
+      adverse_parties:
+        - first: "Jason"
+          middle: "Michael"
+          last: "Chen"
+    domestic_violence:
+      is_experiencing: false
+    household_composition:
+      number_of_adults: 1
+      number_of_children: 0
+    income:
+      is_eligible: true
+      monthly_amount: 1200
+      household_size: 1
+      listing:
+        "Victoria Lynn Rodriguez":
+          "Employment":
+            amount: 1200
+            period: "Monthly"
+          "Income Not Provided":
+            amount: 0
+            period: "Monthly"
+    assets:
+      is_eligible: true
+      listing: []
+      total_value: 0
+      receives_benefits: false
+    citizenship:
+      is_citizen: true
+    date_of_birth:
+      date_of_birth: "1985-01-15"
+    ssn_last_4:
+      ssn_last_4: "1234"
+    address:
+      address:
+        street: "245 Oak Ridge Road"
+        city: "Amelia"
+        state: "VA"
+        zip: "23002"
+        county: "Amelia"
