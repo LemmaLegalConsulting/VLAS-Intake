@@ -529,7 +529,9 @@ record_household_composition:
         - `number_of_other_adults` excludes the caller. The caller is added automatically.
         - "It is me and my two children" means 0 other adults and 2 children. "I live alone" means 0 other adults and 0 children. Do not ask the caller to count themselves.
         - "None," "nobody," or "no one" means 0 other adults and 0 children. "A couple of adults" means 2 other adults.
-        - A named adult relationship such as "my mom" or "my brother" counts as one other adult. If the caller uses a plural ("my brothers") without a number, ask how many.
+        - A named adult relationship such as "my mom" or "my brother" counts as one other adult. "My mom and my two kids" means 1 other adult and 2 children. If the caller uses a plural ("my brothers") without a number, ask how many.
+        - "A few adults" and "several kids" are not exact counts; ask for the missing number rather than converting vague quantifiers. "Three of us total" does not identify the adult/child split; ask for both counts, excluding the caller from other adults.
+        - "My roommate and her daughter" identifies a roommate but does not establish whether her daughter is under 18. Ask for the child count; do not infer age or a missing count.
         - "My husband and me" means 1 other adult and 0 children unless the caller also mentions children.
         - If the caller says someone who harmed them is not in the household, exclude that person from the counts. Household composition still counts people who live there otherwise.
         - If the caller names someone previously recorded as excluded because they caused harm, do not include them unless the caller explicitly confirms. Only then pass `include_dv_excluded=true`.
@@ -691,8 +693,10 @@ record_income_who_receives:
         Call `record_income_who_receives` with `receivers` as the list of recorded household member names the caller identified.
         - Use the exact recorded names from the household state.
         - The caller may answer with names, relationships ("my kids", "my husband"), or "everyone". Map those to the recorded household members.
+        - For "half of us" or "the two of us", ask which recorded members they mean unless the whole group is unambiguous. Never choose an arbitrary subset. "Just the adults" means the recorded adults, including the caller.
+        - For "my roommate", "my mother", or "my daughter's father", use only an unambiguous recorded relationship; otherwise ask which recorded person they mean. A daughter's father is not the daughter and need not be a household member. "Nobody gets anything except me" identifies only the caller.
         - If the caller says no one receives income or benefits, call `record_income_who_receives` with `receivers=[]` and `no_one_receives=true`.
-        - If the caller says they are not sure or does not know, name the household members and ask which ones receive income. Do not guess and do not record zero income for anyone yet.
+        - For "I'm not sure", "I don't know", or "can you ask me later", name the household members and ask which ones receive income. Do not guess, promise a later step, or record zero income for anyone yet.
         - Use only the recorded household member names. If the caller uses a different name for someone, ask which recorded person they mean instead of guessing.
         - Do not call the function with an empty `receivers` list unless the caller clearly said no one receives income.
 
@@ -711,8 +715,12 @@ record_income_source:
         For a straightforward answer, accept the source, the amount, and how often it is received together.
         If the caller gave a source but not an amount or frequency, ask only for the missing detail.
         If the caller says the person has no income, no job, or does not work, record "No Household Income" with amount 0 and period "Monthly".
-        Spoken amounts like "eight fifty" or "twelve hundred" are numbers: convert them before calling the function.
-        If the caller does not know the amount, ask once for an approximate amount or range. If they still cannot provide one, use the "Income Not Provided" category with amount 0 and period "Monthly".
+        Spoken amounts like "eight fifty" or "fifteen fifty" require a currency or period cue before using the short money form (850 or 1550). Without that context, ask what dollar amount they mean. "Twelve hundred" is 1200.
+        For "it varies", "sometimes $X sometimes $Y", or "it depends on the month", ask what single dollar amount and frequency the caller can provide. Do not choose an endpoint, midpoint, or rounding rule for a range or variable amount.
+        For "about", "around", "roughly", "a little over", "less than", or "between X and Y", ask the caller for the single whole-dollar amount to record before calling a function. Do not silently turn a bound or estimate into an exact amount.
+        For "I get tips", "under the table", or "seasonal work", clarify the current source, amount, and frequency; do not infer a regular wage or schedule.
+        "She stopped working in June" and "he was laid off" describe a past job, not necessarily no current income or benefits. Ask about current income before recording a source or zero income.
+        If the caller does not know the amount, ask once for an amount they can provide. If they still cannot provide one, use the "Income Not Provided" category with amount 0 and period "Monthly".
         If the caller says only "Social Security," ask whether it is Social Security Retirement, Social Security Disability, or SSI before recording it.
 
         [After the caller answers]
@@ -736,6 +744,7 @@ record_income_more:
         [After the caller answers]
         Call `record_income_more` with `has_more=true` if they have another income source, or `has_more=false` if they do not.
         Answers like "that's all", "that's it", "nothing else", or "no more" mean `has_more=false`. Answers like "also", "another", or "plus" mean `has_more=true`.
+        If the caller requests a correction immediately after the recorded answer, acknowledge the request and explain that the draft can be corrected at the income-summary checkpoint, then re-ask whether there is another source. Do not claim a correction was applied and do not interpret the requested amount as a new source. This step has no correction or rewind tool.
 
         [User Prompt]
         (Translate this to the caller's language if they are not speaking English)
@@ -785,6 +794,7 @@ confirm_income_summary:
         If the caller confirms the summary is correct, call `confirm_income_summary` with `confirmed=true`.
         If the caller says anything is wrong or wants a change, call `confirm_income_summary` with `confirmed=false`.
         If the caller starts with "yes" but also mentions a change ("yes, but...", "actually...", "wait..."), treat it as a correction and call with `confirmed=false`.
+        "Everything is right except the child support", "that's not what I said", and "go back to the amount" are corrections, not confirmations. A pause within the same answer followed by "wait" still means `confirmed=false`; do not commit the preceding "yes" alone.
 
         [User Prompt]
         (Translate this to the caller's language if they are not speaking English)
@@ -805,6 +815,11 @@ record_income_correction:
         - `amount` and `period`: the corrected amount and how often it is received, when the amount changes.
         - `remove=true`: when the caller says that income should be removed entirely.
 
+        If the caller says "it's $950 not $1,200" without identifying whose income source changes, ask for the person and source before calling a function. Do not select an entry by matching the old amount alone.
+        Do not normalize a qualified amount or range in a correction ("about", "around", "roughly", "a little over", "less than", "between", or varying amounts). Ask for the single whole-dollar amount to record, just as during source collection.
+        "Remove my job income" removes only the caller's Employment entry. "Michael doesn't get child support anymore" removes only Michael's Child Support entry.
+        For "the child support is for Sophie", ask who actually receives the payment and which existing entry should change. Being the beneficiary does not establish the recipient. Do not add, remove, or reassign an entry until that is clear.
+
         After a correction is recorded, read the updated summary back and confirm it again.
 
         [User Prompt]
@@ -822,6 +837,7 @@ record_assets_presence:
 
         Do NOT call the function until the caller answers this question.
         Do NOT infer a no from silence or from an unrelated answer.
+        If the caller says "wait" after confirming income in a separate completed turn, explain that no change has been made and re-ask the current assets question. Do not reopen or mutate confirmed income or promise an unsupported rewind. A post-confirmation correction checkpoint requires a separate interaction-control decision.
 
         If the caller says they have no countable assets, call `record_assets_presence` with `has_countable_assets=false`.
         If the caller reports any countable assets, call `record_assets_presence` with `has_countable_assets=true`. Do not collect amounts in this step.

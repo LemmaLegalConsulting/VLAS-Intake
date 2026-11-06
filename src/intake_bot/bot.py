@@ -1746,6 +1746,16 @@ class PhoneLLMService(OpenAILLMService):
         return None
 
     @classmethod
+    def _income_amount_needs_clarification(cls, text: str) -> bool:
+        return bool(
+            re.search(
+                r"\b(?:varies|sometimes|depends|about|around|roughly|"
+                r"a little over|less than|between)\b",
+                cls._normalize_spoken_text(text),
+            )
+        )
+
+    @classmethod
     def _amount_and_period(cls, text: str) -> tuple[int | None, str]:
         amount_match = re.search(r"(?<![\d,])\$?\s*(\d[\d,]*(?:\.\d+)?)", text)
         amount: int | None = None
@@ -1904,6 +1914,12 @@ class PhoneLLMService(OpenAILLMService):
             return None
         normalized = cls._normalize_spoken_text(content)
         words = set(normalized.split())
+        if re.search(
+            r"\b(?:not sure|don t know|do not know|ask me later|"
+            r"(?:daughter|son) s (?:mother|father))\b",
+            normalized,
+        ):
+            return None
 
         receivers: list[str] = []
         for record in records:
@@ -1948,6 +1964,12 @@ class PhoneLLMService(OpenAILLMService):
                 )
             ]
             if not matched:
+                return None
+            if (
+                group == "parent"
+                and len(matched) > 1
+                and words & {"mother", "father", "mom", "dad", "parent"}
+            ):
                 return None
             negated = re.search(
                 rf"\b(?:{'|'.join(sorted(keywords))})\b[^.]*?"
@@ -2011,6 +2033,13 @@ class PhoneLLMService(OpenAILLMService):
         if not cls._household_member_names(context):
             return None
         normalized = cls._normalize_spoken_text(content)
+        if cls._income_amount_needs_clarification(content) or re.search(
+            r"\b(?:tips|under the table|seasonal|stopped working|laid off)\b",
+            normalized,
+        ):
+            # No approved conversion from a range, bound, or variable amount to
+            # the single whole-dollar value. Let the model ask for clarification.
+            return None
         if re.search(r"social\s+security", normalized) and not re.search(
             r"retirement|disability|ssdi|\bssi\b", normalized
         ):
@@ -2063,9 +2092,10 @@ class PhoneLLMService(OpenAILLMService):
             category = "SSI"
         else:
             return None
-        amount, period = cls._amount_and_period(
-            cls._previous_caller_message(context) or ""
-        )
+        previous_answer = cls._previous_caller_message(context) or ""
+        if cls._income_amount_needs_clarification(previous_answer):
+            return None
+        amount, period = cls._amount_and_period(previous_answer)
         packet: dict[str, Any] = {"category": category}
         if amount is not None:
             packet["amount"] = amount
@@ -2098,6 +2128,11 @@ class PhoneLLMService(OpenAILLMService):
         if not records:
             return None
         normalized = cls._normalize_spoken_text(content)
+        if cls._income_amount_needs_clarification(content):
+            return None
+        if re.search(r"\bchild support (?:is )?for\b", normalized):
+            # A beneficiary is not necessarily the person receiving the payment.
+            return None
         words = set(normalized.split())
         person: str | None = None
         for record in records:
@@ -2997,6 +3032,13 @@ class PhoneLLMService(OpenAILLMService):
                 context, "record_income_source"
             )
         ):
+            words = set(self._normalize_spoken_text(user_content).split())
+            if any(
+                self._member_name_tokens(record) & words
+                for record in self._household_member_records(context)
+            ):
+                # Named recipients need model attribution, including zero income.
+                return []
             packets = self._income_packets_value(context, user_content)
             if packets is not None and len(packets) > 1:
                 return [("record_income_source", packet) for packet in packets]
@@ -3149,7 +3191,7 @@ class PhoneLLMService(OpenAILLMService):
             normalized = self._normalize_spoken_text(user_content)
             if re.search(
                 r"\b(?:but|actually|wait|change|wrong|incorrect|instead|"
-                r"remove|take out|not right)\b",
+                r"remove|take out|not right|except|not what i said|go back)\b",
                 normalized,
             ) and not re.search(r"\bno changes\b", normalized):
                 return "confirm_income_summary", {"confirmed": False}
