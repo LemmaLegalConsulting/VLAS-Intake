@@ -59,6 +59,9 @@ from pipecat.turns.user_mute import (
 from pipecat.turns.user_start.external_user_turn_start_strategy import (
     ExternalUserTurnStartStrategy,
 )
+from pipecat.turns.user_stop.external_user_turn_stop_strategy import (
+    ExternalUserTurnStopStrategy,
+)
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 from pydantic import ValidationError
@@ -73,7 +76,6 @@ from intake_bot.nodes.nodes import (
 from intake_bot.nodes.utils import save_state_to_json
 from intake_bot.services.legalserver import save_intake_legalserver
 from intake_bot.telemetry import TelemetryRecorder
-from intake_bot.turn_strategies import DeduplicatingExternalUserTurnStopStrategy
 from intake_bot.utils.call_logging import call_logging_context, transcript_log_path
 from intake_bot.utils.daily_dialin import (
     looks_like_daily_dialin_body,
@@ -611,8 +613,10 @@ def build_context_aggregator(
             user_idle_timeout=user_idle_timeout_secs,
             user_turn_strategies=UserTurnStrategies(
                 start=[ExternalUserTurnStartStrategy()],
+                # Pipecat 1.15 defaults to StrategyMode.ALL: a second stop
+                # strategy would also have to decide before the turn can end.
                 stop=[
-                    DeduplicatingExternalUserTurnStopStrategy(
+                    ExternalUserTurnStopStrategy(
                         timeout=external_turn_stop_timeout_secs
                     )
                 ],

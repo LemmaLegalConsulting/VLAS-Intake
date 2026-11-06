@@ -33,6 +33,7 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.services.llm_service import LLMService
 from pipecat.services.settings import LLMSettings
 from pipecat.transcriptions.language import Language
+from pipecat.utils.text.base_text_aggregator import TextType
 from pipecat.workers.runner import WorkerRunner
 
 from intake_bot.bot import (
@@ -103,6 +104,7 @@ class ScriptedLLMService(LLMService):
         context: LLMContext,
         max_tokens: int | None = None,
         system_instruction: str | None = None,
+        response_schema: dict[str, Any] | None = None,
     ) -> str | None:
         raise NotImplementedError("ScriptedLLMService only supports pipeline inference")
 
@@ -213,7 +215,7 @@ class TextOutputAdapter(FrameProcessor):
                 ),
                 direction,
             )
-            tts_text = TTSTextFrame(frame.text, aggregated_by="sentence")
+            tts_text = TTSTextFrame(frame.text, text_type=TextType.SENTENCE)
             tts_text.includes_inter_frame_spaces = True
             tts_text.append_to_context = frame.append_to_context
             tts_text.context_id = context_id

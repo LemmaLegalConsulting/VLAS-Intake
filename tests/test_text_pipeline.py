@@ -107,6 +107,14 @@ class FakeSMS:
 
 
 @pytest.mark.asyncio
+async def test_scripted_llm_rejects_out_of_pipeline_inference_with_response_schema():
+    llm = ScriptedLLMService([])
+
+    with pytest.raises(NotImplementedError, match="only supports pipeline inference"):
+        await llm.run_inference(LLMContext(), response_schema={"type": "object"})
+
+
+@pytest.mark.asyncio
 async def test_text_session_runs_flow_function_and_returns_next_prompt():
     llm = ScriptedLLMService(
         [
