@@ -87,8 +87,9 @@ guided-flow guards depends on oMLX specifically.
   recognizes the model's qwen3_coder XML, its native `call:name{...}` syntax,
   and JSON tool-call bodies (`<tool_call>{"name": ..., "arguments": {...}}</tool_call>`)
   leaked as content. If a new stack or checkpoint uses another format, add it
-  to `PhoneLLMService._MARKUP_MARKERS` / `_parse_streamed_tool_call` rather
-  than relying on server-side parser configuration.
+  to the shared tag detection in `src/intake_bot/tool_markup.py` and the
+  recovery parser `PhoneLLMService._parse_streamed_tool_call` in `bot.py`
+  rather than relying on server-side parser configuration.
 - Bounded decisions (language, yes/no, phone type, guided income packets,
   assets gate, DV exclusion) are handled deterministically from the caller's
   words before any model inference, so a change of serving stack does not

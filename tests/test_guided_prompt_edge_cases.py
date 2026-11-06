@@ -237,6 +237,95 @@ async def test_guided_income_unclear_amounts_or_current_sources_are_not_invented
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "phrase",
+    [
+        "I have no job but get about $800 a month from SSI.",
+        "I'm not working but my SSI varies each month",
+        "I have no job but sometimes get $800 in benefits",
+        "I have no job but get tips",
+        "I don't work except seasonal work",
+        "I have no income from work but get roughly $800 from SSI",
+        "I don't know, I get around $800 from SSI each month",
+        "I have no job but get SSI",
+        "I have no income except SSI",
+        "I'm not working but receive benefits",
+    ],
+)
+async def test_guided_income_source_clarification_precedes_zero_income_fallbacks(
+    monkeypatch, phrase
+):
+    reply = "What current source, single dollar amount, and frequency should I record?"
+    llm, requests = _phone(monkeypatch, reply)
+    async with TextSession(
+        llm=llm, initial_node=_seeded_node(node_income_who_receives())
+    ) as session:
+        session.flow_manager.state.update(_state())
+        await session.start()
+        await session.send_user_turn("just me")
+        previous = copy.deepcopy(session.flow_manager.state["_income_interview"])
+        turn = await session.send_user_turn(phrase)
+
+    assert turn.current_node == "record_income_source"
+    assert turn.assistant_text == (reply,)
+    assert turn.state["_income_interview"] == previous
+    assert "income" not in turn.state
+    _assert_delegated(requests, "Do not choose an endpoint, midpoint, or rounding rule")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "phrase", ["I have no job", "I'm not working", "I have no income", "nothing"]
+)
+async def test_guided_income_source_simple_no_income_remains_deterministic(
+    monkeypatch, phrase
+):
+    llm, requests = _phone(monkeypatch, "Unexpected inference")
+    async with TextSession(
+        llm=llm, initial_node=_seeded_node(node_income_who_receives())
+    ) as session:
+        session.flow_manager.state.update(_state())
+        await session.start()
+        await session.send_user_turn("just me")
+        turn = await session.send_user_turn(phrase)
+
+    assert turn.current_node == "record_income_no_other"
+    assert turn.state["_income_interview"]["entries"] == []
+    assert turn.state["_income_interview"]["no_income_ids"] == ["person-1"]
+    assert requests == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "no job but about $800 a month from SSI",
+        "no work but sometimes $800 from SSI",
+        "no job but tips",
+        "no job but SSI",
+        "no income except SSI",
+    ],
+)
+async def test_guided_receivers_clarification_precedes_no_one_fallback(
+    monkeypatch, phrase
+):
+    reply = "Which household members currently receive income or benefits?"
+    llm, requests = _phone(monkeypatch, reply)
+    async with TextSession(
+        llm=llm, initial_node=_seeded_node(node_income_who_receives())
+    ) as session:
+        session.flow_manager.state.update(_state())
+        await session.start()
+        turn = await session.send_user_turn(phrase)
+
+    assert turn.current_node == "record_income_who_receives"
+    assert turn.assistant_text == (reply,)
+    assert "_income_interview" not in turn.state
+    assert "income" not in turn.state
+    _assert_delegated(requests, "income or benefits")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     ("phrase", "amount"),
     [
         ("I get eight fifty a month from work", 850),
@@ -257,6 +346,32 @@ async def test_guided_income_short_money_with_period_is_deterministic(
 
     assert turn.current_node == "record_income_more"
     assert turn.state["_income_interview"]["entries"][0]["amount"] == amount
+    assert requests == []
+
+
+@pytest.mark.asyncio
+async def test_guided_income_exact_benefit_packet_precedes_no_job_fallback(monkeypatch):
+    llm, requests = _phone(monkeypatch, "Unexpected inference")
+    async with TextSession(
+        llm=llm, initial_node=_seeded_node(node_income_who_receives())
+    ) as session:
+        session.flow_manager.state.update(_state())
+        await session.start()
+        await session.send_user_turn("just me")
+        turn = await session.send_user_turn(
+            "I have no job but get $800 a month from SSI"
+        )
+
+    assert turn.current_node == "record_income_more"
+    assert turn.state["_income_interview"]["entries"] == [
+        {
+            "person_id": "person-1",
+            "category": "SSI",
+            "amount": 800,
+            "period": "Monthly",
+        }
+    ]
+    assert turn.state["_income_interview"]["no_income_ids"] == []
     assert requests == []
 
 
@@ -602,6 +717,9 @@ async def test_guided_income_zero_for_different_person_is_not_assigned_to_curren
     [
         "change my job income to about $950 a month",
         "change my job income to between $950 and $1,200 a month",
+        "change my job income to $950 a month from tips",
+        "change my job income to $950 a month from seasonal work",
+        "remove my job income, I was laid off",
     ],
 )
 async def test_guided_income_qualified_correction_does_not_pick_an_exact_value(

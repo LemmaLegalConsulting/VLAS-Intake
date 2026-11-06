@@ -1756,6 +1756,24 @@ class PhoneLLMService(OpenAILLMService):
         )
 
     @classmethod
+    def _income_source_needs_clarification(cls, text: str) -> bool:
+        """Do not infer an exact amount or current source from qualified answers."""
+        return cls._income_amount_needs_clarification(text) or bool(
+            re.search(
+                r"\b(?:tips|under the table|seasonal|stopped working|laid off)\b",
+                cls._normalize_spoken_text(text),
+            )
+        )
+
+    @classmethod
+    def _income_zero_fallback_needs_clarification(cls, text: str) -> bool:
+        # A contrast can deny one source while affirming another. It cannot
+        # establish zero income, even when the positive source lacks an amount.
+        return cls._income_source_needs_clarification(text) or bool(
+            re.search(r"\b(?:but|except)\b", cls._normalize_spoken_text(text))
+        )
+
+    @classmethod
     def _amount_and_period(cls, text: str) -> tuple[int | None, str]:
         amount_match = re.search(r"(?<![\d,])\$?\s*(\d[\d,]*(?:\.\d+)?)", text)
         amount: int | None = None
@@ -1980,6 +1998,8 @@ class PhoneLLMService(OpenAILLMService):
                 return None
             return {"receivers": matched}
 
+        if cls._income_zero_fallback_needs_clarification(content):
+            return None
         if re.search(
             r"\b(?:no one|nobody|none|no income|no benefits|not receiving|"
             r"doesn\s*t receive|don\s*t receive|does not receive|do not receive)\b",
@@ -2033,10 +2053,7 @@ class PhoneLLMService(OpenAILLMService):
         if not cls._household_member_names(context):
             return None
         normalized = cls._normalize_spoken_text(content)
-        if cls._income_amount_needs_clarification(content) or re.search(
-            r"\b(?:tips|under the table|seasonal|stopped working|laid off)\b",
-            normalized,
-        ):
+        if cls._income_source_needs_clarification(content):
             # No approved conversion from a range, bound, or variable amount to
             # the single whole-dollar value. Let the model ask for clarification.
             return None
@@ -2093,7 +2110,7 @@ class PhoneLLMService(OpenAILLMService):
         else:
             return None
         previous_answer = cls._previous_caller_message(context) or ""
-        if cls._income_amount_needs_clarification(previous_answer):
+        if cls._income_source_needs_clarification(previous_answer):
             return None
         amount, period = cls._amount_and_period(previous_answer)
         packet: dict[str, Any] = {"category": category}
@@ -2128,7 +2145,7 @@ class PhoneLLMService(OpenAILLMService):
         if not records:
             return None
         normalized = cls._normalize_spoken_text(content)
-        if cls._income_amount_needs_clarification(content):
+        if cls._income_source_needs_clarification(content):
             return None
         if re.search(r"\bchild support (?:is )?for\b", normalized):
             # A beneficiary is not necessarily the person receiving the payment.
@@ -3145,12 +3162,18 @@ class PhoneLLMService(OpenAILLMService):
                 context, "record_income_source"
             )
         ):
+            # Packet rejection must not fall through to zero/unknown-income
+            # fallbacks or reuse a prior Social Security amount.
+            if self._income_source_needs_clarification(user_content):
+                return None
             clarification = self._social_security_clarification(context, user_content)
             if clarification is not None:
                 return "record_income_source", clarification
             packet = self._income_packet_value(context, user_content)
             if packet is not None and "amount" in packet:
                 return "record_income_source", packet
+            if self._income_zero_fallback_needs_clarification(user_content):
+                return None
             normalized = self._normalize_spoken_text(user_content)
             if re.search(
                 r"\b(?:no income|no money|doesn\s*t work|does not work|unemployed|"

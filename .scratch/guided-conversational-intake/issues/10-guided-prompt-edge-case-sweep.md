@@ -144,3 +144,57 @@ assert that an untested live model will follow those instructions.
 - Remaining decisions: ticket 05 checkpoint controls; new ticket 13 qualified/
   variable amounts; new ticket 14 child-support recipient moves. Independent
   review is required before acceptance/cherry-pick.
+
+### 2026-11-06 — Independent-review P1/P2 corrections
+
+Fixed the accepted review findings on `refactor-cleanup-pc1100` from `0770cad`.
+Status remains `needs-info`: no live PhoneLLM check, call, deployment, or external
+inference request was performed. The ticket's live and interaction gates above
+remain open; scripted inference proves plumbing, not model accuracy.
+
+- P1 reproduction: the public `TextSession`/real `PhoneLLMService` replay for
+  "I have no job but get about $800 a month from SSI." dispatched zero income
+  because packet rejection fell through to the `no job` fallback. Shared
+  amount/current-source clarification exclusions now precede **all** source
+  fallbacks, including prior Social Security amount reuse and unknown-income
+  recording. The adjacent recipient zero fallback and correction parser use
+  the same exclusions rather than silently zeroing or inventing an amount.
+- Approved adjacent data-loss prevention: a contrasted answer without a usable
+  numeric packet ("I have no job but get SSI", "no income except SSI") delegates
+  before zero/unknown fallbacks. Exact positive numeric packets still take
+  precedence; simple no-income answers and receiver identification such as
+  "nobody gets anything except me" remain deterministic. This adds no amount
+  normalization or eligibility policy.
+- Added 23 public replay cases in `tests/test_guided_prompt_edge_cases.py`:
+  source/recipient zero-fallback bypasses, variable benefits/tips/seasonal work,
+  qualified corrections, simple no-income preservation, and exact SSI packets.
+  Delegation checks assert the actual scripted inference request, clarification
+  delivered to the caller, unchanged interview draft, and no committed income.
+- P2: stack-extension guidance in `docs/phonellm-hardening-plan.md` now points
+  to shared tag detection in `src/intake_bot/tool_markup.py` and
+  `PhoneLLMService._parse_streamed_tool_call`, not removed `_MARKUP_MARKERS`.
+
+Validation (offline only):
+
+- Initial red: `uv run pytest tests/test_guided_prompt_edge_cases.py -q -k
+  'clarification_precedes or simple_no_income or qualified_correction'`:
+  **12 failed, 7 passed, 68 deselected** before the fix; the identical green
+  slice then **19 passed, 68 deselected**.
+- Added contrasted-answer red: `uv run pytest tests/test_guided_prompt_edge_cases.py
+  -q -k 'clarification_precedes or simple_no_income or qualified_correction or
+  exact_benefit_packet or unambiguous_groups'`: **5 failed, 22 passed,
+  66 deselected**; identical final slice **27 passed, 66 deselected**.
+- `uv run pytest tests/test_guided_prompt_edge_cases.py
+  tests/test_guided_income_flow.py tests/test_text_pipeline.py -q`:
+  **257 passed**, three upstream warnings.
+- Scoped `uv run ruff check` and `uv run ruff format --check` passed after
+  formatting one new test call. `mise run check:pyrefly`: **0 errors**.
+- Final `mise run check`: tombi lint/format clean (five files), Ruff lint and
+  format clean (105 files), pyrefly **0 errors**; **1130 passed, 1 xfailed,
+  17 warnings** in 42.40 seconds. The existing upstream-drain xfail remains.
+- Logs: `/tmp/vlas-review-20261106/p1-red.txt`, `p1-green.txt`,
+  `p1-contrast-red.txt`, `p1-contrast-green.txt`, `p1-focused.txt`, and
+  `p1-mise-check.txt`.
+- The unrelated pre-existing noqa removals in `src/intake_bot/nodes/validator.py`
+  and `tests/test_deployment_layout.py` were preserved unchanged and excluded
+  from the scoped commit. Independent re-review remains required.
