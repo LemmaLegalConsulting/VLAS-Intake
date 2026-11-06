@@ -163,8 +163,31 @@ Negative/partial checks are retained rather than reported as passes:
   expected ticket-02 type error. No full-suite result is claimed from that
   attempt. Commits subsequently bypassed that auto-formatting/full-suite hook
   with explicit focused validation, protecting the unrelated dirty files.
-- **`mise run check` / full pytest suite and independent integrated review are
-  parent-owned gates and were not completed in this implementation pass.**
+- At upgrade-lane completion, the full suite and independent integrated review
+  were still pending; their subsequent results are recorded below.
+
+## Integrated validation and independent review (2026-11-06)
+
+All four implementation lanes were integrated onto `refactor-cleanup-pc1100`.
+The final code reviewed is `fee740d`, based on `58c387d`.
+
+- `mise run check` passed: tombi lint/format (5 files), Ruff lint/format
+  (105 files), pyrefly (0 errors), and **1130 passed, 1 xfailed, 17 warnings
+  in 42.40s**. The expected failure reproduces the upstream already-draining
+  `EndFrame` shutdown limitation documented in the shutdown ticket; it is not
+  evidence of a complete shutdown fix. Warnings originate in upstream packages.
+- `uv lock --check`, `git diff --check`, and the committed-range whitespace
+  check passed. The final correction commit's normal pre-commit hook passed.
+- **Standards review:** two actionable findings (income clarification falling
+  through to zero income, and stale sanitizer extension guidance) were fixed
+  in `fee740d`. Independent re-review verified both fixes and found no remaining
+  issues in the corrections.
+- **Spec review:** no additional actionable defects; disclosed live acceptance
+  and policy decisions remain open. Scripted streams are not live-model or
+  voice-quality evidence.
+- The supplied dependency/lock upgrade was incorporated. The two unrelated
+  pre-existing `noqa` removals in `validator.py` and `test_deployment_layout.py`
+  remain unstaged and are excluded from all implementation commits.
 
 ## Remaining manual gates
 

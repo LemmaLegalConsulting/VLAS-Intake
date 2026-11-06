@@ -197,4 +197,8 @@ Validation (offline only):
   `p1-mise-check.txt`.
 - The unrelated pre-existing noqa removals in `src/intake_bot/nodes/validator.py`
   and `tests/test_deployment_layout.py` were preserved unchanged and excluded
-  from the scoped commit. Independent re-review remains required.
+  from the scoped commit.
+- Independent re-review of `fee740d` verified both accepted findings fixed,
+  found no introduced data-loss/fallthrough regression, and approved the
+  corrections. The live and human-decision gates remain unchanged; this
+  ticket is not fully resolved.

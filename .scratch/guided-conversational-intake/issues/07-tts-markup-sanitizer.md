@@ -76,6 +76,11 @@ paths.
   The portability extension point for tag names is now `tool_markup.py` rather
   than the removed private `_MARKUP_MARKERS` tuple; the recovery parser remains
   `PhoneLLMService._parse_streamed_tool_call`.
-- **Pending human/reviewer gate:** independent review and a controlled live
-  malformed-call check with the deployed model/TTS stack. No live calls,
-  deployment, push, secrets access, or production measurements were performed.
+- **Pending human gate:** a controlled live malformed-call check with the
+  deployed model/TTS stack. No live calls, deployment, push, secrets access,
+  or production measurements were performed.
+- Integrated independent Standards/Spec review found no sanitizer blocker;
+  stale extension guidance was corrected in `fee740d` and independently
+  re-reviewed. Final integrated `mise run check`: **1130 passed, 1 xfailed**
+  (the expected failure is the separately documented upstream shutdown drain).
+  See `docs/pipecat-1.15.0-review.md` for final validation and review results.
