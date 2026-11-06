@@ -281,6 +281,7 @@ def create_app(_env: str | None = None) -> FastAPI:
             user_idle_timeout_secs=user_idle_timeout_secs,
             strict_user_muting=strict_user_muting,
             guided_intake=guided_intake,
+            cancel_on_disconnect=True,
         )
 
     return app

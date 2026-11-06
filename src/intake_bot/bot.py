@@ -4111,9 +4111,13 @@ async def run_bot(
     user_idle_timeout_secs: float | None = None,
     strict_user_muting: bool = False,
     guided_intake: bool | None = None,
+    cancel_on_disconnect: bool = False,
 ):
     """
     Main function to set up and run the VLAS intake bot.
+
+    Local WebSocket sessions opt into cancellation on disconnect because there
+    is no peer left to consume queued output. Other transports keep draining.
     """
     with ExitStack() as exit_stack:
         exit_stack.enter_context(call_logging_context(call_id))
@@ -4370,7 +4374,13 @@ async def run_bot(
             initialization_task = getattr(flow_manager, "_initialization_task", None)
             if initialization_task is not None and not initialization_task.done():
                 initialization_task.cancel()
-            await worker.stop_when_done()
+            if cancel_on_disconnect:
+                # A closed local WebSocket has no listener for queued output.
+                # EndFrame can wait forever behind a stalled provider request;
+                # CancelFrame interrupts processing and tears down the services.
+                await worker.cancel(reason="WebSocket client disconnected")
+            else:
+                await worker.stop_when_done()
 
         @transport.event_handler("on_session_timeout")
         async def handle_timeout(transport, participant):
@@ -4451,15 +4461,22 @@ async def run_bot(
                         ]
                     )
 
-        if ev_is_true("ENABLE_TAIL_RUNNER"):
-            from pipecat_tail.runner import TailRunner
+        try:
+            if ev_is_true("ENABLE_TAIL_RUNNER"):
+                from pipecat_tail.runner import TailRunner
 
-            runner = TailRunner(handle_sigint=handle_sigint, force_gc=True)
-            await cast(Any, runner).run()
-        else:
-            runner = WorkerRunner(handle_sigint=handle_sigint, force_gc=True)
-            await runner.add_workers(worker)
-            await runner.run()
+                runner = TailRunner(handle_sigint=handle_sigint, force_gc=True)
+                await cast(Any, runner).run()
+            else:
+                runner = WorkerRunner(handle_sigint=handle_sigint, force_gc=True)
+                await runner.add_workers(worker)
+                await runner.run()
+        finally:
+            initialization_task = getattr(flow_manager, "_initialization_task", None)
+            if initialization_task is not None:
+                if not initialization_task.done():
+                    initialization_task.cancel()
+                await asyncio.gather(initialization_task, return_exceptions=True)
 
 
 if __name__ == "__main__":
