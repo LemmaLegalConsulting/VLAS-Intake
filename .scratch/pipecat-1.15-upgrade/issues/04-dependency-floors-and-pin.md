@@ -1,6 +1,6 @@
 # Align dependency floors and cap the Pipecat range
 
-Status: ready-for-agent
+Status: resolved
 
 ## Context
 
@@ -66,3 +66,25 @@ should track the same range so the extras cannot resolve to different versions.
 - `uv tree --depth 1 | grep pipecat` shows every `pipecat-ai` entry resolving to
   a single 1.15.x version.
 - `uv run pytest -q` still green.
+
+## Results
+
+- Main and dev Pipecat requirements now both use `>=1.15.0,<2`; direct aiohttp
+  floor is `>=3.14.4`. Tooling/provider floors and Dockerfile are unchanged.
+- `uv lock` and `uv lock --check` — **passed**, 137 packages. A TOML comparison
+  of `(name, version, source)` against the preceding commit confirms all package
+  resolutions unchanged; the lock diff contains only the three range metadata
+  edits. The large 1.11-to-1.15 prerequisite lock update was included in 01/02.
+- Clean-cache production dependency install — **passed** on macOS/arm64,
+  Python 3.12: `UV_PROJECT_ENVIRONMENT="$CLEAN_INSTALL_ROOT/venv" uv sync
+  --locked --no-dev --cache-dir "$CLEAN_INSTALL_ROOT/cache"`, with both paths
+  initially absent beneath a new `mktemp -d` directory. Installed metadata:
+  **pipecat-ai=1.15.0, aiohttp=3.14.5**. Isolated environment/cache removed
+  afterward; development environment was not pruned. This is not a Docker or
+  Linux image-build validation.
+- `uv tree --depth 1 | grep pipecat` — both main and dev entries **v1.15.0**.
+- `uv run pyrefly check` — **0 errors**.
+- `uv run pytest -q tests/test_flux_settings.py tests/test_turn_strategies.py
+  tests/test_text_pipeline.py tests/test_text_client.py` — **88 passed**,
+  3 upstream warnings.
+- `tombi lint`, `tombi format --check`, focused Ruff — passed.
