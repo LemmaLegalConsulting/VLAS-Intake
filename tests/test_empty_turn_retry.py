@@ -1,6 +1,18 @@
-from pipecat.frames.frames import EndFrame, TTSSpeakFrame
+import asyncio
 
-from intake_bot.bot import IdleRetryHandler
+import pytest
+from pipecat.frames.frames import (
+    BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
+    EndFrame,
+    TranscriptionFrame,
+    TTSSpeakFrame,
+    UserStartedSpeakingFrame,
+    UserStoppedSpeakingFrame,
+)
+from pipecat.tests.utils import SleepFrame, run_test
+
+from intake_bot.bot import IdleRetryHandler, build_context_aggregator
 from intake_bot.utils.node_prompts import NodePrompts
 
 
@@ -72,3 +84,50 @@ def test_empty_turn_handler_separate_from_idle():
     assert idle_frames[0].text == NodePrompts().get_spoken_prompt(
         "idle_retry_first", "English"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("strict_user_muting", [False, True])
+async def test_shared_aggregator_reports_turns_once_and_respects_strict_muting(
+    strict_user_muting,
+):
+    aggregator = build_context_aggregator(
+        user_idle_timeout_secs=0,
+        external_turn_stop_timeout_secs=0.01,
+        strict_user_muting=strict_user_muting,
+    )
+    started = []
+    stopped = []
+
+    @aggregator.user().event_handler("on_user_turn_started")
+    async def on_user_turn_started(aggregator, strategy):
+        started.append(strategy)
+
+    @aggregator.user().event_handler("on_user_turn_stopped")
+    async def on_user_turn_stopped(aggregator, strategy, message):
+        stopped.append(message.content)
+
+    await asyncio.wait_for(
+        run_test(
+            aggregator.user(),
+            frames_to_send=[
+                BotStartedSpeakingFrame(),
+                UserStartedSpeakingFrame(),
+                TranscriptionFrame(text="During reply", user_id="caller", timestamp=""),
+                UserStoppedSpeakingFrame(),
+                SleepFrame(sleep=0.05),
+                BotStoppedSpeakingFrame(),
+                UserStartedSpeakingFrame(),
+                TranscriptionFrame(text="After reply", user_id="caller", timestamp=""),
+                UserStoppedSpeakingFrame(),
+                SleepFrame(sleep=0.05),
+            ],
+        ),
+        timeout=5,
+    )
+
+    expected = (
+        ["After reply"] if strict_user_muting else ["During reply", "After reply"]
+    )
+    assert stopped == expected
+    assert len(started) == len(expected)

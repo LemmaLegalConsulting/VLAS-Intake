@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
-from pipecat.flows.types import FlowsDirectFunctionWrapper
+from pipecat.flows.types import FlowsDirectFunctionWrapper, FlowsFunctionSchema
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.services.openai.llm import OpenAILLMService
 
@@ -146,6 +146,67 @@ async def test_text_session_runs_flow_function_and_returns_next_prompt():
     assert turn.current_node is not None
     assert turn.assistant_text
     assert "record_service_area" in llm.calls[0].tool_names
+
+
+@pytest.mark.asyncio
+async def test_text_session_rebinds_same_tool_name_after_node_transition():
+    async def second_handler(args, flow_manager):
+        flow_manager.state["handled_by"].append("second")
+        return {"status": "success"}
+
+    second_node = {
+        "name": "second",
+        "task_messages": [{"role": "system", "content": "Record the next value."}],
+        "functions": [
+            FlowsFunctionSchema(
+                name="record_value",
+                description="Record a value.",
+                properties={},
+                required=[],
+                handler=second_handler,
+            )
+        ],
+    }
+
+    async def first_handler(args, flow_manager):
+        flow_manager.state["handled_by"] = ["first"]
+        return {"status": "success"}, second_node
+
+    first_node = {
+        "name": "first",
+        "respond_immediately": False,
+        "task_messages": [{"role": "system", "content": "Record a value."}],
+        "functions": [
+            FlowsFunctionSchema(
+                name="record_value",
+                description="Record a value.",
+                properties={},
+                required=[],
+                handler=first_handler,
+            )
+        ],
+    }
+    llm = ScriptedLLMService(
+        [
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall(name="record_value", arguments={})
+            ),
+            ScriptedLLMResponse(text="What is the next value?"),
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall(name="record_value", arguments={})
+            ),
+            ScriptedLLMResponse(text="Both values recorded."),
+        ]
+    )
+
+    async with TextSession(llm=llm, initial_node=first_node) as session:
+        await session.start()
+        first_turn = await session.send_user_turn("First value")
+        second_turn = await session.send_user_turn("Second value")
+
+    assert first_turn.current_node == "second"
+    assert second_turn.state["handled_by"] == ["first", "second"]
+    assert second_turn.assistant_text == ("Both values recorded.",)
 
 
 @pytest.mark.asyncio

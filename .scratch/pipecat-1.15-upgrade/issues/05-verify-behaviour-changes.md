@@ -1,6 +1,6 @@
 # Verify the Pipecat 1.15 behaviour changes on the live path
 
-Status: ready-for-agent
+Status: needs-info
 
 ## Context
 
@@ -51,10 +51,12 @@ and `on_pipeline_started` fires at the end of setup as before.
   permanent error naming the setting, which is a better log line but a hard
   stop.
 - TTS becomes **unusable** after a refused connection
-  ([PR #6248](https://github.com/pipecat-ai/pipecat/pull/6248)), which is what
-  makes the `ServiceSwitcher` at `bot.py:4138` fail over from English Flux TTS
-  to Spanish `DeepgramTTSService`. Verify a refused English connection actually
-  fails over rather than going silent.
+  ([PR #6248](https://github.com/pipecat-ai/pipecat/pull/6248)). **Correction from
+  verification:** `run_bot` uses the default manual `ServiceSwitcher`, so an
+  English refusal does **not** automatically select Spanish. The intended
+  failure/language policy must be decided in
+  [finding 07](07-tts-refusal-fallback-policy.md) before claiming error failover.
+  Keep manual language selection distinct from provider-error recovery.
 - `numerals` updates now go over the live connection instead of a reconnect.
 - `ServiceSwitcher` forwards `ServiceMetadataFrame` to inactive services
   (v1.15.0, [PR #6365](https://github.com/pipecat-ai/pipecat/pull/6365)) and TTS
@@ -113,4 +115,126 @@ this should keep working unchanged.
 
 ## Results
 
-_(fill in during verification)_
+**Offline verification complete; live acceptance is pending.** No deployment,
+provider connection, Daily/PSTN call, websocket text/audio session, or browser
+session was performed. The task explicitly limited this pass to offline work.
+Do not close this ticket until the live gates below are observed.
+
+### 1. Pipeline start ordering — offline pass, setup/live teardown pending
+
+- Existing `tests/test_bot_idle.py::test_schedule_flow_initialization_waits_for_pipeline_start`
+  confirms initialization waits on the stable readiness event; the corresponding
+  outside-callback test also passes. `run_bot.mark_pipeline_ready` sets that
+  event from `on_pipeline_started`, not the earlier transport callback.
+- `StateContextFlowManager._set_node` clears the context barrier;
+  `_update_llm_context` sets it in `finally`. The text-session context-barrier
+  regression (`test_phone_llm_waits_for_node_context_before_processing_turn`)
+  and initial/transition prompt regressions pass. The successful startup path
+  is guarded; this does not prove every early setup/validation failure can
+  release the barrier or cancel its waiter.
+- Static review of locked `PipelineWorker._cancel`, `_watch_pipeline_setup`,
+  `_wait_for_pipeline_start`, and `_cleanup` confirms pre-start cancellation
+  relies on cleanup, not a delivered CancelFrame. `run_bot` cancels its separate
+  initialization task on client disconnect, but installs no setup-failure
+  cancellation hook for it. No shutdown fix was made.
+- Read the existing [shutdown report](../../ws-shutdown-hang/issues/01-uvicorn-shutdown-hangs-with-active-ws-session.md).
+  Before/after reproduction **not run**; no claim that start-order/send-timeout
+  changes fix that hang. An authorized setup-timeout/cancellation and active-WS
+  shutdown check is still required.
+
+### 2. Turn-end semantics — offline pass, in-flight reply/barge-in pending
+
+- `tests/test_turn_strategies.py` exercises once-only upstream decisions,
+  transcript timeout reconsideration, repeat stop signals, and a new turn.
+  Disabling upstream dedup makes both tests fail (see ticket 02).
+- Added `test_shared_aggregator_reports_turns_once_and_respects_strict_muting`
+  in `tests/test_empty_turn_retry.py`: a real shared aggregator/worker emits
+  exactly one start and stop per accepted turn; strict muting suppresses a
+  transcript during bot speech and accepts the next turn afterward. Both mute
+  modes pass. Existing idle/empty-turn retry regressions also pass.
+- This synthetic bot-speaking sequence is **not** an actual cancellation of an
+  in-flight LLM response or mid-sentence TTS barge-in. The live TTSStoppedFrame
+  collector and `_queue_tts_frame_and_wait` still need interruption validation;
+  the waiter has no independent timeout. No resumed-event handler was added.
+
+### 3. Deepgram Flux STT/TTS — offline/static checks, policy finding open
+
+- Existing Flux settings tests pass for normal and `ws-test-*` defaults,
+  overrides, and the valid 0.5–1.0 EOT threshold range. `run_bot` applies these
+  via `DEEPGRAM_FLUX_*`; `DEEPGRAM_STT_MODEL` and `DEEPGRAM_STT_TTFS_P99_LATENCY`
+  configure the model and latency hint. No new tuning or `numerals` override.
+- Locked `flux/stt.py:_receive_messages` ends a cut-short turn in `finally`
+  when not intentionally disconnecting; `run_stt` drops audio while inactive
+  rather than blocking on reconnect. `flux/stt_base.py` sends live configuration
+  updates including `numerals`. Provider settings rejection, reconnect, partial
+  transcript delivery, and numerals acknowledgement are **not live-verified**.
+- **Finding:** default manual switching is not automatic error failover. See
+  [07](07-tts-refusal-fallback-policy.md); no cross-language recovery policy was
+  introduced. New `tests/test_service_switcher.py` verifies manual English/
+  Spanish routing and no switch on a simulated unusable-provider error.
+- The same file verifies LLM metadata reaches both active/inactive provider
+  stubs, with only one downstream copy. Static review: `run_bot` leaves
+  `PipelineParams.enable_expressive_conversation=False`; `LLMService.process_frame`
+  only composes TTS-expression instructions when that opt-in is enabled.
+  Real-provider prompt/metadata behavior remains a live inspection gate.
+
+### 4. Websocket timeout — offline/static checks, sessions pending
+
+- `tests/test_server.py`, `tests/test_text_client.py`, and
+  `tests/test_turn_detection.py` pass with network-blocking fixtures.
+- Locked `WebsocketService` defaults to `ws_send_timeout=5.0`, using
+  `_BoundedConnection.send` to abort a stalled provider connection and raise
+  `ConnectionClosedError`. Flux STT/TTS open through `_websocket_connect`.
+- Scope correction: `FastAPIWebsocketTransport` is not a `WebsocketService`;
+  its client-facing sends call ASGI `send_bytes`/`send_text` directly, so the
+  provider's five-second send bound must **not** be claimed for `/ws` output.
+  It has a separate bounded close-handshake implementation.
+- No `ws-test-*` text/audio sessions or churn/log comparison were run, and the
+  existing shutdown reproduction remains unverified by this upgrade.
+
+### 5. Sentence aggregation/VAD — static only, listening/tuning pending
+
+- Locked sentence aggregation uses sentencex, and Silero loads the bundled
+  `silero_vad.onnx` (upgrade release documents v6.2). No audio/model inference
+  or English/Spanish listening was performed.
+- `run_bot` still defaults to external stop **0.2 s**, idle **15 s**, normal
+  Flux EOT **0.6 / 800 ms**; websocket Flux defaults remain **0.5 / 1500 ms**.
+  Offline settings/timeout regressions pass. These do not establish perceptual
+  timing or Spanish sentence-boundary equivalence; no tuning was changed.
+
+### 6. Per-node rebinding — offline pass
+
+- Added `tests/test_text_pipeline.py::test_text_session_rebinds_same_tool_name_after_node_transition`.
+  A real StateContextFlowManager/text pipeline advertises the same tool name
+  with different handlers in successive nodes. Calling it after transition
+  records `handled_by == ["first", "second"]`, not the old handler. No live LLM
+  or provider is involved. Existing PhoneLLM active-tool/context tests pass.
+
+### 7. RTVI client compatibility — static only, browser pending
+
+- Dist bundle still embeds `@pipecat-ai/client-js` **1.12.0** and the
+  `botTtsText`/`userTranscript` event names. Current source callbacks use
+  `onUserTranscript` and `onBotTranscript` (`client/typescript/src/app.ts`).
+- Locked RTVI observer/models still define/send legacy text/transcription
+  channels as well as new output messages. No browser was loaded, so actual
+  callback delivery, protocol negotiation, and transcript display remain
+  **pending**. The bundled client was not upgraded.
+
+### Commands and boundaries
+
+- `uv run pytest -q -W default tests/test_server.py tests/test_bot_idle.py
+  tests/test_empty_turn_retry.py tests/test_turn_strategies.py
+  tests/test_flux_settings.py tests/test_turn_detection.py
+  tests/test_service_switcher.py tests/test_text_pipeline.py
+  tests/test_text_client.py tests/test_nodes_nodes.py tests/test_utils_ev.py`
+  — **379 passed, 7 upstream warnings**. No project-owned deprecation.
+- `uv run pyrefly check` — **0 errors**. Focused Ruff lint/format and
+  `tombi lint` / `tombi format --check` pass.
+- An initial invocation with `test_turn_detection.py` collected before
+  `test_server.py` failed collection: client import calls `logger.remove()`,
+  then server import calls `logger.remove(0)` on a missing handler. These
+  import-time calls predate this upgrade. Server-first (as in normal suite
+  ordering) passes; unrelated logging code was not changed.
+- Full-suite/integrated review belongs to the parent. The exact warning
+  inventory and remaining manual gates are recorded in the
+  [1.15 review](../../../docs/pipecat-1.15.0-review.md).

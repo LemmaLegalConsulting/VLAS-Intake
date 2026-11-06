@@ -78,8 +78,10 @@ the entries that touch APIs or behaviour this repository uses are listed.
   partial turn instead of losing it** ([PR #6219](https://github.com/pipecat-ai/pipecat/pull/6219));
   **`DeepgramFluxTTSService` becomes unusable after a refused connection**
   ([PR #6248](https://github.com/pipecat-ai/pipecat/pull/6248)) instead of
-  retrying forever — this is the path that makes the `ServiceSwitcher` failover
-  in `bot.py` actually work.
+  retrying forever. **Verification correction:** this only enables automatic
+  fallback when a failover strategy is explicitly configured. `bot.py` uses
+  the default manual/language-select strategy, not automatic failover; see
+  [finding 07](issues/07-tts-refusal-fallback-policy.md).
 - **v1.15.0 — `ServiceSwitcher` forwards `ServiceMetadataFrame` to inactive
   services** ([PR #6365](https://github.com/pipecat-ai/pipecat/pull/6365)), and
   TTS metadata now drives an LLM expression instruction
