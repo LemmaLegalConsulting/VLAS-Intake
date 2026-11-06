@@ -250,7 +250,7 @@ class IntakeValidator:
         ]
         for fmt in formats:
             try:
-                dob = datetime.strptime(cleaned, fmt)  # noqa: DTZ007 - civil date
+                dob = datetime.strptime(cleaned, fmt)
                 if dob.date() >= datetime.now(tz=UTC).astimezone().date():
                     return False, ""
                 return True, dob.strftime("%Y-%m-%d")

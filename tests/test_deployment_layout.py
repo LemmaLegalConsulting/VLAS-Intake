@@ -229,7 +229,7 @@ def test_federal_poverty_scale_via_production_loader():
 
     from datetime import date
 
-    today = date.today()  # noqa: DTZ011 - policy uses the local calendar date
+    today = date.today()
     year = int(data["poverty_level_update_year"])
     assert year >= today.year, (
         f"Poverty scale year {year} is behind {today.year}. "
