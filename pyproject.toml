@@ -57,9 +57,6 @@
     ]
 
 [tool.pytest.ini_options]
-    filterwarnings   = [
-        "ignore::DeprecationWarning:pipecat",
-    ]
     minversion       = "8.0"
     pythonpath       = [
         "src",

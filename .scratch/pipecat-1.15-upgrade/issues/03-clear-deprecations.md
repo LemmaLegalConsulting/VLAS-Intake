@@ -1,6 +1,6 @@
 # Clear the project-owned Pipecat deprecations
 
-Status: ready-for-agent
+Status: resolved
 
 ## Context
 
@@ -64,3 +64,21 @@ Current warnings, from `uv run pytest -q` (6 total, 3 ours):
 - `grep -rn "adapters.schemas\|filter_incomplete_user_turns\|user_turn_completion_config" src tests`
   returns nothing.
 - The remaining warnings are only the three upstream ones listed above.
+
+## Results
+
+- Migrated adapter imports and left the deprecated LLM settings unset.
+- Chosen warning policy: removed the blanket Pipecat `filterwarnings` ignore;
+  no new ignores. Retain upstream diagnostics as upgrade signals.
+- `uv run pytest -q -W default tests/test_text_pipeline.py tests/test_text_client.py
+  tests/test_server.py` — **116 passed**, 3 warnings: upstream `audioop`,
+  `AudioContextTTSService`, and the built-in one-argument end action. No warning
+  originates in project source/tests. `websockets.legacy` remains an accepted
+  upstream diagnostic but was not exercised in this subset.
+- **Evidence differs from the original three-category expectation:** removing
+  the blanket ignore also reveals `audioop` at `pipecat/audio/utils.py:14` on
+  Python 3.12. This is upstream, not silenced or changed locally. pytest-asyncio
+  emits its pre-existing unset-loop-scope advisory before the summary as well.
+- `uv run pyrefly check` — **0 errors**; `tombi lint` and focused Ruff passed.
+- Source-only grep for old adapter paths/deprecated settings: no matches.
+- Full-suite warning inventory remains a parent integration gate.

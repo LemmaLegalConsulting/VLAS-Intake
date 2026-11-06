@@ -91,8 +91,6 @@ class ScriptedLLMService(LLMService):
                 frequency_penalty=None,
                 presence_penalty=None,
                 seed=None,
-                filter_incomplete_user_turns=None,
-                user_turn_completion_config=None,
             )
         )
         self._responses = deque(responses)
