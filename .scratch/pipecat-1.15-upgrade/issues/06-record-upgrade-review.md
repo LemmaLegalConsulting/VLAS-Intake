@@ -1,6 +1,6 @@
 # Record the 1.15 upgrade review and the 2.0 horizon
 
-Status: ready-for-agent
+Status: resolved
 
 ## Context
 
@@ -49,3 +49,19 @@ which is now stale in two ways (the suite is 937 tests, and the release is
   run with their output.
 - A reader can tell, from the repository alone, which pipecat release is
   supported, what is deprecated, and when the next breaking upgrade is due.
+
+## Results
+
+- Added [the 1.15 review](../../../docs/pipecat-1.15.0-review.md), recording the
+  actual lock/install/static/focused-test evidence, accepted upstream warnings,
+  dependency cap, source migrations, negative checks, and pending manual gates.
+- Replaced the 1.11 review with a single-line pointer, not a second overlapping
+  compatibility claim.
+- The 2.0 horizon distinguishes already-migrated local APIs from framework and
+  bundled-client compatibility work still to recheck.
+- Ticket 05 remains `needs-info` (offline verification complete; no live call,
+  websocket audio/text, or browser validation). Finding 07 is `ready-for-human`
+  for the error-fallback/language policy; default manual switching is unchanged.
+- Documentation was checked against the installed 1.15.0 source, current local
+  code and recorded command output. Full-suite/integrated review remains a
+  parent-owned gate, not a result fabricated in this review.

@@ -1,6 +1,14 @@
 # Pipecat 1.11 → 1.15 upgrade
 
-Status: ready-for-agent
+Status: needs-info
+
+## Implementation disposition
+
+Tickets 01–04 and 06 are resolved. Ticket 05 has offline evidence for every
+checklist item but remains `needs-info` for authorized live acceptance. Finding
+[07](issues/07-tts-refusal-fallback-policy.md) is `ready-for-human`: the existing
+manual language selector is not automatic provider-error failover. See the
+[current review](../../docs/pipecat-1.15.0-review.md) for exact evidence and gates.
 
 ## Context
 
@@ -179,4 +187,4 @@ verification the test suite cannot cover; 06 records the outcome.
   (`src/intake_bot/nodes/validator.py:253`,
   `tests/test_deployment_layout.py:232`). Neither rule (`DTZ`) is enabled in
   `[tool.ruff.lint]`, so both are harmless, but they do not belong in this
-  change; revert or split them out.
+  change; they were left untouched and outside the upgrade commits.
