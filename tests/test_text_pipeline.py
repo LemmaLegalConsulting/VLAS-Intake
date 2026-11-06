@@ -4,10 +4,17 @@ from dataclasses import dataclass
 from typing import Any
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
+from openai import AsyncOpenAI
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 from pipecat.flows.types import FlowsDirectFunctionWrapper, FlowsFunctionSchema
+from pipecat.frames.frames import (
+    LLMFullResponseEndFrame,
+    LLMFullResponseStartFrame,
+    LLMTextFrame,
+)
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.services.openai.llm import OpenAILLMService
 
@@ -1325,33 +1332,63 @@ async def test_phone_llm_holds_back_tool_call_markup_from_tts(monkeypatch):
     )
 
     assert pushed == ["I have that as "]
-    assert llm._markup_buffer.startswith("<|tool_call>")
 
 
 @pytest.mark.asyncio
-async def test_phone_llm_dispatches_recovered_markup_tool_call(monkeypatch):
+@pytest.mark.parametrize("split", range(1, 20))
+@pytest.mark.parametrize(
+    "text",
+    [
+        (
+            "<|tool_call>call:record_assets_presence"
+            "{has_countable_assets:False}<tool_call|>"
+        ),
+        (
+            "<function=record_assets_presence>"
+            "<parameter=has_countable_assets>false</parameter></function>"
+        ),
+        (
+            '<tool_call>{"name":"record_assets_presence",'
+            '"arguments":{"has_countable_assets":false}}</tool_call>'
+        ),
+    ],
+)
+async def test_phone_llm_dispatches_recovered_markup_tool_call(
+    monkeypatch, split, text
+):
     llm = PhoneLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
     context = _markup_context("record_assets_presence")
     llm.run_function_calls = AsyncMock()
 
     async def fake_process(self, ctx):
-        await self._push_llm_text(
-            "<|tool_call>call:record_assets_presence"
-            "{has_countable_assets:False}<tool_call|>"
-        )
+        await self._push_llm_text(text[:split])
+        await self._push_llm_text(text[split:])
 
     monkeypatch.setattr(OpenAILLMService, "_process_context", fake_process)
-    monkeypatch.setattr(OpenAILLMService, "_push_llm_text", AsyncMock())
+    pushed = AsyncMock()
+    monkeypatch.setattr(OpenAILLMService, "_push_llm_text", pushed)
 
     await llm._process_context_with_markup_fallback(context)
 
     function_call = llm.run_function_calls.await_args.args[0][0]
     assert function_call.function_name == "record_assets_presence"
     assert function_call.arguments == {"has_countable_assets": False}
+    pushed.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_phone_llm_replaces_unparseable_markup_with_repair(monkeypatch):
+@pytest.mark.parametrize(
+    "markup",
+    [
+        "<tool_call>not a real call",
+        "<|tool_call>not a real call<tool_call|>",
+        "<function=unknown>not a real call</function>",
+        "<function_call invalid>not a real call</function_call>",
+        "<tool_ca",
+        '<tool_call>{"name":"inactive","arguments":{"value":1}}</tool_call>',
+    ],
+)
+async def test_phone_llm_replaces_unparseable_markup_with_repair(monkeypatch, markup):
     llm = PhoneLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
     context = LLMContext(
         messages=[
@@ -1364,8 +1401,11 @@ async def test_phone_llm_replaces_unparseable_markup_with_repair(monkeypatch):
     )
     pushed: list[str] = []
 
+    llm.run_function_calls = AsyncMock()
+
     async def fake_process(self, ctx):
-        await self._push_llm_text("<tool_call>not a real call")
+        for chunk in markup:
+            await self._push_llm_text(chunk)
 
     async def capture(self, text):
         pushed.append(text)
@@ -1376,6 +1416,7 @@ async def test_phone_llm_replaces_unparseable_markup_with_repair(monkeypatch):
     await llm._process_context_with_markup_fallback(context)
 
     assert pushed == ["What is your name?"]
+    llm.run_function_calls.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1968,3 +2009,147 @@ async def test_phone_llm_household_composition_uses_named_adult_relationships():
     pending = turn.state["_pending_household_composition"]
     assert pending["number_of_adults"] == 2
     assert pending["number_of_children"] == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Before <function=unknown>private payload</function> After", "Before  After"),
+        ("Before <tool_call>private payload</tool_call> After", "Before  After"),
+        ("Before <|tool_call>private payload<tool_call|> After", "Before  After"),
+        (
+            "Before <function_call bad>private payload</function_call> After",
+            "Before  After",
+        ),
+        (
+            "Before <start_function_call>private payload</start_function_call> After",
+            "Before  After",
+        ),
+        ("Before <TOOL_CALL>private payload</TOOL_CALL> After", "Before  After"),
+        (
+            "Before <tool_call><function=bad>private</function></tool_call> After",
+            "Before  After",
+        ),
+        (
+            "Before <tool_call><tool_call>private</tool_call>secret</tool_call> After",
+            "Before  After",
+        ),
+        (
+            "Before <tool_call>private<function=bad>payload</tool_call> After",
+            "Before  After",
+        ),
+        ("Before <tool_call>private payload", "Before "),
+        ("Before <function=bad private payload", "Before "),
+        ("Before <function_call", "Before "),
+        ("Before <tool_ca", "Before "),
+        ("Before <|tool_call", "Before "),
+        ("Before </tool_call> After", "Before  After"),
+        ("<tool_call>private</tool_call><function=bad>secret</function>Done", "Done"),
+        (
+            "3 < 5, 8 > 2; <address> and <tool_callback> are text.",
+            "3 < 5, 8 > 2; <address> and <tool_callback> are text.",
+        ),
+        (
+            "Ordinary <functionality> and <function_calls>.",
+            "Ordinary <functionality> and <function_calls>.",
+        ),
+        ("Trailing <", "Trailing <"),
+    ],
+)
+async def test_phone_llm_sanitizes_other_text_paths_before_tts(
+    monkeypatch, text, expected
+):
+    """Replay model-style character chunks outside the recovery inference path."""
+    llm = PhoneLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    pushed: list[str] = []
+
+    async def capture(self, frame, direction=None):
+        if isinstance(frame, LLMTextFrame):
+            pushed.append(frame.text)
+
+    monkeypatch.setattr(OpenAILLMService, "push_frame", capture)
+    await llm.push_frame(LLMFullResponseStartFrame())
+    for chunk in text:
+        await llm._push_llm_text(chunk)
+    await llm.push_frame(LLMFullResponseEndFrame())
+
+    assert "".join(pushed) == expected
+    pushed.clear()
+    await llm.push_frame(LLMFullResponseStartFrame())
+    await llm._push_llm_text("The next question.")
+    await llm.push_frame(LLMFullResponseEndFrame())
+    assert "".join(pushed) == "The next question."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("chunks", "expected"),
+    [
+        (
+            ("I heard you. ", "<", "|tool_", "call>call:unknown{broken"),
+            "I heard you. What is your name?",
+        ),
+        (("3 ", "<", " 5 and trailing ", "<"), "3 < 5 and trailing <"),
+        (("Use ", "<fun", "ctionality> as text."), "Use <functionality> as text."),
+    ],
+)
+async def test_phone_llm_sse_replay_emits_only_prose_or_repair(
+    monkeypatch, chunks, expected
+):
+    """Synthetic PhoneLLM-style SSE replay, not a live model/voice evaluation."""
+    events = (
+        "".join(
+            "data: "
+            + json.dumps(
+                {
+                    "id": "replay",
+                    "object": "chat.completion.chunk",
+                    "created": 0,
+                    "model": "phonellm-replay",
+                    "choices": [
+                        {"index": 0, "delta": {"content": chunk}, "finish_reason": None}
+                    ],
+                }
+            )
+            + "\n\n"
+            for chunk in chunks
+        )
+        + "data: [DONE]\n\n"
+    )
+
+    async def replay(request):
+        assert request.url.path == "/v1/chat/completions"
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, text=events
+        )
+
+    pushed: list[str] = []
+
+    async def capture(self, frame, direction=None):
+        if isinstance(frame, LLMTextFrame):
+            pushed.append(frame.text)
+
+    monkeypatch.setattr(OpenAILLMService, "push_frame", capture)
+    context = LLMContext(
+        messages=[
+            {
+                "role": "user",
+                "content": "[Instructions]\n[User Prompt]\nWhat is your name?",
+            }
+        ],
+        tools=[],
+    )
+    llm = PhoneLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(replay)) as client,
+        AsyncOpenAI(
+            api_key="test-key", base_url="http://127.0.0.1:9/v1", http_client=client
+        ) as api,
+    ):
+        llm._client = api
+        await llm.push_frame(LLMFullResponseStartFrame())
+        await llm._process_context_with_markup_fallback(context)
+        await llm.push_frame(LLMFullResponseEndFrame())
+
+    assert "".join(pushed) == expected

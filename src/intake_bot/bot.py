@@ -23,6 +23,10 @@ from openai import (
 from pipecat.flows import ActionConfig, ContextStrategy, FlowManager, NodeConfig
 from pipecat.frames.frames import (
     EndFrame,
+    Frame,
+    LLMFullResponseEndFrame,
+    LLMFullResponseStartFrame,
+    LLMTextFrame,
     TTSSpeakFrame,
     TTSStoppedFrame,
     UserIdleTimeoutUpdateFrame,
@@ -38,6 +42,7 @@ from pipecat.processors.aggregators.llm_response_universal import (
     LLMUserAggregatorParams,
     UserTurnStoppedMessage,
 )
+from pipecat.processors.frame_processor import FrameDirection
 from pipecat.runner.types import DailyDialinRequest, RunnerArguments
 from pipecat.services.azure.llm import AzureLLMService
 from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
@@ -76,6 +81,7 @@ from intake_bot.nodes.nodes import (
 from intake_bot.nodes.utils import save_state_to_json
 from intake_bot.services.legalserver import save_intake_legalserver
 from intake_bot.telemetry import TelemetryRecorder
+from intake_bot.tool_markup import ToolMarkupSanitizer, find_tool_markup_start
 from intake_bot.utils.call_logging import call_logging_context, transcript_log_path
 from intake_bot.utils.daily_dialin import (
     looks_like_daily_dialin_body,
@@ -638,6 +644,7 @@ class PhoneLLMService(OpenAILLMService):
         # packets from one caller answer), so function calls must run in order.
         kwargs.setdefault("run_in_parallel", False)
         super().__init__(**kwargs)
+        self._tool_markup_sanitizer = ToolMarkupSanitizer()
 
     _LANGUAGE_ALIASES: ClassVar[dict[str, str]] = {
         "english": "English",
@@ -824,12 +831,6 @@ class PhoneLLMService(OpenAILLMService):
     _telemetry: Any = None
     _markup_context: LLMContext | None = None
     _markup_buffer: str = ""
-    _MARKUP_MARKERS: ClassVar[tuple[str, ...]] = (
-        "<tool_call",
-        "<|tool_call",
-        "<start_function_call",
-        "<function_call",
-    )
     _QWEN_FUNCTION_RE: ClassVar[re.Pattern[str]] = re.compile(
         r"<function=([\w.\-]+)>(.*?)</function>", re.DOTALL
     )
@@ -3330,6 +3331,25 @@ class PhoneLLMService(OpenAILLMService):
         if isinstance(recorder, TelemetryRecorder):
             recorder.record_extraction(source, tool)
 
+    async def push_frame(
+        self, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM
+    ) -> None:
+        # Recovery consumes tool calls before they become LLMTextFrames. This
+        # final guard also covers assistant text emitted outside model inference.
+        if direction == FrameDirection.DOWNSTREAM:
+            if isinstance(frame, LLMFullResponseStartFrame):
+                self._tool_markup_sanitizer = ToolMarkupSanitizer()
+            sanitizer = self._tool_markup_sanitizer
+            if isinstance(frame, LLMTextFrame):
+                frame.text = sanitizer.feed(frame.text)
+                if not frame.text:
+                    return
+            elif isinstance(frame, LLMFullResponseEndFrame):
+                remaining = sanitizer.feed("", final=True)
+                if remaining:
+                    await super().push_frame(LLMTextFrame(remaining), direction)
+        await super().push_frame(frame, direction)
+
     async def _push_llm_text(self, text: str) -> None:
         """Stream text, but hold back unparsed tool-call markup.
 
@@ -3341,23 +3361,15 @@ class PhoneLLMService(OpenAILLMService):
         if self._markup_context is None:
             await super()._push_llm_text(text)
             return
-        if self._markup_buffer:
-            self._markup_buffer += text
-            return
-        start = self._find_markup_start(text)
+        text = self._markup_buffer + text
+        self._markup_buffer = ""
+        start = find_tool_markup_start(text)
         if start is None:
             await super()._push_llm_text(text)
             return
         if start > 0:
             await super()._push_llm_text(text[:start])
         self._markup_buffer = text[start:]
-
-    @classmethod
-    def _find_markup_start(cls, text: str) -> int | None:
-        indexes = [
-            index for marker in cls._MARKUP_MARKERS if (index := text.find(marker)) >= 0
-        ]
-        return min(indexes) if indexes else None
 
     async def _process_context_with_markup_fallback(self, context: LLMContext) -> None:
         """Run inference and recover tool calls that arrived as text markup."""
@@ -3371,6 +3383,9 @@ class PhoneLLMService(OpenAILLMService):
             self._markup_buffer = ""
 
         if not buffer:
+            return
+        if find_tool_markup_start(buffer, final=True) is None:
+            await super()._push_llm_text(buffer)
             return
 
         parsed = self._parse_streamed_tool_call(buffer, context)
