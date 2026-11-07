@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import dotenv
 from openai import AsyncOpenAI
 
 from scripts.cloudflare_eval_cases import Case, cases
@@ -525,6 +526,10 @@ def main() -> None:
     if args.dry_run:
         print(json.dumps(make_plan(args), indent=2, ensure_ascii=False))
         return
+    dotenv.load_dotenv(
+        dotenv_path=Path(__file__).resolve().parents[1] / ".env", override=False
+    )
+    args.account_id = args.account_id or os.environ.get("CLOUDFLARE_ACCOUNT_ID")
     api_key = (
         os.environ.get("CLOUDFLARE_API_TOKEN")
         or os.environ.get("CLOUDFLARE_AUTH_TOKEN")

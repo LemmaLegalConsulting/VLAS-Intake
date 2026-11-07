@@ -2,10 +2,59 @@ import json
 
 import httpx
 import pytest
+from dotenv.main import load_dotenv
 from openai import AsyncOpenAI
 
 from scripts import benchmark_cloudflare_llm as evaluation
 from scripts.cloudflare_eval_cases import cases
+
+
+@pytest.mark.parametrize("source", ["dotenv", "shell", "cli"])
+def test_main_loads_project_dotenv_without_overriding_shell_or_cli(
+    tmp_path, monkeypatch, source
+):
+    # Only this synthetic file is read, never the real project .env.
+    (tmp_path / ".env").write_text(
+        "CLOUDFLARE_ACCOUNT_ID=file-account\nCLOUDFLARE_API_TOKEN=file-token\n"
+    )
+    monkeypatch.setattr(
+        evaluation,
+        "__file__",
+        str(tmp_path / "scripts" / "benchmark_cloudflare_llm.py"),
+    )
+    monkeypatch.setattr(evaluation.dotenv, "load_dotenv", load_dotenv)
+    monkeypatch.setattr(evaluation.os, "environ", evaluation.os.environ.copy())
+    monkeypatch.delenv("CLOUDFLARE_ACCOUNT_ID", raising=False)
+    monkeypatch.delenv("CLOUDFLARE_API_TOKEN", raising=False)
+    expected_account, expected_token = "file-account", "file-token"
+    argv = ["benchmark_cloudflare_llm"]
+    if source in ("shell", "cli"):
+        monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "shell-account")
+        monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "shell-token")
+        expected_account, expected_token = "shell-account", "shell-token"
+    if source == "cli":
+        argv.extend(["--account-id", "cli-account"])
+        expected_account = "cli-account"
+    monkeypatch.setattr("sys.argv", argv)
+    observed = []
+
+    async def evaluate(args, api_key):
+        observed.append((args.account_id, api_key))
+        return {"summary": []}
+
+    monkeypatch.setattr(evaluation, "evaluate", evaluate)
+    evaluation.main()
+    assert observed == [(expected_account, expected_token)]
+
+
+def test_dry_run_does_not_load_dotenv(monkeypatch, capsys):
+    def unexpected_load(**kwargs):
+        pytest.fail("dry-run must not read any .env file")
+
+    monkeypatch.setattr(evaluation.dotenv, "load_dotenv", unexpected_load)
+    monkeypatch.setattr("sys.argv", ["benchmark_cloudflare_llm", "--dry-run"])
+    evaluation.main()
+    assert json.loads(capsys.readouterr().out)["request_count"] == 273
 
 
 def fixture(name="language", language="en"):

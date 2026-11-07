@@ -43,7 +43,7 @@ Preview the full plan, including request count and thinking controls, **without 
 uv run python -m scripts.benchmark_cloudflare_llm --profile full --dry-run
 ```
 
-Set these in your shell or `.env` (never put a token in CLI arguments):
+The benchmark automatically loads `intake-bot/.env` for live runs, without overriding existing shell variables. Dry runs do not read it. Set these in that file (never put a token in CLI arguments):
 
 ```dotenv
 CLOUDFLARE_ACCOUNT_ID=<account-id>
@@ -55,14 +55,14 @@ The token may alternatively come from `CLOUDFLARE_AUTH_TOKEN` or `OPENAI_COMPATI
 Small quick-profile pilot, **91 paid inference requests**:
 
 ```sh
-uv run --env-file .env python -m scripts.benchmark_cloudflare_llm \
+uv run python -m scripts.benchmark_cloudflare_llm \
   --runs 1 --output logs/cf-pilot.json
 ```
 
 Full thinking sweep, **663 requests**:
 
 ```sh
-uv run --env-file .env python -m scripts.benchmark_cloudflare_llm \
+uv run python -m scripts.benchmark_cloudflare_llm \
   --profile full --runs 3 --max-tokens 2048 \
   --output logs/cf-full.json
 ```
@@ -70,7 +70,7 @@ uv run --env-file .env python -m scripts.benchmark_cloudflare_llm \
 Custom comparisons (model IDs are selected via aliases above):
 
 ```sh
-uv run --env-file .env python -m scripts.benchmark_cloudflare_llm \
+uv run python -m scripts.benchmark_cloudflare_llm \
   --model gpt-oss-120b --model gemma-4 --model phonellm \
   --thinking gpt-oss-120b=low,high --thinking gemma-4=off,on \
   --runs 5 --english-weight 0.7 --output logs/cf-custom.json
