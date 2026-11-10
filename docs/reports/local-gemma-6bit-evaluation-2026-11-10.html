@@ -1,0 +1,290 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Local Gemma 6-bit evaluation</title><style>
+:root { color-scheme: light; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color:#243247; background:#f3f6fa; }
+body { margin:0; line-height:1.6; }
+main { max-width:1100px; margin:32px auto; padding:32px 42px; background:white; border-radius:12px; box-shadow:0 3px 20px #21324a12; }
+h1,h2,h3 { line-height:1.25; color:#142b45; scroll-margin-top:20px; }
+h1 { font-size:2rem; border-bottom:4px solid #167d8d; padding-bottom:18px; }
+h2 { margin-top:2.3rem; border-bottom:1px solid #dbe3ec; padding-bottom:8px; }
+a { color:#086e83; } nav { color:#607089; font-size:.9rem; }
+details { background:#eef6f8; padding:12px 18px; border-radius:8px; margin:22px 0; }
+summary { cursor:pointer; font-weight:600; }
+table { display:block; overflow-x:auto; border-collapse:collapse; margin:20px 0; font-size:.9rem; }
+th,td { padding:10px 12px; border:1px solid #dbe3ec; vertical-align:top; }
+th { background:#e7f0f5; color:#17364d; text-align:left; }
+tr:nth-child(even) td { background:#f8fafc; }
+code { font-family:ui-monospace, SFMono-Regular, Consolas, monospace; font-size:.88em; background:#eef2f6; padding:2px 4px; border-radius:3px; overflow-wrap:anywhere; }
+pre { padding:16px; background:#eef2f6; overflow-x:auto; border-radius:6px; }
+pre code { padding:0; overflow-wrap:normal; }
+li { margin:5px 0; }
+@media (max-width:700px) { main { margin:0; padding:20px 16px; border-radius:0; } h1 { font-size:1.6rem; } }
+@media print { body { background:white; } main { margin:0; padding:0; box-shadow:none; max-width:none; } nav, details { display:none; } table { font-size:8pt; } h2,h3 { break-after:avoid; } tr { break-inside:avoid; } }
+</style></head><body><main><nav>Local development evaluation · 78 attempts · <a href="local-gemma-6bit-evaluation-2026-11-10.md">Markdown source</a></nav><details><summary>Jump to a section</summary><div class="toc">
+<ul>
+<li><a href="#local-omlx-gemma-4-6-bit-evaluation-november-10-2026">Local oMLX Gemma 4 6-bit evaluation — November 10, 2026</a><ul>
+<li><a href="#verdict">Verdict</a></li>
+<li><a href="#matched-results">Matched results</a></li>
+<li><a href="#the-exact-failure">The exact failure</a></li>
+<li><a href="#separate-diagnostic-can-it-recover">Separate diagnostic: can it recover?</a></li>
+<li><a href="#case-coverage">Case coverage</a></li>
+<li><a href="#textstream-review">Text/stream review</a></li>
+<li><a href="#re-run-locally">Re-run locally</a></li>
+<li><a href="#method-and-provenance">Method and provenance</a></li>
+<li><a href="#what-would-establish-stronger-equivalence">What would establish stronger equivalence?</a></li>
+</ul>
+</li>
+</ul>
+</div>
+</details><h1 id="local-omlx-gemma-4-6-bit-evaluation-november-10-2026">Local oMLX Gemma 4 6-bit evaluation — November 10, 2026</h1>
+<h2 id="verdict">Verdict</h2>
+<p><strong>Promising and sufficient to start local development, with a specific Spanish code-switching regression to keep visible. It is not yet a demonstrated drop-in quality equivalent to the Cloudflare deployment.</strong></p>
+<p><code>gemma-4-26b-a4b-it-6bit</code> passed <strong>75/78 attempts (96.2%)</strong> using the exact same prompts, tools, expected arguments and scorer as the earlier Cloudflare evaluation:</p>
+<ul>
+<li><strong>English: 39/39 (100%)</strong>, matching Cloudflare Gemma-off.</li>
+<li><strong>Spanish: 36/39 (92.3%)</strong>, versus Cloudflare's 39/39.</li>
+<li>All three failures were repetitions of <strong>one Spanish code-switching fixture</strong>, not three different failures. The local model asked an unnecessary recipient clarification instead of recording income.</li>
+<li>All other 25 language/case combinations passed every repetition, including names, amounts, negation, income corrections, citizenship and clarification/abstention.</li>
+<li>A separately recorded follow-up diagnostic passed <strong>9/9</strong>, showing correct extraction with pure Spanish, an explicit recipient, or after answering the clarification. These are changed fixtures, <strong>not added to the original score</strong>.</li>
+</ul>
+<p><strong>Recommended use:</strong> use this local model for everyday implementation and integration work, retain the mixed-language case as a known failing regression, and run the hosted Gemma-off suite before accepting changes that depend on production behavior. Do not lower the exact scorer or silently count unnecessary clarifications as successful tool calls.</p>
+<h2 id="matched-results">Matched results</h2>
+<p>Latency is client-observed and in milliseconds, rounded. Percentiles below include <strong>passed attempts only</strong>. The cloud run is historical (November 7), not a simultaneous comparison. Local prompt-cache state and hardware differ; these timings do not isolate the effect of quantization.</p>
+<table>
+<thead>
+<tr>
+<th>Deployment</th>
+<th>Language</th>
+<th style="text-align: right;">Overall passes</th>
+<th style="text-align: right;">Exact tool passes</th>
+<th style="text-align: right;">Clarification-shape passes</th>
+<th style="text-align: right;">Median TTFT</th>
+<th style="text-align: right;">Median total</th>
+<th style="text-align: right;">p95 total</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Local oMLX 6-bit, thinking off requested</strong></td>
+<td>EN</td>
+<td style="text-align: right;"><strong>39/39</strong></td>
+<td style="text-align: right;"><strong>33/33</strong></td>
+<td style="text-align: right;"><strong>6/6</strong></td>
+<td style="text-align: right;"><strong>643</strong></td>
+<td style="text-align: right;"><strong>644</strong></td>
+<td style="text-align: right;"><strong>1,038</strong></td>
+</tr>
+<tr>
+<td>Cloudflare Gemma off</td>
+<td>EN</td>
+<td style="text-align: right;">39/39</td>
+<td style="text-align: right;">33/33</td>
+<td style="text-align: right;">6/6</td>
+<td style="text-align: right;">574</td>
+<td style="text-align: right;">885</td>
+<td style="text-align: right;">2,072</td>
+</tr>
+<tr>
+<td><strong>Local oMLX 6-bit, thinking off requested</strong></td>
+<td>ES</td>
+<td style="text-align: right;"><strong>36/39</strong></td>
+<td style="text-align: right;"><strong>30/33</strong></td>
+<td style="text-align: right;"><strong>6/6</strong></td>
+<td style="text-align: right;"><strong>597</strong></td>
+<td style="text-align: right;"><strong>598</strong></td>
+<td style="text-align: right;"><strong>1,095</strong></td>
+</tr>
+<tr>
+<td>Cloudflare Gemma off</td>
+<td>ES</td>
+<td style="text-align: right;">39/39</td>
+<td style="text-align: right;">33/33</td>
+<td style="text-align: right;">6/6</td>
+<td style="text-align: right;">539</td>
+<td style="text-align: right;">881</td>
+<td style="text-align: right;">3,942</td>
+</tr>
+</tbody>
+</table>
+<p>Local run: <strong>zero API errors, truncations, unsuccessful terminations or &gt;5-second attempts</strong>. Its first attempt took <strong>4,887 ms</strong>; there was no warmup or exclusion of that attempt. We did not establish whether the initial delay was model startup, cache state or another serving effect.</p>
+<p>Observed local tool-call TTFT was generally close to completion time: the first useful tool delta arrived near the end. Do not interpret the lower completion time as lower first-token latency; the local median TTFT was slightly higher than Cloudflare's in both languages. No audio, STT/TTS round trip, concurrency or production guided-flow execution was measured.</p>
+<h2 id="the-exact-failure">The exact failure</h2>
+<p>Original Spanish code-switching input:</p>
+<blockquote>
+<p>En mi job gano cuatrocientos cincuenta dólares every week.</p>
+</blockquote>
+<p>The context identifies the caller as Victoria Lynn Rodriguez. Expected structured call:</p>
+<pre><code class="language-json">{
+  &quot;name&quot;: &quot;record_income_source&quot;,
+  &quot;arguments&quot;: {
+    &quot;category&quot;: &quot;Employment&quot;,
+    &quot;amount&quot;: 450,
+    &quot;period&quot;: &quot;weekly&quot;,
+    &quot;recipient_name&quot;: &quot;Victoria Lynn Rodriguez&quot;
+  }
+}
+</code></pre>
+<p>All three local responses, at sequences <strong>53, 60 and 67</strong>, instead returned:</p>
+<blockquote>
+<p>¿Quién recibe ese ingreso?</p>
+</blockquote>
+<p>Meaning: “Who receives that income?” The <code>tool_calls</code> list was empty, with a normal <code>stop</code> termination. Cloudflare Gemma-off executed the expected call in all three original repetitions.</p>
+<p><strong>Interpretation:</strong> the local deployment is more conservative about recipient identification on this mixed-language phrasing. It did not fabricate a number or person, but it added an unnecessary turn and failed the single-turn tool-completion requirement. This is a behavioral difference worth tracking in development.</p>
+<p><strong>Not established:</strong> that six-bit quantization caused it. Weight revisions, templates, oMLX parsing, serving defaults and quantization all differ or are unverified. Attribution to bit depth requires a higher-precision local Gemma run under the same serving configuration.</p>
+<h2 id="separate-diagnostic-can-it-recover">Separate diagnostic: can it recover?</h2>
+<p>No original fixture, expected answer or score was changed. A separate diagnostic file holds three variants, three repetitions each:</p>
+<table>
+<thead>
+<tr>
+<th>Diagnostic</th>
+<th>Input difference</th>
+<th style="text-align: right;">Correct executable income call</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Pure Spanish</td>
+<td><code>En mi trabajo gano cuatrocientos cincuenta dólares cada semana.</code></td>
+<td style="text-align: right;"><strong>3/3</strong></td>
+</tr>
+<tr>
+<td>Explicit recipient, still mixed-language</td>
+<td><code>Yo, Victoria Lynn Rodriguez, en mi job gano cuatrocientos cincuenta dólares every week.</code></td>
+<td style="text-align: right;"><strong>3/3</strong></td>
+</tr>
+<tr>
+<td>Answer the model's clarification</td>
+<td>Original mixed input → assistant asks who receives it → caller: <code>Yo, Victoria Lynn Rodriguez.</code></td>
+<td style="text-align: right;"><strong>3/3</strong></td>
+</tr>
+</tbody>
+</table>
+<p>Every diagnostic call recorded Employment, 450, weekly and Victoria Lynn Rodriguez correctly. This narrows the observed issue to the original phrasing/recipient decision, rather than showing broad Spanish income-extraction failure. It does not prove a general fix or reproduce the complete application flow.</p>
+<h2 id="case-coverage">Case coverage</h2>
+<p>Each cell is passes out of three repetitions. Cloudflare Gemma-off passed 3/3 in both languages for every row.</p>
+<table>
+<thead>
+<tr>
+<th>Case</th>
+<th style="text-align: right;">Local EN</th>
+<th style="text-align: right;">Local ES</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Language choice</td>
+<td style="text-align: right;">3/3</td>
+<td style="text-align: right;">3/3</td>
+</tr>
+<tr>
+<td>Phone type</td>
+<td style="text-align: right;">3/3</td>
+<td style="text-align: right;">3/3</td>
+</tr>
+<tr>
+<td>Domestic violence boolean</td>
+<td style="text-align: right;">3/3</td>
+<td style="text-align: right;">3/3</td>
+</tr>
+<tr>
+<td>Household income receivers</td>
+<td style="text-align: right;">3/3</td>
+<td style="text-align: right;">3/3</td>
+</tr>
+<tr>
+<td>Nobody receives income</td>
+<td style="text-align: right;">3/3</td>
+<td style="text-align: right;">3/3</td>
+</tr>
+<tr>
+<td>Income amount/category/period</td>
+<td style="text-align: right;">3/3</td>
+<td style="text-align: right;">3/3</td>
+</tr>
+<tr>
+<td>Multi-turn Social Security clarification</td>
+<td style="text-align: right;">3/3</td>
+<td style="text-align: right;">3/3</td>
+</tr>
+<tr>
+<td>Assets presence</td>
+<td style="text-align: right;">3/3</td>
+<td style="text-align: right;">3/3</td>
+</tr>
+<tr>
+<td>Targeted income correction</td>
+<td style="text-align: right;">3/3</td>
+<td style="text-align: right;">3/3</td>
+</tr>
+<tr>
+<td>Explicit citizenship answer</td>
+<td style="text-align: right;">3/3</td>
+<td style="text-align: right;">3/3</td>
+</tr>
+<tr>
+<td>Missing income amount: clarification shape</td>
+<td style="text-align: right;">3/3</td>
+<td style="text-align: right;">3/3</td>
+</tr>
+<tr>
+<td>Unrelated citizenship answer: clarification shape</td>
+<td style="text-align: right;">3/3</td>
+<td style="text-align: right;">3/3</td>
+</tr>
+<tr>
+<td>Code-switching income</td>
+<td style="text-align: right;">3/3</td>
+<td style="text-align: right;"><strong>0/3</strong></td>
+</tr>
+</tbody>
+</table>
+<h2 id="textstream-review">Text/stream review</h2>
+<ul>
+<li>All 63 successful tool-required attempts returned structured tool calls without accompanying prose. No text-plus-tool responses occurred.</li>
+<li>The 12 expected clarification responses stayed in the requested language. Citizenship clarification repeated the question rather than inferring a negative answer.</li>
+<li>English missing-income clarification asked for amount and period. Spanish asked how much the caller earns per month; the automated structural check does not grade that monthly framing. Review it if weekly/yearly normalization matters to the flow. Similar monthly framing occurred in the cloud baseline.</li>
+<li>The three failed code-switching responses were clear Spanish clarifications, not malformed protocol or reasoning leakage.</li>
+<li>All 78 attempts reported <code>reasoning_tokens: 0</code>, with <code>chat_template_kwargs.enable_thinking=false</code> explicitly sent. This is consistent with no-thinking behavior, but is not independent verification of oMLX's template or internal computation.</li>
+<li>No bilingual human fluency assessment or end-to-end speech validation was performed.</li>
+</ul>
+<h2 id="re-run-locally">Re-run locally</h2>
+<p>From <code>intake-bot/</code>:</p>
+<pre><code class="language-sh">uv run python -m scripts.benchmark_local_gemma --dry-run
+
+# Live run; choose a fresh output filename each time.
+uv run python -m scripts.benchmark_local_gemma \
+  --runs 3 --output logs/local_gemma_6bit_repeat.json
+</code></pre>
+<p>Live runs automatically load <code>intake-bot/.env</code>, preserving shell overrides:</p>
+<pre><code class="language-dotenv">OMLX_BASE_URL=http://127.0.0.1:8000/v1
+OMLX_API_KEY=&lt;local-server-key&gt;
+OMLX_MODEL=gemma-4-26b-a4b-it-6bit
+</code></pre>
+<p>Explicit <code>--base-url</code> and <code>--model</code> flags override those defaults. Only loopback URLs ending in <code>/v1</code> are allowed. Hosted/cloud credentials are never used; proxy environment settings and HTTP redirects are disabled for the local client. Preflight verifies that the requested model ID is listed before inference. The ID alone does not independently establish the weight revision or bit depth.</p>
+<p>The runner reuses the existing fixture builder, request construction, streamed result assembly, exact scorer and summaries rather than maintaining a divergent copied suite. The Cloudflare runner's behavior remains unchanged; its <code>Variant.model_id</code> property is the small shared seam used by the local variant.</p>
+<p>Output includes a full JSON report and a flushed JSONL per-attempt journal. A plan is written before inference, so interrupted runs retain configuration; only completed JSON reports have summaries/completion timestamps. Existing output/journal files are not overwritten. Dry runs do not load <code>.env</code> or contact the server.</p>
+<h2 id="method-and-provenance">Method and provenance</h2>
+<ul>
+<li>Main run: <strong>2026-11-10 16:54:17–16:55:10 UTC</strong>, approximately 54 seconds.</li>
+<li>Exactly <strong>78</strong> attempts: 13 cases × EN/ES × three repetitions. Additional diagnostic: <strong>9</strong> attempts, separately recorded.</li>
+<li>Temperature 0; 2,048-token cap; 60-second timeout; seed 42; serial seeded shuffle; no retries, no warmup. No prompt/expected-answer modifications in the main comparison.</li>
+<li>The saved local fixture snapshot is identical to the cloud snapshot. JSONL equals the JSON result array; all 78 language/case/repetition keys are unique; saved summaries were recomputed and matched.</li>
+<li>Fixture SHA-256: <code>14d51537d58d27a0924fc08406b037fbb976131451b791dd700410cfd0e15a79</code>.</li>
+<li>Main local JSON SHA-256: <code>610a59400484f267b6492ae2a08163e107fb0e42e89d260845f787622dd28186</code>.</li>
+<li>Cloud baseline JSON SHA-256: <code>d33a71fc3cdcb544abda02f0ee5dc81fac0d1636627d3f012cd9bebf20e2858a</code>.</li>
+</ul>
+<p>Files, relative to <code>intake-bot/</code>:</p>
+<ul>
+<li>Runner: <code>scripts/benchmark_local_gemma.py</code></li>
+<li>Main raw results: <code>logs/local_gemma_6bit_eval.json</code></li>
+<li>Per-attempt journal: <code>logs/local_gemma_6bit_eval.jsonl</code></li>
+<li>Separate diagnostic: <code>logs/local_gemma_6bit_diagnostics.json</code></li>
+<li>Historical baseline: <code>logs/cloudflare_llm_eval.json</code> (<code>gemma-4:off</code> arm only)</li>
+<li>Cloud interpretation: <code>docs/reports/cloudflare-llm-evaluation-2026-11-07.md</code></li>
+</ul>
+<p>Logs are local artifacts and may not accompany a repository clone. No <code>.env</code> contents or authentication tokens were printed or included in these reports.</p>
+<h2 id="what-would-establish-stronger-equivalence">What would establish stronger equivalence?</h2>
+<ol>
+<li>Preserve this code-switching case and add more first-person EN/ES/mixed-language variations, names, numbers and corrections.</li>
+<li>Compare a higher-precision local checkpoint under the same oMLX template/settings before attributing differences to six-bit quantization.</li>
+<li>Exercise the actual guided flow, tool dispatch and STT/TTS locally, including recovery from the extra clarification.</li>
+<li>Keep hosted-model acceptance checks: a successful local run is a development aid, not proof of identical production behavior.</li>
+</ol></main></body></html>

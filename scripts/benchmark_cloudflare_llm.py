@@ -42,6 +42,10 @@ class Variant:
     effort_transport: str = "system"
 
     @property
+    def model_id(self) -> str:
+        return MODELS[self.model]
+
+    @property
     def name(self) -> str:
         return f"{self.model}:{self.thinking}"
 
@@ -102,7 +106,7 @@ def build_variants(
 def request_for(variant: Variant, case: Case, max_tokens: int) -> dict[str, Any]:
     messages = [dict(message) for message in case.messages]
     request: dict[str, Any] = {
-        "model": MODELS[variant.model],
+        "model": variant.model_id,
         "messages": messages,
         "tools": case.tools,
         "tool_choice": "auto",
@@ -166,7 +170,7 @@ async def run_case(
     request = request_for(variant, case, max_tokens)
     row: dict[str, Any] = {
         "variant": variant.name,
-        "model": MODELS[variant.model],
+        "model": variant.model_id,
         "thinking_control": variant.control,
         "language": case.language,
         "case": case.name,
