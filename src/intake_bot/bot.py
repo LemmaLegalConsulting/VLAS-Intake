@@ -1,5 +1,6 @@
 import ast
 import asyncio
+import inspect
 import json
 import re
 import uuid
@@ -141,6 +142,25 @@ class StateContextFlowManager(FlowManager):
     _phone_llm_active_tool_names: frozenset[str] = frozenset()
     _tts_stopped_queue: asyncio.Queue[None] | None = None
     _tts_stopped_sequence: int = 0
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+
+        def with_flow_manager(
+            handler: Callable[[dict], Awaitable[None]],
+        ) -> Callable[[dict, FlowManager], Awaitable[None]]:
+            async def handle_action(action: dict, flow_manager: FlowManager) -> None:
+                await handler(action)
+
+            return handle_action
+
+        # Pipecat 1.15 warns about its own single-argument built-in handlers.
+        # Adapt only those legacy signatures; leave fixed versions and custom
+        # handlers alone, and retain Pipecat's action sequencing/completion.
+        for action_type in ("tts_say", "end_conversation", "function"):
+            handler = self._action_manager._action_handlers[action_type]
+            if len(inspect.signature(handler).parameters) == 1:
+                self.register_action(action_type, with_flow_manager(handler))
 
     async def _set_node(self, node_id: str, node_config: NodeConfig) -> None:
         if self._flow_context_ready_event is not None:
