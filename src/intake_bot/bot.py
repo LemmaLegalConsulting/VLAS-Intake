@@ -3441,6 +3441,11 @@ class PhoneLLMService(OpenAILLMService):
         self._markup_context = context
         self._markup_buffer = ""
         try:
+            logger.info(
+                "Conversational LLM request: call_id={} model={}",
+                self._telemetry.call_id if self._telemetry is not None else "",
+                self._settings.model,
+            )
             await super()._process_context(context)
         finally:
             buffer = self._markup_buffer
@@ -4327,10 +4332,13 @@ async def run_bot(
         flow_manager.state["phone"] = caller_phone_number
         flow_manager.state["_user_turn_started_count"] = 0
         llm_provider = get_ev("CONVERSATIONAL_LLM_PROVIDER", "phonellm").strip().lower()
-        llm_model = (
-            get_ev("AZURE_LLM_MODEL")
-            if llm_provider == "azure"
-            else _openai_compatible_model()
+        llm_model = llm._settings.model
+        logger.info(
+            "Conversational LLM configured: call_id={} provider={} model={} "
+            "(scripted/deterministic turns do not invoke the model)",
+            call_id,
+            llm_provider,
+            llm_model,
         )
         telemetry = TelemetryRecorder(
             call_id=call_id, provider=llm_provider, model=llm_model
