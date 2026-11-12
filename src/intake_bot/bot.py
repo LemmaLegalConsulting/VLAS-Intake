@@ -90,6 +90,7 @@ from intake_bot.utils.daily_dialin import (
 )
 from intake_bot.utils.ev import ev_is_true, get_deepgram_tts_voices, get_ev, require_ev
 from intake_bot.utils.globals import DEBUG
+from intake_bot.utils.llm_response_logging import log_llm_response
 from intake_bot.utils.node_prompts import NodePrompts
 
 TransportSetup = Callable[
@@ -3455,6 +3456,14 @@ class PhoneLLMService(OpenAILLMService):
         if start > 0:
             await super()._push_llm_text(text[:start])
         self._markup_buffer = text[start:]
+
+    async def get_chat_completions(self, context: LLMContext) -> Any:
+        stream = await super().get_chat_completions(context)
+        return log_llm_response(
+            stream,
+            call_id=self._telemetry.call_id if self._telemetry is not None else "",
+            model=str(self._settings.model),
+        )
 
     async def _process_context_with_markup_fallback(self, context: LLMContext) -> None:
         """Run inference and recover tool calls that arrived as text markup."""
