@@ -90,7 +90,15 @@ def _phone(monkeypatch, reply: str | ScriptedFunctionCall):
                 created=0,
                 model="scripted",
                 object="chat.completion.chunk",
-                choices=[{"index": 0, "delta": delta, "finish_reason": "stop"}],
+                choices=[
+                    {
+                        "index": 0,
+                        "delta": delta,
+                        "finish_reason": "tool_calls"
+                        if isinstance(reply, ScriptedFunctionCall)
+                        else "stop",
+                    }
+                ],
             )
 
         return chunks()

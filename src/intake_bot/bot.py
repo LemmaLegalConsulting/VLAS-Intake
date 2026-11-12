@@ -80,6 +80,12 @@ from intake_bot.nodes.nodes import (
     node_start,
 )
 from intake_bot.nodes.utils import save_state_to_json
+
+# PIPECAT_TOOL_STREAM_WORKAROUND TODO(remove): see the module's deletion checklist.
+from intake_bot.pipecat_tool_stream_workaround import (
+    UnsupportedToolStreamError,
+    normalize_tool_stream,
+)
 from intake_bot.services.legalserver import save_intake_legalserver
 from intake_bot.telemetry import TelemetryRecorder
 from intake_bot.tool_markup import ToolMarkupSanitizer, find_tool_markup_start
@@ -3459,10 +3465,14 @@ class PhoneLLMService(OpenAILLMService):
 
     async def get_chat_completions(self, context: LLMContext) -> Any:
         stream = await super().get_chat_completions(context)
-        return log_llm_response(
-            stream,
-            call_id=self._telemetry.call_id if self._telemetry is not None else "",
-            model=str(self._settings.model),
+        # PIPECAT_TOOL_STREAM_WORKAROUND TODO(remove): see the adapter module and
+        # tests/test_pipecat_tool_stream_upstream.py before removing this wrapper.
+        return normalize_tool_stream(
+            log_llm_response(
+                stream,
+                call_id=self._telemetry.call_id if self._telemetry is not None else "",
+                model=str(self._settings.model),
+            )
         )
 
     async def _process_context_with_markup_fallback(self, context: LLMContext) -> None:
@@ -3476,6 +3486,20 @@ class PhoneLLMService(OpenAILLMService):
                 self._settings.model,
             )
             await super()._process_context(context)
+        except UnsupportedToolStreamError as error:
+            # PIPECAT_TOOL_STREAM_WORKAROUND TODO(remove): do not recover markup
+            # from a rejected structured response or retry its possible effects.
+            self._markup_buffer = ""
+            logger.warning(
+                "PIPECAT_TOOL_STREAM_WORKAROUND rejected response: "
+                "call_id={} response_id={} reason={}",
+                self._telemetry.call_id if self._telemetry is not None else "",
+                error.response_id,
+                error,
+            )
+            repair = self._opening_prompt(context) or self._DID_NOT_CATCH_PROMPT
+            await super()._push_llm_text(repair)
+            return
         finally:
             buffer = self._markup_buffer
             self._markup_context = None

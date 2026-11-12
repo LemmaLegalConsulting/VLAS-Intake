@@ -27,6 +27,7 @@ from intake_bot.nodes.nodes import (
     node_record_domestic_violence,
     node_record_household_composition,
     node_record_language,
+    node_record_name,
     node_record_phone_number,
     node_record_phone_type,
     node_record_service_area,
@@ -44,6 +45,237 @@ from tests.fixtures.text_scenarios import (
     SERVICE_AREA_EXPECTED_STATE,
     SERVICE_AREA_TURN,
 )
+from tests.fixtures.tool_stream import (
+    chunk,
+    replay_client,
+    run_recording_turn,
+    tool,
+    tool_response,
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("index", [0, 1, 2, 7])
+@pytest.mark.parametrize("split_name", [False, True])
+async def test_phone_llm_streamed_name_is_saved_once_and_advances(index, split_name):
+    llm = PhoneLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    dispatched = []
+
+    @llm.event_handler("on_function_calls_started")
+    async def calls_started(service, function_calls):
+        dispatched.extend(function_calls)
+
+    async with replay_client(tool_response(index, split_name=split_name)) as (
+        api,
+        requests,
+    ):
+        llm._client = api
+        async with TextSession(llm=llm, initial_node=node_record_name()) as session:
+            await session.start()
+            turn = await session.send_user_turn("Yes, that is correct.")
+
+    assert len(requests) == 1  # The real SDK/inherited assembler handled this turn.
+    assert [call.tool_call_id for call in dispatched] == ["call-synthetic"]
+    assert turn.current_node == "record_service_area"
+    assert len(turn.state["names"]["names"]) == 1
+    assert turn.state["names"]["names"][0]["first"] == "Avery"
+    assert "Thank you." in "".join(turn.assistant_text)
+    assert any("city or county" in text.lower() for text in turn.assistant_text)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "interleaving",
+        "multiple_tools",
+        "conflicting_id",
+        "missing_index",
+        "truncated",
+        "invalid_json",
+        "markup",
+        "empty_tool_finish",
+        "empty_tool_finish_markup",
+    ],
+)
+async def test_phone_llm_rejects_unsupported_stream_without_saving_any_name(failure):
+    events = tool_response(2)
+    if failure == "interleaving":
+        events = events[:-1] + [
+            chunk(
+                {
+                    "tool_calls": [
+                        tool(
+                            7,
+                            id="second",
+                            name="record_name",
+                            arguments='{"first":"Other","middle":"","last":"Example"}',
+                        )
+                    ]
+                }
+            ),
+            chunk({"tool_calls": [tool(2, arguments=" ")]}),
+            chunk(finish_reason="tool_calls"),
+        ]
+    elif failure == "multiple_tools":
+        events[2] = chunk(
+            {
+                "tool_calls": [
+                    tool(2, arguments="{}"),
+                    tool(7, id="second", name="record_name"),
+                ]
+            }
+        )
+    elif failure == "conflicting_id":
+        events[2] = chunk({"tool_calls": [tool(2, id="different", arguments="{}")]})
+    elif failure == "missing_index":
+        events[2] = chunk({"tool_calls": [tool(None, arguments="{}")]})
+    elif failure in {"empty_tool_finish", "empty_tool_finish_markup"}:
+        events = [events[0], events[-1]]
+        if failure == "empty_tool_finish_markup":
+            events.insert(
+                1,
+                chunk(
+                    {
+                        "content": '<|tool_call>call:record_name{"first":"Markup","middle":"","last":"Example"}<tool_call|>'
+                    }
+                ),
+            )
+    elif failure == "truncated":
+        events = events[:-1]
+    elif failure == "invalid_json":
+        events[2] = chunk(
+            {"tool_calls": [tool(2, arguments="{broken private arguments")]}
+        )
+    elif failure == "markup":
+        events.insert(
+            1,
+            chunk(
+                {
+                    "content": '<|tool_call>call:record_name{"first":"Markup","middle":"","last":"Example"}<tool_call|>'
+                }
+            ),
+        )
+        events = events[:-1]  # A rejected response must not recover its valid markup.
+    llm = PhoneLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    dispatched = []
+
+    @llm.event_handler("on_function_calls_started")
+    async def calls_started(service, function_calls):
+        dispatched.extend(function_calls)
+
+    async with replay_client(events) as (api, requests):
+        llm._client = api
+        async with TextSession(llm=llm, initial_node=node_record_name()) as session:
+            initial = await session.start()
+            turn = await session.send_user_turn("Yes, correct.")
+
+    assert len(requests) == 1
+    assert dispatched == []
+    assert turn.current_node == "record_name"
+    assert turn.state == initial.state
+    assert turn.assistant_text == ("Thank you. " + initial.assistant_text[0],)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("indices", [(2, 7), (7, 2)])
+async def test_phone_llm_sequential_calls_keep_ids_and_execute_exactly_once(indices):
+    events = [chunk({"content": "Acknowledgment. "})]
+    for index, identity, value in zip(indices, ["first", "second"], [11, 22]):
+        events.append(chunk({"tool_calls": [tool(index, id=identity, name="record_")]}))
+        events.append(chunk({"tool_calls": [tool(index, name="value")]}))
+        for character in json.dumps({"value": value}):
+            events.append(chunk({"tool_calls": [tool(index, arguments=character)]}))
+    events.append(chunk(finish_reason="tool_calls"))
+    llm = PhoneLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    turn, dispatched, messages, requests = await run_recording_turn(
+        llm, events, followups=2
+    )
+
+    assert turn.state["values"] == [11, 22]
+    assert [call.tool_call_id for call in dispatched] == ["first", "second"]
+    assistant_ids = [
+        call["id"] for message in messages for call in message.get("tool_calls", [])
+    ]
+    result_ids = [
+        message["tool_call_id"] for message in messages if message.get("role") == "tool"
+    ]
+    assert assistant_ids == result_ids == ["first", "second"]
+    # The inherited sequential handler policy requests a continuation per call.
+    assert len(requests) == 3
+    assert "Values recorded." in "".join(turn.assistant_text)
+
+
+@pytest.mark.asyncio
+async def test_phone_llm_cancellation_closes_http_stream_without_dispatching_partial_call():
+    ready = asyncio.Event()
+
+    class HoldingToolStream(httpx.AsyncByteStream):
+        closed = False
+
+        async def __aiter__(self):
+            for event in tool_response(2)[:-1]:
+                yield ("data: " + json.dumps(event) + "\n\n").encode()
+            ready.set()
+            await asyncio.Event().wait()
+
+        async def aclose(self):
+            self.closed = True
+
+    source = HoldingToolStream()
+    llm = PhoneLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    dispatched = []
+
+    @llm.event_handler("on_function_calls_started")
+    async def calls_started(service, function_calls):
+        dispatched.extend(function_calls)
+
+    async with replay_client(source) as (api, _):
+        llm._client = api
+        async with TextSession(llm=llm, initial_node=node_record_name()) as session:
+            initial = await session.start()
+            pending = asyncio.create_task(session.send_user_turn("Yes, correct."))
+            try:
+                await asyncio.wait_for(ready.wait(), timeout=2)
+                await session.close()
+                assert source.closed  # Before the SDK/client context managers close.
+                assert dispatched == []
+                assert session.flow_manager.state == initial.state
+                assert session.flow_manager.current_node == "record_name"
+            finally:
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["invalid_name", "unknown_tool"])
+async def test_phone_llm_schema_or_unknown_tool_error_never_claims_saved_name(failure):
+    events = tool_response(
+        2,
+        name="unadvertised" if failure == "unknown_tool" else "record_name",
+        arguments={"first": "", "middle": "", "last": "Example"},
+    )
+    followup = [
+        chunk({"content": "Please give your first and last name."}),
+        chunk(finish_reason="stop"),
+    ]
+    llm = PhoneLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    async with replay_client(events, followup) as (api, requests):
+        llm._client = api
+        async with TextSession(
+            llm=llm, initial_node=node_record_name(), flush_timeout_secs=1
+        ) as session:
+            initial = await session.start()
+            turn = await session.send_user_turn("Yes, correct.")
+    assert turn.current_node == "record_name"
+    assert turn.state == initial.state
+    assert len(requests) == 2
+    results = [
+        message for message in requests[1]["messages"] if message.get("role") == "tool"
+    ]
+    assert len(results) == 1
+    assert '"status": "success"' not in results[0]["content"]
+    assert "Please give your first and last name." in "".join(turn.assistant_text)
 
 
 class FakeValidator:
@@ -1404,8 +1636,8 @@ async def test_phone_llm_replaces_unparseable_markup_with_repair(monkeypatch, ma
     llm.run_function_calls = AsyncMock()
 
     async def fake_process(self, ctx):
-        for chunk in markup:
-            await self._push_llm_text(chunk)
+        for fragment in markup:
+            await self._push_llm_text(fragment)
 
     async def capture(self, text):
         pushed.append(text)
@@ -2070,8 +2302,8 @@ async def test_phone_llm_sanitizes_other_text_paths_before_tts(
 
     monkeypatch.setattr(OpenAILLMService, "push_frame", capture)
     await llm.push_frame(LLMFullResponseStartFrame())
-    for chunk in text:
-        await llm._push_llm_text(chunk)
+    for fragment in text:
+        await llm._push_llm_text(fragment)
     await llm.push_frame(LLMFullResponseEndFrame())
 
     assert "".join(pushed) == expected
