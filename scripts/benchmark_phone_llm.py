@@ -326,6 +326,7 @@ async def run_case(
 ) -> dict[str, Any]:
     started = time.perf_counter()
     first_chunk_at: float | None = None
+    first_output_at: float | None = None
     text_parts: list[str] = []
     tool_calls: dict[int, dict[str, str]] = {}
     prompt_tokens: int | None = None
@@ -358,6 +359,18 @@ async def run_case(
 
             for choice in chunk.choices:
                 delta = choice.delta
+                # Role-only events and generated call IDs are not model output.
+                # Tool requests may never contain prose, so count their first
+                # function-name/argument fragment as output too.
+                if first_output_at is None and (
+                    delta.content
+                    or any(
+                        call.function
+                        and (call.function.name or call.function.arguments)
+                        for call in delta.tool_calls or []
+                    )
+                ):
+                    first_output_at = time.perf_counter()
                 if delta.content:
                     text_parts.append(delta.content)
                 for tool_call in delta.tool_calls or []:
@@ -372,9 +385,9 @@ async def run_case(
                     if tool_call.function and tool_call.function.arguments:
                         entry["arguments"] += tool_call.function.arguments
 
+        finished = time.perf_counter()
         call_list = [tool_calls[index] for index in sorted(tool_calls)]
         valid, validation = validate_tool_calls(call_list, case)
-        finished = time.perf_counter()
         return {
             "variant": variant.name,
             "case": case.name,
@@ -385,10 +398,12 @@ async def run_case(
             "text": "".join(text_parts),
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
-            "ttft_ms": round(
-                ((first_chunk_at or finished) - started) * 1000,
-                1,
-            ),
+            "first_chunk_ms": round((first_chunk_at - started) * 1000, 1)
+            if first_chunk_at is not None
+            else None,
+            "ttft_ms": round((first_output_at - started) * 1000, 1)
+            if first_output_at is not None
+            else None,
             "total_ms": round((finished - started) * 1000, 1),
         }
     except Exception as error:  # noqa: BLE001 - benchmark records provider failures
@@ -402,6 +417,7 @@ async def run_case(
             "text": "",
             "prompt_tokens": None,
             "completion_tokens": None,
+            "first_chunk_ms": None,
             "ttft_ms": None,
             "total_ms": round((time.perf_counter() - started) * 1000, 1),
         }
@@ -418,6 +434,11 @@ def summarize(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
         ]
         valid = [result for result in group if result["valid_tool_call"]]
         ttft = [result["ttft_ms"] for result in group if result["ttft_ms"] is not None]
+        first_chunk = [
+            result["first_chunk_ms"]
+            for result in group
+            if result.get("first_chunk_ms") is not None
+        ]
         total = [
             result["total_ms"] for result in group if result["total_ms"] is not None
         ]
@@ -437,6 +458,9 @@ def summarize(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "case": case,
                 "runs": len(group),
                 "valid_tool_call_rate": round(len(valid) / len(group), 3),
+                "mean_first_chunk_ms": round(statistics.mean(first_chunk), 1)
+                if first_chunk
+                else None,
                 "mean_ttft_ms": round(statistics.mean(ttft), 1) if ttft else None,
                 "mean_total_ms": round(statistics.mean(total), 1) if total else None,
                 "prompt_tokens": round(statistics.mean(prompt_tokens), 1)
@@ -469,6 +493,7 @@ async def benchmark(
         "generated_at": datetime.now(UTC).isoformat(),
         "runs_per_case": runs,
         "disable_thinking": disable_thinking,
+        "ttft_definition": "Client-observed time to first nonempty text or tool function-name/argument delta; excludes role-only events and call IDs. Includes network and service queueing.",
         "variants": [asdict(variant) for variant in variants],
         "summary": summarize(results),
         "results": results,
@@ -487,8 +512,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument(
         "--api-key",
-        default=os.environ.get("OMLX_API_KEY", "sk-no-key-required"),
-        help="API key sent to OpenAI-compatible servers (defaults to OMLX_API_KEY)",
+        default=os.environ.get("OPENAI_COMPATIBLE_API_KEY")
+        or os.environ.get("OMLX_API_KEY")
+        or "sk-no-key-required",
+        help="API key (defaults to OPENAI_COMPATIBLE_API_KEY, then OMLX_API_KEY)",
     )
     parser.add_argument(
         "--output", type=Path, default=Path("logs/phone_llm_benchmark.json")

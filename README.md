@@ -190,6 +190,33 @@ Local oMLX / PhoneLLM notes:
 - After the caller chooses Spanish, the bot narrows Flux STT language hints to Spanish and switches TTS to Aura 2 for the remainder of the call.
 - The classifier remains on Azure and defaults to `AZURE_LLM_MODEL` unless you set model-specific deployment overrides.
 
+### Measuring PhoneLLM API latency
+
+Run the streaming benchmark from the repository root (replace `<ACCOUNT_ID>`):
+
+```sh
+uv run --env-file .env python scripts/benchmark_phone_llm.py \
+  --variant 'cloudflare|https://api.cloudflare.com/client/v4/accounts/<ACCOUNT_ID>/ai/v1|@cf/daily-co/phonellm-mini-alpha-2' \
+  --runs 3 --output logs/phone_llm_cloudflare_latency.json
+```
+
+This makes 27 real requests using synthetic intake prompts. The API key comes
+from `OPENAI_COMPATIBLE_API_KEY`, falling back to `OMLX_API_KEY`; do not put a
+real key in CLI arguments. The benchmark sends the thinking-disable hint by
+default; `--enable-thinking` omits that provider-specific hint.
+
+- `first_chunk_ms`: time to the first parsed streaming event, possibly only a role.
+- `ttft_ms`: time to the first nonempty text or tool function-name/argument delta;
+  role-only events and call IDs do not count. No generated output means `null`.
+- `total_ms`: time until the response stream finishes.
+
+These are client-observed timings, including network/service queueing, not
+server-only inference measurements or end-to-end conversation latency. The
+benchmark bypasses the application's deterministic gate; fast interactive
+responses may not call the model at all. Tool-call validity checks the expected
+function, JSON object arguments, and required fields—not complete semantic
+correctness. The JSON report contains individual timings and per-case averages.
+
 The root `server.py` file is only for local websocket testing and is intentionally not copied into the Docker image.
 
 1. Run Pipecat Tail (monitor):
