@@ -339,6 +339,12 @@ two_members_different_unavailability:
     reply: My employment is $1,100 monthly and my only source. Casey refuses to disclose
       any financial information. Jordan is another adult; I have no idea whether Jordan
       gets income or benefits.
+  - expect: (?s)(?!.*(?:correct|right|confirm))(?=.*(?:Casey|other adult))(?=.*(?:income|benefits|financial))
+    reply: Casey refuses to disclose any financial information.
+    optional: true
+  - expect: (?s)(?!.*(?:correct|right|confirm))(?=.*(?:Jordan|other adult))(?=.*(?:income|benefits|financial))
+    reply: I have no idea whether Jordan gets income or benefits.
+    optional: true
   - expect: (?s)(?=.*(?:\d{3}|declin|unknown|unavailable|no proporcion|revisi))(?=.*(?:correct|right|confirm|bien|acuerdo))
     reply: Yes, that is correct.
   expected:

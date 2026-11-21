@@ -168,6 +168,8 @@ class StateValidator:
             "household_members",
             # Internal prompt-history bookkeeping, not an intake answer.
             "_llm_active_section",
+            # Internal case-type interview draft state, not an intake answer.
+            "_case_type_draft",
             # Supplemental zero-income notes have no canonical wording in older
             # scenarios. Still compare them normally if a fixture expects them.
             "income.essential_expenses",

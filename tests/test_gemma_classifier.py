@@ -190,19 +190,18 @@ async def test_deadline_includes_waiting_for_classifier_capacity():
 
 
 @pytest.mark.asyncio
-async def test_development_classifier_uses_effective_override_and_never_retries(
+async def test_case_classifier_uses_effective_override_service_tier_and_never_retries(
     monkeypatch,
 ):
     from intake_bot import bot
 
-    monkeypatch.setenv("INTAKE_CASE_CLASSIFIER", "gemma4-dev")
-    monkeypatch.setenv("CONVERSATIONAL_LLM_PROVIDER", "openai-compatible")
-    monkeypatch.setenv("OPENAI_COMPATIBLE_MODEL", "not-the-effective-model")
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "test-key")
+    monkeypatch.setenv("BEDROCK_LLM_MODEL", "not-the-effective-model")
     monkeypatch.setenv(
-        "OPENAI_COMPATIBLE_BASE_URL", "https://classifier.example/openai/v1"
+        "BEDROCK_MANTLE_BASE_URL", "https://classifier.example/openai/v1"
     )
-    monkeypatch.setenv("OPENAI_COMPATIBLE_API_KEY", "test-key")
-    monkeypatch.setenv("OPENAI_COMPATIBLE_DISABLE_THINKING", "false")
+    monkeypatch.setenv("BEDROCK_SERVICE_TIER", "priority")
+    monkeypatch.setenv("BEDROCK_PROJECT_ID", "vlas-prod-billing")
     requests, clients = [], []
 
     def unavailable(request):
@@ -220,7 +219,8 @@ async def test_development_classifier_uses_effective_override_and_never_retries(
     monkeypatch.setattr(bot, "AsyncOpenAI", sdk_client)
     llm = bot._build_conversational_llm(model="google.gemma-4-26b-a4b")
     try:
-        async with bot.open_development_classifier(llm) as classifier:
+        async with bot.open_case_classifier(llm) as classifier:
+            assert classifier is not None
             assert await classifier.classify(
                 "A finance dispute", "English"
             ) == Unavailable("provider_error")
@@ -229,28 +229,21 @@ async def test_development_classifier_uses_effective_override_and_never_retries(
     (request,) = requests
     assert request.url == "https://classifier.example/openai/v1/chat/completions"
     assert request.headers["authorization"] == "Bearer test-key"
-    assert json.loads(request.content)["model"] == "google.gemma-4-26b-a4b"
+    assert request.headers["openai-project"] == "vlas-prod-billing"
+    body = json.loads(request.content)
+    assert body["model"] == "google.gemma-4-26b-a4b"
+    assert body["service_tier"] == "priority"
+    assert "chat_template_kwargs" not in body
     assert clients[0].is_closed()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("model", "url"),
-    [
-        ("other-model", "https://classifier.example/v1"),
-        ("google.gemma-4-26b-a4b", "https://bedrock-mantle.us-east-2.api.aws/v1"),
-    ],
-)
-async def test_opt_in_rejects_an_incompatible_target(monkeypatch, model, url):
+async def test_bedrock_mantle_rejects_non_openai_v1_route(monkeypatch):
     from intake_bot import bot
 
-    monkeypatch.setenv("INTAKE_CASE_CLASSIFIER", "gemma4-dev")
-    monkeypatch.setenv("CONVERSATIONAL_LLM_PROVIDER", "openai-compatible")
-    monkeypatch.setenv("OPENAI_COMPATIBLE_BASE_URL", url)
-    llm = bot._build_conversational_llm(model=model)
-    try:
-        with pytest.raises(ValueError, match="Gemma 4"):
-            async with bot.open_development_classifier(llm):
-                pytest.fail("an incompatible target must fail before opening a client")
-    finally:
-        await llm._client.close()
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "test-key")
+    monkeypatch.setenv(
+        "BEDROCK_MANTLE_BASE_URL", "https://bedrock-mantle.us-east-2.api.aws/v1"
+    )
+    with pytest.raises(ValueError, match="/openai/v1"):
+        bot._build_conversational_llm(model="google.gemma-4-26b-a4b")

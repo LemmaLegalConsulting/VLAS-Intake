@@ -45,9 +45,13 @@ def test_isolated_bot_import(tmp_path):
     # and strip PYTHONPATH/PYTHONHOME so inherited paths cannot leak in.
     env = {k: v for k, v in os.environ.items() if not k.startswith("ENABLE_")}
     for key in (
-        "AZURE_API_KEY",
-        "AZURE_LLM_ENDPOINT",
-        "AZURE_LLM_MODEL",
+        "AWS_BEARER_TOKEN_BEDROCK",
+        "AWS_REGION",
+        "AWS_DEFAULT_REGION",
+        "BEDROCK_MANTLE_BASE_URL",
+        "BEDROCK_LLM_MODEL",
+        "BEDROCK_SERVICE_TIER",
+        "BEDROCK_PROJECT_ID",
         "DEEPGRAM_API_KEY",
         "DIALPAD_API_KEY",
         "DIALPAD_SMS_NUMBER",
@@ -69,10 +73,10 @@ def test_isolated_bot_import(tmp_path):
         "LEGALSERVER_TESTING_DISABLE_CONNECTION",
         "WEBSOCKET_USER_IDLE_TIMEOUT_SECS",
         "WEBSOCKET_TEST_USER_IDLE_TIMEOUT_SECS",
-        "DEEPGRAM_TTS_VOICE_EN",
-        "DEEPGRAM_TTS_VOICE_ES",
-        "AZURE_CLASSIFIER_GPT_4_1_MINI_DEPLOYMENT",
-        "AZURE_CLASSIFIER_GPT_5_NANO_DEPLOYMENT",
+        "DEEPGRAM_STT_MODEL",
+        "DEEPGRAM_STT_ENGLISH_MODEL",
+        "DEEPGRAM_STT_SWITCH_TO_ENGLISH_ONLY",
+        "DEEPGRAM_TTS_VOICE",
         "DEEPGRAM_FLUX_EAGER_EOT_THRESHOLD",
         "DEEPGRAM_FLUX_EOT_THRESHOLD",
         "DEEPGRAM_FLUX_EOT_TIMEOUT_MS",
@@ -196,26 +200,29 @@ def test_referral_content_via_production_loader():
     assert content.sms_es
 
 
-# 2d. classifier_prompts.yml — Classifier._load_prompts
-def test_classifier_prompts_via_production_loader():
-    from intake_bot.services.classifier import Classifier
+# 2d. case_classifier_catalog_v1.json — GemmaCaseClassifier
+def test_classifier_catalog_via_production_loader():
+    from intake_bot.services.gemma_classifier import GemmaCaseClassifier
 
-    prompts = Classifier._load_prompts()
-    assert "default" in prompts
-    assert "{{taxonomy}}" in prompts["default"] or len(prompts["default"]) > 0
+    async def noop_chat(_system: str, _data: str) -> str:
+        return '{"choice":"needs_clarification"}'
+
+    classifier = GemmaCaseClassifier(noop_chat)
+    assert len(classifier._labels) == 97
 
 
-# 2e. node_prompts.yml — NodePrompts (uses DATA_DIR / "node_prompts.yml")
+# 2e. node_prompts.yml & all_llm_prompts.yml — NodePrompts & all_llm_flow
 def test_node_prompts_via_production_loader():
+    from intake_bot.all_llm_flow import _prompts
     from intake_bot.utils.node_prompts import NodePrompts
 
     prompts = NodePrompts()
-    initial = prompts.get("initial")
-    assert initial is not None
-    assert "task_messages" in initial
-
     spoken = prompts.get_spoken_prompt("initial_greeting")
     assert isinstance(spoken, str) and len(spoken) > 0
+
+    all_llm = _prompts()
+    assert isinstance(all_llm.get("role"), str) and len(all_llm["role"]) > 0
+    assert "record_language" in all_llm.get("steps", {})
 
 
 # 2f. federal_poverty_scale.json — get_poverty_scale_data
@@ -314,13 +321,13 @@ async def test_sentinel_pii_not_in_classifier_logs(monkeypatch):
     sink_id = logger.add(log_sink, level="INFO")
 
     try:
-        from intake_bot.services.classifier import Classifier
+        from intake_bot.services.gemma_classifier import GemmaCaseClassifier
 
-        clf = Classifier()
-        clf.taxonomy = {"Test": "99 Test"}
-        clf.providers = []
+        async def noop_chat(_system: str, _data: str) -> str:
+            return '{"choice":"needs_clarification"}'
 
-        response = await clf.classify(problem_description=SENTINEL_PII)
+        clf = GemmaCaseClassifier(noop_chat)
+        response = await clf.classify(SENTINEL_PII, "English")
         assert response is not None
 
         for entry in captured:
@@ -427,9 +434,9 @@ ok = _check_module(_nv, 'intake_bot.nodes.validator') and ok
 import intake_bot.services.dialpad as _dp
 ok = _check_module(_dp, 'intake_bot.services.dialpad') and ok
 
-from intake_bot.services.classifier import Classifier
-import intake_bot.services.classifier as _clf
-ok = _check_module(_clf, 'intake_bot.services.classifier') and ok
+from intake_bot.services.gemma_classifier import GemmaCaseClassifier
+import intake_bot.services.gemma_classifier as _clf
+ok = _check_module(_clf, 'intake_bot.services.gemma_classifier') and ok
 
 import intake_bot.services.poverty as _pv
 ok = _check_module(_pv, 'intake_bot.services.poverty') and ok
@@ -437,6 +444,9 @@ ok = _check_module(_pv, 'intake_bot.services.poverty') and ok
 # ---- force data-file loads ----
 from intake_bot.utils.node_prompts import NodePrompts
 NodePrompts()
+
+from intake_bot.all_llm_flow import _prompts as _load_all_llm_prompts
+_ = _load_all_llm_prompts()
 
 from intake_bot.services.reference_data import ReferenceDataLoader
 _ = ReferenceDataLoader().get_all()
@@ -446,7 +456,9 @@ _ = IntakeValidator.ASSET_EXEMPT_SINGLE_WORDS
 from intake_bot.services.dialpad import _load_referral_content
 _ = _load_referral_content()
 
-_ = Classifier._load_prompts()
+async def _noop_chat(_s, _u):
+    return '{"choice":"needs_clarification"}'
+_ = GemmaCaseClassifier(_noop_chat)
 
 from intake_bot.services.poverty import get_poverty_scale_data
 _ = get_poverty_scale_data()
@@ -492,9 +504,13 @@ def test_cold_start_from_isolated_copy(tmp_path):
 
     env = {k: v for k, v in os.environ.items() if not k.startswith("ENABLE_")}
     cred_keys = [
-        "AZURE_API_KEY",
-        "AZURE_LLM_ENDPOINT",
-        "AZURE_LLM_MODEL",
+        "AWS_BEARER_TOKEN_BEDROCK",
+        "AWS_REGION",
+        "AWS_DEFAULT_REGION",
+        "BEDROCK_MANTLE_BASE_URL",
+        "BEDROCK_LLM_MODEL",
+        "BEDROCK_SERVICE_TIER",
+        "BEDROCK_PROJECT_ID",
         "DEEPGRAM_API_KEY",
         "DIALPAD_API_KEY",
         "DIALPAD_SMS_NUMBER",
@@ -516,10 +532,10 @@ def test_cold_start_from_isolated_copy(tmp_path):
         "LEGALSERVER_TESTING_DISABLE_CONNECTION",
         "WEBSOCKET_USER_IDLE_TIMEOUT_SECS",
         "WEBSOCKET_TEST_USER_IDLE_TIMEOUT_SECS",
-        "DEEPGRAM_TTS_VOICE_EN",
-        "DEEPGRAM_TTS_VOICE_ES",
-        "AZURE_CLASSIFIER_GPT_4_1_MINI_DEPLOYMENT",
-        "AZURE_CLASSIFIER_GPT_5_NANO_DEPLOYMENT",
+        "DEEPGRAM_STT_MODEL",
+        "DEEPGRAM_STT_ENGLISH_MODEL",
+        "DEEPGRAM_STT_SWITCH_TO_ENGLISH_ONLY",
+        "DEEPGRAM_TTS_VOICE",
         "DEEPGRAM_FLUX_EAGER_EOT_THRESHOLD",
         "DEEPGRAM_FLUX_EOT_THRESHOLD",
         "DEEPGRAM_FLUX_EOT_TIMEOUT_MS",

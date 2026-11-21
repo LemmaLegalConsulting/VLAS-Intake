@@ -10,7 +10,7 @@
         "loguru>=0.7.3",
         "openai>=3.13.0",
         "phonenumberslite>=9.0.39",
-        "pipecat-ai[azure,daily,deepgram,runner,silero,webrtc]>=1.16.0,<2",
+        "pipecat-ai[daily,deepgram,runner,webrtc]>=1.16.0,<2",
         "pipecatcloud>=1.2.0",
         "pydantic>=2.13.5",
         "python-dotenv>=1.2.3",

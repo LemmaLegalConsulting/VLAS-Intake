@@ -4,16 +4,13 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 import pytest
 from pipecat.flows import ContextStrategy
 from pipecat.frames.frames import (
-    ManuallySwitchServiceFrame,
+    STTUpdateSettingsFrame,
     TTSSpeakFrame,
     TTSStoppedFrame,
-    TTSUpdateSettingsFrame,
 )
-from pipecat.services.deepgram.flux.tts import DeepgramFluxTTSSettings
-from pipecat.services.deepgram.tts import DeepgramTTSSettings
+from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
 from pipecat.transcriptions.language import Language
 
-from intake_bot.models.classifier import ClassificationResponse
 from intake_bot.models.intake_flow_result import Status
 from intake_bot.models.validator import Assets, HouseholdIncome
 from intake_bot.nodes.nodes import (
@@ -39,9 +36,7 @@ from intake_bot.nodes.nodes import (
     record_assets_investments,
     record_assets_list,
     record_assets_other_property,
-    record_assets_presence,
     record_assets_receives_benefits,
-    record_case_type,
     record_citizenship,
     record_date_of_birth,
     record_domestic_violence,
@@ -56,12 +51,10 @@ from intake_bot.nodes.nodes import (
     record_phone_type,
     record_service_area,
     record_ssn_last_4,
-    send_case_type_referral_and_end,
     send_general_referral_and_end,
     system_phone_number,
 )
 from intake_bot.nodes.validator import IntakeValidator
-from intake_bot.people import PeopleRegistry
 from intake_bot.services.dialpad import REFERRAL
 from intake_bot.utils.node_prompts import NodePrompts
 
@@ -69,26 +62,6 @@ ACKNOWLEDGMENT_BY_LANGUAGE = {
     "english": "Okay",
     "spanish": "De acuerdo",
 }
-
-
-def _normalized_language(language: str | None) -> str:
-    return "spanish" if (language or "").strip().lower() == "spanish" else "english"
-
-
-def _with_acknowledgment(text: str, acknowledgment: str | None = None) -> str:
-    if not acknowledgment:
-        return text
-
-    if text.startswith("I "):
-        normalized = text
-    else:
-        normalized = text
-        for index, char in enumerate(text):
-            if char.isalpha():
-                normalized = text[:index] + char.lower() + text[index + 1 :]
-                break
-
-    return f"{acknowledgment}, {normalized}"
 
 
 async def _assert_spoken_next_node(
@@ -112,10 +85,6 @@ def flow_manager():
     fm.state = {}
     fm.worker.queue_frame = AsyncMock()
     fm.worker.flush_pipeline = AsyncMock(return_value=True)
-    fm._tts_services = {
-        Language.EN: MagicMock(name="english_tts"),
-        Language.ES: MagicMock(name="spanish_tts"),
-    }
     return fm
 
 
@@ -133,13 +102,7 @@ def patch_validator(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def patch_prompts(monkeypatch, prompt_loader):
-    prompts_mock = MagicMock()
-    prompts_mock.get.side_effect = lambda k, **kwargs: {f"""{k}_prompt""": True}
-    prompts_mock.get_acknowledgment_phrase.side_effect = (
-        lambda category, language="english": ACKNOWLEDGMENT_BY_LANGUAGE[
-            _normalized_language(language)
-        ]
-    )
+    prompts_mock = MagicMock(spec=NodePrompts)
     prompts_mock.get_spoken_prompt.side_effect = prompt_loader.get_spoken_prompt
     monkeypatch.setattr("intake_bot.nodes.nodes.prompts", prompts_mock)
     return prompts_mock
@@ -153,7 +116,7 @@ async def test_system_phone_number_with_phone(flow_manager, patch_validator):
     assert isinstance(result, dict)
     assert result["status"] == Status.SUCCESS
     assert result["phone_number"] == "+18665345243"
-    assert "record_language_prompt" in next_node
+    assert next_node["name"] == "record_language"
     assert next_node["respond_immediately"] is False
     assert next_node["pre_actions"][0]["type"] == "function"
 
@@ -164,7 +127,7 @@ async def test_system_phone_number_without_phone(flow_manager, patch_validator):
     result, next_node = await system_phone_number(flow_manager)
     assert isinstance(result, dict)
     assert result["status"] == Status.ERROR
-    assert "record_language_prompt" in next_node
+    assert next_node["name"] == "record_language"
     assert next_node["respond_immediately"] is False
 
 
@@ -215,46 +178,24 @@ async def test_system_phone_number_queues_bilingual_language_prompt(
 ):
     patch_validator.check_phone_number = AsyncMock(return_value=(False, ""))
 
-    with patch(
-        "intake_bot.nodes.nodes.get_deepgram_tts_voices",
-        side_effect=["voice-en", "voice-es", "voice-en"],
-    ):
-        _, next_node = await system_phone_number(flow_manager)
-        prompt_action = next_node["pre_actions"][0]
+    _, next_node = await system_phone_number(flow_manager)
+    prompt_action = next_node["pre_actions"][0]
 
-        await prompt_action["handler"](prompt_action, flow_manager)
+    await prompt_action["handler"](prompt_action, flow_manager)
 
     queued_frames = [
         call.args[0] for call in flow_manager.worker.queue_frame.await_args_list
     ]
 
-    assert len(queued_frames) == 8
-    assert isinstance(queued_frames[0], TTSUpdateSettingsFrame)
-    assert isinstance(queued_frames[0].delta, DeepgramFluxTTSSettings)
-    assert queued_frames[0].delta.voice == "voice-en"
-    assert queued_frames[0].service is flow_manager._tts_services[Language.EN]
-    assert isinstance(queued_frames[1], ManuallySwitchServiceFrame)
-    assert queued_frames[1].service is flow_manager._tts_services[Language.EN]
-    assert isinstance(queued_frames[2], TTSSpeakFrame)
-    assert queued_frames[2].text == prompt_loader.get_spoken_prompt(
+    assert len(queued_frames) == 2
+    assert isinstance(queued_frames[0], TTSSpeakFrame)
+    assert queued_frames[0].text == prompt_loader.get_spoken_prompt(
         "record_language_prompt_english"
     )
-    assert isinstance(queued_frames[3], TTSUpdateSettingsFrame)
-    assert isinstance(queued_frames[3].delta, DeepgramTTSSettings)
-    assert queued_frames[3].delta.voice == "voice-es"
-    assert queued_frames[3].service is flow_manager._tts_services[Language.ES]
-    assert isinstance(queued_frames[4], ManuallySwitchServiceFrame)
-    assert queued_frames[4].service is flow_manager._tts_services[Language.ES]
-    assert isinstance(queued_frames[5], TTSSpeakFrame)
-    assert queued_frames[5].text == prompt_loader.get_spoken_prompt(
+    assert isinstance(queued_frames[1], TTSSpeakFrame)
+    assert queued_frames[1].text == prompt_loader.get_spoken_prompt(
         "record_language_prompt_spanish"
     )
-    assert isinstance(queued_frames[6], TTSUpdateSettingsFrame)
-    assert isinstance(queued_frames[6].delta, DeepgramFluxTTSSettings)
-    assert queued_frames[6].delta.voice == "voice-en"
-    assert queued_frames[6].service is flow_manager._tts_services[Language.EN]
-    assert isinstance(queued_frames[7], ManuallySwitchServiceFrame)
-    assert queued_frames[7].service is flow_manager._tts_services[Language.EN]
     assert (
         prompt_loader.get_spoken_prompt("record_language_prompt_english")
         == "Would you like to continue in English or Spanish?"
@@ -285,17 +226,13 @@ async def test_initial_language_prompt_uses_tts_completion_events(
     flow_manager.worker.flush_pipeline = AsyncMock()
     action = node_record_language(include_initial_greeting=True)["pre_actions"][0]
 
-    with patch(
-        "intake_bot.nodes.nodes.get_deepgram_tts_voices",
-        side_effect=["voice-en", "voice-es", "voice-en"],
-    ):
-        await action["handler"](action, flow_manager)
+    await action["handler"](action, flow_manager)
 
     flow_manager.worker.flush_pipeline.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_initial_language_prompt_drains_each_utterance_before_switching(
+async def test_initial_language_prompt_drains_each_utterance(
     flow_manager,
 ):
     events = []
@@ -311,11 +248,7 @@ async def test_initial_language_prompt_drains_each_utterance_before_switching(
     flow_manager.worker.flush_pipeline = AsyncMock(side_effect=record_flush)
     action = node_record_language(include_initial_greeting=True)["pre_actions"][0]
 
-    with patch(
-        "intake_bot.nodes.nodes.get_deepgram_tts_voices",
-        side_effect=["voice-en", "voice-es", "voice-en"],
-    ):
-        await action["handler"](action, flow_manager)
+    await action["handler"](action, flow_manager)
 
     tts_positions = [
         index
@@ -343,11 +276,7 @@ async def test_initial_language_prompt_stops_when_caller_starts_speaking(
     flow_manager.worker.flush_pipeline = AsyncMock(side_effect=flush_and_interrupt)
     action = node_record_language(include_initial_greeting=True)["pre_actions"][0]
 
-    with patch(
-        "intake_bot.nodes.nodes.get_deepgram_tts_voices",
-        side_effect=["voice-en", "voice-es", "voice-en"],
-    ):
-        await action["handler"](action, flow_manager)
+    await action["handler"](action, flow_manager)
 
     spoken_texts = [
         call.args[0].text
@@ -358,10 +287,6 @@ async def test_initial_language_prompt_stops_when_caller_starts_speaking(
         prompt_loader.get_spoken_prompt("initial_greeting"),
         prompt_loader.get_spoken_prompt("record_language_prompt_english"),
     ]
-    assert (
-        flow_manager.worker.queue_frame.await_args_list[-1].args[0].service
-        is (flow_manager._tts_services[Language.EN])
-    )
 
 
 @pytest.mark.asyncio
@@ -372,35 +297,26 @@ async def test_node_record_language_can_include_initial_greeting(
     transcript_handler.save_assistant_tts = AsyncMock()
     flow_manager.state["_transcript_handler"] = transcript_handler
 
-    with patch(
-        "intake_bot.nodes.nodes.get_deepgram_tts_voices",
-        side_effect=["voice-en", "voice-es", "voice-en"],
-    ):
-        node = node_record_language(include_initial_greeting=True)
-        prompt_action = node["pre_actions"][0]
+    node = node_record_language(include_initial_greeting=True)
+    prompt_action = node["pre_actions"][0]
 
-        await prompt_action["handler"](prompt_action, flow_manager)
+    await prompt_action["handler"](prompt_action, flow_manager)
 
     queued_frames = [
         call.args[0] for call in flow_manager.worker.queue_frame.await_args_list
     ]
 
+    assert len(queued_frames) == 3
     assert isinstance(queued_frames[0], TTSSpeakFrame)
     assert queued_frames[0].text == prompt_loader.get_spoken_prompt("initial_greeting")
-    assert isinstance(queued_frames[1], TTSUpdateSettingsFrame)
-    assert isinstance(queued_frames[2], ManuallySwitchServiceFrame)
-    assert isinstance(queued_frames[3], TTSSpeakFrame)
-    assert queued_frames[3].text == prompt_loader.get_spoken_prompt(
+    assert isinstance(queued_frames[1], TTSSpeakFrame)
+    assert queued_frames[1].text == prompt_loader.get_spoken_prompt(
         "record_language_prompt_english"
     )
-    assert isinstance(queued_frames[4], TTSUpdateSettingsFrame)
-    assert isinstance(queued_frames[5], ManuallySwitchServiceFrame)
-    assert isinstance(queued_frames[6], TTSSpeakFrame)
-    assert queued_frames[6].text == prompt_loader.get_spoken_prompt(
+    assert isinstance(queued_frames[2], TTSSpeakFrame)
+    assert queued_frames[2].text == prompt_loader.get_spoken_prompt(
         "record_language_prompt_spanish"
     )
-    assert isinstance(queued_frames[7], TTSUpdateSettingsFrame)
-    assert isinstance(queued_frames[8], ManuallySwitchServiceFrame)
     transcript_handler.save_assistant_tts.assert_has_awaits(
         [
             call(prompt_loader.get_spoken_prompt("initial_greeting")),
@@ -411,48 +327,65 @@ async def test_node_record_language_can_include_initial_greeting(
 
 
 @pytest.mark.asyncio
-async def test_record_language(flow_manager, prompt_loader):
+async def test_record_language_english_switches_flux_stt_to_english_only_by_default(
+    flow_manager, monkeypatch
+):
+    monkeypatch.delenv("DEEPGRAM_STT_SWITCH_TO_ENGLISH_ONLY", raising=False)
+    monkeypatch.delenv("DEEPGRAM_STT_ENGLISH_MODEL", raising=False)
     flow_manager.state["phone"] = "+18665345243"
     transcript_handler = MagicMock()
     transcript_handler.save_assistant_tts = AsyncMock()
     flow_manager.state["_transcript_handler"] = transcript_handler
+
     result, next_node = await record_language(flow_manager, "English")
+
     assert isinstance(result, dict)
     assert result["status"] == Status.SUCCESS
     assert flow_manager.state["language"]["language"] == "English"
-    assert (
-        flow_manager.worker.queue_frame.await_count == 3
-    )  # STT update + TTS configuration + provider switch
-    queued_frames = [
-        call.args[0] for call in flow_manager.worker.queue_frame.await_args_list
-    ]
-    assert isinstance(queued_frames[1], TTSUpdateSettingsFrame)
-    assert isinstance(queued_frames[1].delta, DeepgramFluxTTSSettings)
-    assert queued_frames[1].service is flow_manager._tts_services[Language.EN]
-    assert isinstance(queued_frames[2], ManuallySwitchServiceFrame)
-    assert queued_frames[2].service is flow_manager._tts_services[Language.EN]
-    assert "record_phone_number_prompt" in next_node
+    assert flow_manager.state["tts_voice"] == "flux-alexis-en"
+    assert flow_manager.worker.queue_frame.await_count == 1
+    queued = flow_manager.worker.queue_frame.await_args_list[0].args[0]
+    assert isinstance(queued, STTUpdateSettingsFrame)
+    assert isinstance(queued.delta, DeepgramFluxSTTService.Settings)
+    assert queued.delta.model == "flux-general-en"
+    assert queued.delta.language_hints == []
+    assert next_node["name"] == "record_phone_number"
     assert "pre_actions" not in next_node
     assert next_node.get("respond_immediately", True) is True
     transcript_handler.save_assistant_tts.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_record_spanish_language_selects_aura_tts(flow_manager):
+async def test_record_language_english_stays_multilingual_when_toggle_disabled(
+    flow_manager, monkeypatch
+):
+    monkeypatch.setenv("DEEPGRAM_STT_SWITCH_TO_ENGLISH_ONLY", "false")
+    flow_manager.state["phone"] = "+18665345243"
+
+    result, next_node = await record_language(flow_manager, "English")
+
+    assert result["status"] == Status.SUCCESS
+    assert flow_manager.worker.queue_frame.await_count == 1
+    queued = flow_manager.worker.queue_frame.await_args_list[0].args[0]
+    assert isinstance(queued, STTUpdateSettingsFrame)
+    assert queued.delta.language_hints == [Language.EN]
+    assert next_node["name"] == "record_phone_number"
+
+
+@pytest.mark.asyncio
+async def test_record_spanish_language_narrows_flux_stt_and_keeps_flux_tts(
+    flow_manager,
+):
     flow_manager.state["phone"] = "+18665345243"
 
     result, _ = await record_language(flow_manager, "Spanish")
 
     assert result["status"] == Status.SUCCESS
-    queued_frames = [
-        call.args[0] for call in flow_manager.worker.queue_frame.await_args_list
-    ]
-    assert isinstance(queued_frames[1], TTSUpdateSettingsFrame)
-    assert isinstance(queued_frames[1].delta, DeepgramTTSSettings)
-    assert queued_frames[1].delta.voice == "aura-2-olivia-es"
-    assert queued_frames[1].service is flow_manager._tts_services[Language.ES]
-    assert isinstance(queued_frames[2], ManuallySwitchServiceFrame)
-    assert queued_frames[2].service is flow_manager._tts_services[Language.ES]
+    assert flow_manager.state["tts_voice"] == "flux-alexis-en"
+    assert flow_manager.worker.queue_frame.await_count == 1
+    queued = flow_manager.worker.queue_frame.await_args_list[0].args[0]
+    assert isinstance(queued, STTUpdateSettingsFrame)
+    assert queued.delta.language_hints == [Language.ES]
 
 
 @pytest.mark.asyncio
@@ -470,13 +403,13 @@ async def test_record_spanish_language_selects_aura_tts(flow_manager):
 async def test_record_language_normalizes_explicit_language_names(
     flow_manager, answer, expected_language
 ):
-    with patch("intake_bot.nodes.nodes.get_deepgram_tts_voices", return_value="voice"):
+    with patch("intake_bot.nodes.nodes.get_deepgram_tts_voice", return_value="voice"):
         result, next_node = await record_language(flow_manager, answer)
 
     assert result["status"] == Status.SUCCESS
     assert result["language"] == expected_language
     assert flow_manager.state["language"]["language"] == expected_language
-    assert "record_phone_number_prompt" in next_node
+    assert next_node["name"] == "record_phone_number"
 
 
 @pytest.mark.asyncio
@@ -501,7 +434,7 @@ async def test_record_phone_number_valid(flow_manager, patch_validator, prompt_l
     assert flow_manager.state["phone"]["is_valid"] is True
     assert flow_manager.state["phone"]["phone_number"] == "+18665345243"
     assert "phone_type" not in flow_manager.state["phone"]
-    assert "record_phone_type_prompt" in next_node
+    assert next_node["name"] == "record_phone_type"
     assert next_node["context_strategy"].strategy == ContextStrategy.RESET
     assert "pre_actions" not in next_node
     assert next_node.get("respond_immediately", True) is True
@@ -519,7 +452,7 @@ async def test_record_phone_type_valid(flow_manager, prompt_loader):
     assert isinstance(result, dict)
     assert result["status"] == Status.SUCCESS
     assert flow_manager.state["phone"]["phone_type"] == "mobile"
-    assert "record_name_prompt" in next_node
+    assert next_node["name"] == "record_name"
     assert "pre_actions" not in next_node
     assert next_node.get("respond_immediately", True) is True
 
@@ -535,7 +468,7 @@ async def test_record_phone_type_normalizes_spanish_synonym(flow_manager):
 
     assert result["status"] == Status.SUCCESS
     assert flow_manager.state["phone"]["phone_type"] == "mobile"
-    assert "record_name_prompt" in next_node
+    assert next_node["name"] == "record_name"
 
 
 @pytest.mark.asyncio
@@ -577,7 +510,7 @@ async def test_record_name_valid(flow_manager, prompt_loader):
     assert (
         flow_manager.state["names"]["names"][0]["type"] == "Legal Name"
     )  # Verify type in state
-    assert "record_service_area_prompt" in next_node
+    assert next_node["name"] == "record_service_area"
     await _assert_spoken_next_node(
         next_node,
         flow_manager,
@@ -681,86 +614,6 @@ async def test_record_address_invalid_missing_city(flow_manager):
     assert next_node is None
 
 
-def test_standard_prompts_load_nonempty_system_task_messages(prompt_loader):
-    for prompt_name in (
-        "record_address",
-        "record_service_area",
-        "record_adverse_parties",
-    ):
-        prompt = prompt_loader.get(prompt_name)
-        assert prompt["task_messages"]
-        assert all(
-            task_message.get("role") == "system"
-            for task_message in prompt["task_messages"]
-            if "content" in task_message
-        )
-        assert all(
-            task_message["content"].strip()
-            for task_message in prompt["task_messages"]
-            if "content" in task_message
-        )
-
-
-def test_context_aware_household_prompts_cover_transcript_regressions(prompt_loader):
-    composition_content = prompt_loader.get("record_household_composition")[
-        "task_messages"
-    ][0]["content"]
-    members_content = prompt_loader.get("record_household_members")["task_messages"][0][
-        "content"
-    ]
-    income_content = prompt_loader.get("record_income")["task_messages"][0]["content"]
-    case_content = prompt_loader.get("record_case_type")["task_messages"][0]["content"]
-
-    assert "Besides you" in composition_content
-    assert '"none," "no one," or "nobody"' in composition_content
-    assert "known_members" in composition_content
-    assert "zero other adults and zero children" in composition_content
-    assert "Is your [relationship] [known name]" in members_content
-    assert "Never silently assume" in members_content
-    assert "Do not repeat any confirmed household names or counts" in members_content
-    assert "ask for that person's name and relationship together" in members_content
-    assert "Never use placeholders" in members_content
-    assert "do not ask a generic category question" in case_content
-    assert "Do not explain internal household exclusion rules" in income_content
-    assert "Do not ask for them again" in income_content
-    assert "whose `is_caller` field is true" in income_content
-    assert "Do NOT speak the caller's name" in income_content
-    assert 'use "you" for the caller' in income_content
-    assert 'Do NOT use a top-level "members" list' in income_content
-    assert "ask whether it is Social Security Retirement" in income_content
-    assert (
-        '{"No Household Income": {"amount": 0, "period": "Monthly"}}' in income_content
-    )
-
-
-def test_name_and_adverse_party_prompts_cover_transcript_regressions(prompt_loader):
-    name_content = prompt_loader.get("record_name")["task_messages"][0]["content"]
-    adverse_content = prompt_loader.get("record_adverse_parties")["task_messages"][0][
-        "content"
-    ]
-
-    assert "Spell every supplied name part in that single confirmation" in name_content
-    assert (
-        "A letter-by-letter spelling supplied by the caller is authoritative"
-        in name_content
-    )
-    assert 'never "I heard John, spelled J O N."' in name_content
-    assert '"organization_name": "First National Bank"' in adverse_content
-    assert (
-        "NEVER ask for a date of birth or suffix for an organization" in adverse_content
-    )
-
-
-def test_initial_prompt_formats_tts_pre_action_text(prompt_loader):
-    initial_greeting = prompt_loader.get_spoken_prompt("initial_greeting")
-    prompt = prompt_loader.get(
-        "initial",
-        initial_greeting=initial_greeting,
-    )
-
-    assert prompt["pre_actions"][0]["text"] == initial_greeting
-
-
 def test_node_start_defaults_to_language_selection(monkeypatch, patch_prompts):
     monkeypatch.delenv("TEST_INITIAL_NODE", raising=False)
 
@@ -770,22 +623,6 @@ def test_node_start_defaults_to_language_selection(monkeypatch, patch_prompts):
     assert node["pre_actions"][0]["handler"]
     assert node["pre_actions"][0]["welcome_prompt_key"] == "initial_greeting"
     patch_prompts.get_spoken_prompt.assert_not_called()
-
-
-def test_initial_language_node_uses_phone_llm_prompt_layout(
-    monkeypatch, patch_prompts, prompt_loader
-):
-    monkeypatch.delenv("TEST_INITIAL_NODE", raising=False)
-    patch_prompts.get.side_effect = prompt_loader.get
-
-    node = node_start()
-
-    assert (
-        node["role_message"]
-        == prompt_loader.get("primary_role_message")["role_message"]
-    )
-    assert node["context_strategy"].strategy == ContextStrategy.RESET
-    assert node["task_messages"][0]["role"] == "user"
 
 
 def test_node_start_uses_configured_step_builder(monkeypatch):
@@ -804,26 +641,6 @@ def test_node_start_rejects_unknown_initial_node(monkeypatch):
 
     with pytest.raises(ValueError, match="Initial node 'missing_node' does not exist."):
         node_start()
-
-
-def test_standard_node_prompts_prepend_acknowledgment_instruction(prompt_loader):
-    prompt = prompt_loader.get("record_service_area")
-    content = prompt["task_messages"][0]["content"]
-
-    assert content.startswith(NodePrompts.ACKNOWLEDGMENT_PREFIX)
-    assert content.count(NodePrompts.ACKNOWLEDGMENT_PREFIX) == 1
-
-
-def test_excluded_node_prompts_do_not_prepend_acknowledgment_instruction(prompt_loader):
-    prompt = prompt_loader.get("record_language")
-    content = prompt["task_messages"][0]["content"]
-
-    assert not content.startswith(NodePrompts.ACKNOWLEDGMENT_PREFIX)
-
-    converted_prompt = prompt_loader.get("record_name")
-    converted_content = converted_prompt["task_messages"][0]["content"]
-
-    assert not converted_content.startswith(NodePrompts.ACKNOWLEDGMENT_PREFIX)
 
 
 @pytest.mark.asyncio
@@ -845,7 +662,7 @@ async def test_record_service_area_eligible(
     assert result["is_eligible"] is True
     assert flow_manager.state["service_area"]["location"] == "Amelia County"
     assert result["fips_code"] == 51007
-    assert "record_case_type_prompt" in next_node
+    assert next_node["name"] == "record_case_type"
     await _assert_spoken_next_node(
         next_node,
         flow_manager,
@@ -875,7 +692,7 @@ async def test_record_service_area_eligible_with_canonical_match(
     assert result["location"] == "Suffolk City"
     assert flow_manager.state["service_area"]["location"] == "Suffolk City"
     assert result["fips_code"] == 51800
-    assert "record_case_type_prompt" in next_node
+    assert next_node["name"] == "record_case_type"
 
 
 @pytest.mark.asyncio
@@ -894,7 +711,7 @@ async def test_record_service_area_unserved(flow_manager, patch_validator):
     assert result["status"] == Status.SUCCESS
     assert result["is_eligible"] is False
     assert result["location"] == "Accomack County"
-    assert "service_area_unserved_prompt" in next_node
+    assert next_node["name"] == "service_area_unserved"
 
 
 @pytest.mark.asyncio
@@ -948,7 +765,7 @@ async def test_record_service_area_suggested_then_yes_confirm(
     result, next_node = await record_service_area(fm, "Yes, that's right")
     assert result["status"] == Status.SUCCESS
     assert result["location"] == "Amelia County"
-    assert "record_case_type_prompt" in next_node
+    assert next_node["name"] == "record_case_type"
 
 
 @pytest.mark.asyncio
@@ -1033,7 +850,7 @@ async def test_record_service_area_replaces_pending_suggestion_without_retry(
     result, next_node = await record_service_area(flow_manager, "yes")
     assert result["status"] == Status.SUCCESS
     assert result["location"] == "Danville City"
-    assert "record_case_type_prompt" in next_node
+    assert next_node["name"] == "record_case_type"
 
 
 @pytest.mark.asyncio
@@ -1086,7 +903,7 @@ async def test_new_suggestion_after_rejection_resets_unresolved_retry(
     result, next_node = await record_service_area(flow_manager, "yes")
     assert result["status"] == Status.SUCCESS
     assert result["location"] == "Amelia County"
-    assert "record_case_type_prompt" in next_node
+    assert next_node["name"] == "record_case_type"
 
 
 @pytest.mark.asyncio
@@ -1194,7 +1011,7 @@ async def test_record_service_area_unserved_out_of_state_routes_to_referral(
     result, next_node = await record_service_area(fm, "North Carolina")
     assert result["status"] == Status.SUCCESS
     assert result["is_eligible"] is False
-    assert "service_area_unserved_prompt" in next_node
+    assert next_node["name"] == "service_area_unserved"
 
 
 @pytest.mark.asyncio
@@ -1301,7 +1118,7 @@ async def test_record_service_area_two_unresolved_then_referral(
     assert result["status"] == Status.SUCCESS
     assert result["outcome"] == "unresolved_service_area"
     assert result.get("is_eligible") is None
-    assert "service_area_unresolved_prompt" in next_node
+    assert next_node["name"] == "service_area_unresolved"
 
 
 @pytest.mark.asyncio
@@ -1377,97 +1194,6 @@ def test_strip_negative_prefix_supports_spanish(text, expected):
 
 
 @pytest.mark.asyncio
-async def test_record_case_type_rejects_unknown_eligibility(
-    flow_manager, patch_validator
-):
-    patch_validator.check_case_type = AsyncMock(
-        return_value=ClassificationResponse(
-            legal_problem_code=None,
-            confidence=None,
-            is_eligible=None,
-            follow_up_questions=None,
-        )
-    )
-    result, next_node = await record_case_type(flow_manager, "something")
-    assert result["status"] == Status.ERROR
-    assert "could not determine case-type eligibility" in result["error"]
-    assert next_node is None
-
-
-@pytest.mark.asyncio
-async def test_record_case_type_requires_valid_legal_problem_code(
-    flow_manager, patch_validator
-):
-    patch_validator.check_case_type = AsyncMock(
-        return_value=ClassificationResponse(
-            legal_problem_code=None,
-            confidence=None,
-            is_eligible=None,
-            follow_up_questions=[],
-        )
-    )
-    result, next_node = await record_case_type(flow_manager, "legal problem")
-    assert result["status"] == Status.ERROR
-    assert "could not determine case-type eligibility" in result["error"]
-    assert next_node is None
-
-
-@pytest.mark.asyncio
-async def test_record_case_type_eligible(flow_manager, patch_validator, prompt_loader):
-    from intake_bot.models.classifier import ClassificationResponse
-
-    patch_validator.check_case_type = AsyncMock(
-        return_value=ClassificationResponse(
-            legal_problem_code="01 Bankruptcy/Debtor Relief",
-            confidence=0.95,
-            is_eligible=True,
-            follow_up_questions=[],
-        )
-    )
-
-    result, next_node = await record_case_type(flow_manager, "bankruptcy")
-
-    assert isinstance(result, dict)
-    assert result["status"] == Status.SUCCESS
-    assert result["legal_problem_code"] == "01 Bankruptcy/Debtor Relief"
-    assert result["is_eligible"] is True
-    assert result["case_description"] == "bankruptcy"
-    assert "record_adverse_parties_prompt" in next_node
-    assert "pre_actions" not in next_node
-    assert next_node.get("respond_immediately", True) is True
-
-
-@pytest.mark.asyncio
-async def test_record_case_type_ineligible(
-    flow_manager, patch_validator, prompt_loader
-):
-    from intake_bot.models.classifier import ClassificationResponse
-
-    patch_validator.check_case_type = AsyncMock(
-        return_value=ClassificationResponse(
-            legal_problem_code="00 Criminal Defense",
-            confidence=0.95,
-            is_eligible=False,
-            follow_up_questions=[],
-        )
-    )
-    patch_validator.get_alternative_providers = AsyncMock(return_value="AltProvider")
-
-    result, next_node = await record_case_type(flow_manager, "criminal")
-
-    assert result["status"] == Status.SUCCESS
-    assert "Ineligible case type." in result["error"]
-    assert result["is_eligible"] is False
-    assert "case_type_ineligible_prompt" in next_node
-    await _assert_spoken_next_node(
-        next_node,
-        flow_manager,
-        prompt_loader,
-        "case_type_ineligible_question",
-    )
-
-
-@pytest.mark.asyncio
 async def test_send_general_referral_and_end_sends_sms_and_returns_end_node(
     flow_manager, monkeypatch
 ):
@@ -1513,27 +1239,6 @@ async def test_referral_sms_uses_stored_e164(flow_manager, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_send_case_type_referral_and_end_phone_does_not_send_sms(
-    flow_manager, monkeypatch
-):
-    flow_manager.state["phone"] = "+15096305855"
-    flow_manager.state["language"] = {"language": "Spanish"}
-    sms_mock = MagicMock()
-    sms_mock.is_configured = True
-    sms_mock.send = AsyncMock(return_value={"status": 200, "body": {"id": "1"}})
-    monkeypatch.setattr("intake_bot.nodes.nodes.sms_service", sms_mock)
-
-    _, next_node = await send_case_type_referral_and_end(flow_manager, "phone")
-
-    sms_mock.send.assert_not_awaited()
-    assert next_node["pre_actions"][0]["text"] == REFERRAL.phone_delivery_text(
-        "Spanish"
-    )
-    assert next_node["task_messages"] == []
-    assert next_node["post_actions"] == [{"type": "end_conversation"}]
-
-
-@pytest.mark.asyncio
 async def test_send_general_referral_and_end_rejects_invalid_delivery_method(
     flow_manager,
 ):
@@ -1546,42 +1251,12 @@ async def test_send_general_referral_and_end_rejects_invalid_delivery_method(
     assert next_node is None
 
 
-def test_case_type_ineligible_prompt_routes_to_referral_end_function_without_url(
-    prompt_loader,
-):
-    prompt = prompt_loader.get("case_type_ineligible")
-    content = prompt["task_messages"][0]["content"]
-
-    assert "send_case_type_referral_and_end" in content
-    assert "V S B dot O R G" not in content
-
-
-@pytest.mark.asyncio
-async def test_record_case_type_follow_up_needed(flow_manager, patch_validator):
-    from intake_bot.models.classifier import ClassificationResponse, FollowUpQuestion
-
-    patch_validator.check_case_type = AsyncMock(
-        return_value=ClassificationResponse(
-            legal_problem_code=None,
-            confidence=None,
-            is_eligible=None,
-            follow_up_questions=[FollowUpQuestion(question="Is there a court date?")],
-        )
-    )
-
-    result, next_node = await record_case_type(flow_manager, "needs help")
-
-    assert result["status"] == Status.ERROR
-    assert "Is there a court date?" in result["error"]
-    assert next_node is None
-
-
 @pytest.mark.asyncio
 async def test_record_domestic_violence_true(flow_manager, prompt_loader):
     result, next_node = await record_domestic_violence(flow_manager, True)
     assert isinstance(result, dict)
     assert flow_manager.state["domestic_violence"]["is_experiencing"] is True
-    assert "record_dv_exclusion_prompt" in next_node
+    assert next_node["name"] == "record_dv_exclusion"
     assert "pre_actions" not in next_node
     assert next_node.get("respond_immediately", True) is True
 
@@ -1591,7 +1266,7 @@ async def test_record_domestic_violence_false(flow_manager, prompt_loader):
     result, next_node = await record_domestic_violence(flow_manager, False)
     assert isinstance(result, dict)
     assert flow_manager.state["domestic_violence"]["is_experiencing"] is False
-    assert "record_household_composition_prompt" in next_node
+    assert next_node["name"] == "record_household_composition"
     assert "pre_actions" not in next_node
     assert next_node.get("respond_immediately", True) is True
 
@@ -1612,7 +1287,7 @@ async def test_record_household_composition_valid(
     patch_validator.check_household_composition.assert_awaited_once_with(
         adults=1, children=2
     )
-    assert "confirm_household_composition_prompt" in next_node
+    assert next_node["name"] == "confirm_household_composition"
     await _assert_spoken_next_node(
         next_node,
         flow_manager,
@@ -1629,7 +1304,7 @@ async def test_record_household_composition_valid(
         "number_of_children": 2,
     }
     assert _household_composition_pending(flow_manager) is None
-    assert "record_household_members_prompt" in next_node
+    assert next_node["name"] == "record_household_members"
     assert "pre_actions" not in next_node
 
 
@@ -1655,7 +1330,7 @@ async def test_household_composition_preserves_known_members_and_skips_reask(
 
     _, next_node = await confirm_household_composition(flow_manager, True)
 
-    assert "record_income_prompt" in next_node
+    assert next_node["name"] == "record_income"
     assert flow_manager.state["household_members"]["members"] == [
         {
             "name": "Celeste Caroline Campbell",
@@ -1721,7 +1396,7 @@ async def test_record_household_composition_only_adults(flow_manager, patch_vali
         "number_of_adults": 2,
         "number_of_children": 0,
     }
-    assert "confirm_household_composition_prompt" in next_node
+    assert next_node["name"] == "confirm_household_composition"
 
 
 @pytest.mark.asyncio
@@ -1756,7 +1431,7 @@ async def test_household_confirmation_rejection_clears_pending(
     assert result is None
     assert _household_composition_pending(flow_manager) is None
     assert "household_composition" not in flow_manager.state
-    assert "record_household_composition_prompt" in next_node
+    assert next_node["name"] == "record_household_composition"
 
 
 @pytest.mark.asyncio
@@ -1784,7 +1459,7 @@ async def test_none_household_answer_becomes_caller_only(flow_manager, patch_val
             }
         ]
     }
-    assert "record_income_prompt" in next_node
+    assert next_node["name"] == "record_income"
 
 
 @pytest.mark.asyncio
@@ -1803,7 +1478,7 @@ async def test_household_correction_replaces_pending_counts(
         "number_of_adults": 2,
         "number_of_children": 0,
     }
-    assert "confirm_household_composition_prompt" in next_node
+    assert next_node["name"] == "confirm_household_composition"
 
 
 @pytest.mark.asyncio
@@ -1845,7 +1520,7 @@ async def test_record_household_members_preserves_relationship_and_adverse_link(
         "is_caller": False,
         "adverse_party_name": "Betty Smith",
     }
-    assert "record_income_prompt" in next_node
+    assert next_node["name"] == "record_income"
     assert "pre_actions" not in next_node
     assert next_node.get("respond_immediately", True) is True
 
@@ -1904,7 +1579,7 @@ async def test_record_income_valid_eligible_with_dummy_model(
     assert flow_manager.state["income"]["is_eligible"] is True
     assert flow_manager.state["income"]["monthly_amount"] == 1000
     assert flow_manager.state["income"]["household_size"] == 3
-    assert "record_assets_receives_benefits_prompt" in next_node
+    assert next_node["name"] == "record_assets_receives_benefits"
     await _assert_spoken_next_node(
         next_node,
         flow_manager,
@@ -2044,7 +1719,7 @@ async def test_record_income_normalizes_member_list_envelope(
             "Food Stamps": {"amount": 200.0, "period": "Monthly"},
         }
     }
-    assert "record_assets_receives_benefits_prompt" in next_node
+    assert next_node["name"] == "record_assets_receives_benefits"
 
 
 @pytest.mark.asyncio
@@ -2153,7 +1828,7 @@ async def test_record_income_multiple_members(flow_manager, patch_validator):
     assert flow_manager.state["income"]["monthly_amount"] == 3200
     assert flow_manager.state["income"]["household_size"] == 3
     assert flow_manager.state["income"]["listing"] == income
-    assert "record_assets_receives_benefits_prompt" in next_node
+    assert next_node["name"] == "record_assets_receives_benefits"
 
 
 @pytest.mark.asyncio
@@ -2178,7 +1853,7 @@ async def test_record_income_valid_ineligible(
     assert "Over the household income limit" in result["error"]
     assert "income" in flow_manager.state
     assert flow_manager.state["income"]["is_eligible"] is False
-    assert "confirm_income_over_limit_prompt" in next_node
+    assert next_node["name"] == "confirm_income_over_limit"
     await _assert_spoken_next_node(
         next_node,
         flow_manager,
@@ -2317,7 +1992,7 @@ async def test_record_assets_receives_benefits_true(flow_manager, prompt_loader)
     assert flow_manager.state["assets"]["listing"] == []
     assert flow_manager.state["assets"]["total_value"] == 0
     assert flow_manager.state["assets"]["receives_benefits"] is True
-    assert "record_citizenship_prompt" in next_node
+    assert next_node["name"] == "record_citizenship"
     await _assert_spoken_next_node(
         next_node,
         flow_manager,
@@ -2333,7 +2008,7 @@ async def test_record_assets_receives_benefits_false(flow_manager, prompt_loader
     result, next_node = await record_assets_receives_benefits(flow_manager, False)
     assert result is None
     assert "assets_cash_accounts" not in flow_manager.state
-    assert "record_assets_cash_accounts_prompt" in next_node
+    assert next_node["name"] == "record_assets_cash_accounts"
     await _assert_spoken_next_node(
         next_node,
         flow_manager,
@@ -2357,7 +2032,7 @@ async def test_known_income_benefit_survives_negative_medicaid_answer(
     assert result["status"] == Status.SUCCESS
     assert result["receives_benefits"] is True
     assert flow_manager.state["assets"]["receives_benefits"] is True
-    assert "record_citizenship_prompt" in next_node
+    assert next_node["name"] == "record_citizenship"
 
 
 @pytest.mark.asyncio
@@ -2371,7 +2046,7 @@ async def test_record_assets_cash_accounts_stores_category_state(flow_manager):
     assert flow_manager.state["assets_cash_accounts"] == {
         "listing": [{"savings account": 1200}]
     }
-    assert "record_assets_investments_prompt" in next_node
+    assert next_node["name"] == "record_assets_investments"
 
 
 @pytest.mark.asyncio
@@ -2387,7 +2062,7 @@ async def test_record_assets_investments_stores_category_state(flow_manager):
         "listing": [{"savings account": 1200}]
     }
     assert flow_manager.state["assets_investments"] == {"listing": [{"stocks": 500}]}
-    assert "record_assets_other_property_prompt" in next_node
+    assert next_node["name"] == "record_assets_other_property"
 
 
 @pytest.mark.asyncio
@@ -2406,7 +2081,7 @@ async def test_record_assets_other_property_routes_to_confirmation(
     assert flow_manager.state["assets_other_property"] == {
         "listing": [{"vacant land": 4000}]
     }
-    assert "record_assets_list_prompt" in next_node
+    assert next_node["name"] == "record_assets_list"
     current_assets_summary = IntakeValidator.assets_prompt_text(
         [{"savings account": 1200}, {"vacant land": 4000}]
     )
@@ -2437,7 +2112,7 @@ async def test_record_assets_list_valid_eligible(
     assert "assets_cash_accounts" not in flow_manager.state
     assert "assets_investments" not in flow_manager.state
     assert "assets_other_property" not in flow_manager.state
-    assert "record_citizenship_prompt" in next_node
+    assert next_node["name"] == "record_citizenship"
     await _assert_spoken_next_node(
         next_node,
         flow_manager,
@@ -2461,7 +2136,7 @@ async def test_record_assets_list_valid_ineligible(
     assert "Over the household assets' value limit." in result["error"]
     assert "assets" in flow_manager.state
     assert flow_manager.state["assets"]["is_eligible"] is False
-    assert "confirm_assets_over_limit_prompt" in next_node
+    assert next_node["name"] == "confirm_assets_over_limit"
     await _assert_spoken_next_node(
         next_node,
         flow_manager,
@@ -2488,7 +2163,7 @@ async def test_record_assets_list_filters_primary_vehicle(
         {"jewelry": 1500},
     ]
     patch_validator.check_assets.assert_awaited_once()
-    assert "record_citizenship_prompt" in next_node
+    assert next_node["name"] == "record_citizenship"
 
 
 @pytest.mark.asyncio
@@ -2518,7 +2193,7 @@ async def test_record_assets_list_uses_accumulated_category_state(
     assert "assets_cash_accounts" not in flow_manager.state
     assert "assets_investments" not in flow_manager.state
     assert "assets_other_property" not in flow_manager.state
-    assert "record_citizenship_prompt" in next_node
+    assert next_node["name"] == "record_citizenship"
 
 
 @pytest.mark.asyncio
@@ -2537,7 +2212,7 @@ async def test_record_citizenship(flow_manager, prompt_loader):
     )
     assert isinstance(result, dict)
     assert flow_manager.state["citizenship"]["is_citizen"] is True
-    assert "record_ssn_last_4_prompt" in next_node
+    assert next_node["name"] == "record_ssn_last_4"
     await _assert_spoken_next_node(
         next_node,
         flow_manager,
@@ -2565,7 +2240,7 @@ async def test_record_date_of_birth_valid(flow_manager, patch_validator, prompt_
     assert result["status"] == Status.SUCCESS
     assert result["date_of_birth"] == "1980-01-15"
     assert flow_manager.state["date_of_birth"]["date_of_birth"] == "1980-01-15"
-    assert "record_names_prompt" in next_node
+    assert next_node["name"] == "record_names"
     await _assert_spoken_next_node(
         next_node,
         flow_manager,
@@ -2628,7 +2303,7 @@ async def test_record_ssn_last_4_valid(flow_manager, patch_validator, prompt_loa
     assert result["status"] == Status.SUCCESS
     assert result["ssn_last_4"] == "1234"
     assert flow_manager.state["ssn_last_4"]["ssn_last_4"] == "1234"
-    assert "record_date_of_birth_prompt" in next_node
+    assert next_node["name"] == "record_date_of_birth"
     await _assert_spoken_next_node(
         next_node,
         flow_manager,
@@ -2645,7 +2320,7 @@ async def test_record_ssn_last_4_formatted_input(flow_manager, patch_validator):
     result, next_node = await record_ssn_last_4(flow_manager, "123-4")
     assert result["status"] == Status.SUCCESS
     assert result["ssn_last_4"] == "1234"
-    assert "record_date_of_birth_prompt" in next_node
+    assert next_node["name"] == "record_date_of_birth"
 
 
 @pytest.mark.asyncio
@@ -2686,7 +2361,7 @@ async def test_record_citizenship_routes_to_ssn_last_4(flow_manager):
     )
     assert result["status"] == Status.SUCCESS
     assert result["is_citizen"] is True
-    assert "record_ssn_last_4_prompt" in next_node
+    assert next_node["name"] == "record_ssn_last_4"
 
 
 @pytest.mark.asyncio
@@ -2738,7 +2413,7 @@ async def test_record_names_with_prior_name(flow_manager, prompt_loader):
     # State should be overwritten with combined names
     assert len(flow_manager.state["names"]["names"]) == 3
     assert flow_manager.state["names"]["names"][0]["type"] == "Legal Name"
-    assert "record_address_prompt" in next_node
+    assert next_node["name"] == "record_address"
     await _assert_spoken_next_node(
         next_node,
         flow_manager,
@@ -2767,7 +2442,7 @@ async def test_record_names_without_prior_name(flow_manager):
     assert len(result["names"]) == 2
     assert result["names"][0]["first"] == "Alice"
     assert result["names"][1]["first"] == "Ali"
-    assert "record_address_prompt" in next_node
+    assert next_node["name"] == "record_address"
 
 
 @pytest.mark.asyncio
@@ -2787,7 +2462,7 @@ async def test_record_names_empty_list(flow_manager):
     # Should have just the original name
     assert len(result["names"]) == 1
     assert result["names"][0]["first"] == "John"
-    assert "record_address_prompt" in next_node
+    assert next_node["name"] == "record_address"
 
 
 @pytest.mark.asyncio
@@ -2842,7 +2517,7 @@ async def test_record_names_with_optional_middle_names(flow_manager):
     # Check middle names are handled correctly
     assert result["names"][1].get("middle") is None  # Alice has no middle name
     assert result["names"][2]["middle"] == "Robert"  # Bob has middle name
-    assert "record_address_prompt" in next_node
+    assert next_node["name"] == "record_address"
 
 
 @pytest.mark.asyncio
@@ -2862,7 +2537,7 @@ async def test_record_names_strips_whitespace(flow_manager):
     assert result["names"][1]["first"] == "Alice"
     assert result["names"][1]["middle"] == "M"
     assert result["names"][1]["last"] == "Smith"
-    assert "record_address_prompt" in next_node
+    assert next_node["name"] == "record_address"
 
 
 @pytest.mark.asyncio
@@ -2882,7 +2557,7 @@ async def test_record_adverse_parties_valid(flow_manager):
     assert result["adverse_parties"][0]["first"] == "Bob"
     assert result["adverse_parties"][0]["last"] == "Smith"
     assert result["adverse_parties"][0]["suffix"] == "Sr."
-    assert "record_domestic_violence_prompt" in next_node
+    assert next_node["name"] == "record_domestic_violence"
 
 
 @pytest.mark.asyncio
@@ -2914,7 +2589,7 @@ async def test_record_adverse_parties_requires_one_follow_up_for_name_only(
     assert isinstance(second_result, dict)
     assert second_result["status"] == Status.SUCCESS
     assert second_result["adverse_parties"][0]["first"] == "Dexter"
-    assert "record_domestic_violence_prompt" in second_next_node
+    assert second_next_node["name"] == "record_domestic_violence"
 
 
 @pytest.mark.asyncio
@@ -2943,7 +2618,7 @@ async def test_record_adverse_party_organization_never_requests_person_details(
     assert second_result["adverse_parties"] == [
         {"organization_name": "First National Bank"}
     ]
-    assert "record_domestic_violence_prompt" in second_next_node
+    assert second_next_node["name"] == "record_domestic_violence"
 
 
 @pytest.mark.asyncio
@@ -2977,7 +2652,7 @@ async def test_record_adverse_parties_phone_without_type(flow_manager):
     assert result["status"] == Status.SUCCESS
     assert result["adverse_parties"][0]["phones"][0]["number"] == "+18665345256"
     assert result["adverse_parties"][0]["phones"][0].get("type") is None
-    assert "record_domestic_violence_prompt" in next_node
+    assert next_node["name"] == "record_domestic_violence"
 
 
 @pytest.mark.asyncio
@@ -2997,12 +2672,9 @@ async def test_record_adverse_parties_invalid(flow_manager):
 
 @pytest.mark.asyncio
 async def test_continue_intake_valid(flow_manager):
-    with patch(
-        "intake_bot.nodes.nodes.prompts.get", return_value={"record_name": True}
-    ):
-        result, next_node = await continue_intake(flow_manager, "record_name")
+    result, next_node = await continue_intake(flow_manager, "record_name")
     assert result is None
-    assert "record_name" in next_node
+    assert next_node["name"] == "record_name"
 
 
 @pytest.mark.asyncio
@@ -3138,7 +2810,7 @@ async def test_two_negative_confirmations_then_referral(flow_manager, patch_vali
     assert result["status"] == Status.SUCCESS
     assert result["outcome"] == "unresolved_service_area"
     assert result.get("is_eligible") is None
-    assert "service_area_unresolved_prompt" in nn
+    assert nn["name"] == "service_area_unresolved"
     # Retry counter should be reset after terminal referral
     assert fm.state.get("_service_area_unresolved_count") is None
 
@@ -3183,7 +2855,7 @@ async def test_unclear_then_unknown_converges_to_referral(
     result, nn = await record_service_area(fm, "still unclear")
     assert result["status"] == Status.SUCCESS
     assert result["outcome"] == "unresolved_service_area"
-    assert "service_area_unresolved_prompt" in nn
+    assert nn["name"] == "service_area_unresolved"
 
 
 @pytest.mark.asyncio
@@ -3238,7 +2910,7 @@ async def test_direct_franklin_county_converges_through_retry(
     result, nn = await record_service_area(fm, "something else")
     assert result["status"] == Status.SUCCESS
     assert result["outcome"] == "unresolved_service_area"
-    assert "service_area_unresolved_prompt" in nn
+    assert nn["name"] == "service_area_unresolved"
 
 
 @pytest.mark.asyncio
@@ -3725,71 +3397,11 @@ async def test_record_household_members_keeps_registry_in_sync(flow_manager):
 
 
 @pytest.mark.asyncio
-async def test_assets_presence_with_no_assets_commits_empty_eligible_list(flow_manager):
-    result, next_node = await record_assets_presence(flow_manager, False)
-
-    assert result["status"] == Status.SUCCESS
-    assert result["is_eligible"] is True
-    assert result["listing"] == []
-    assert result["total_value"] == 0
-    assert flow_manager.state["assets"]["is_eligible"] is True
-    assert flow_manager.state["assets"]["listing"] == []
-    assert "record_citizenship_prompt" in next_node
-
-
-@pytest.mark.asyncio
-async def test_assets_presence_with_assets_routes_to_benefits_question(flow_manager):
-    result, next_node = await record_assets_presence(flow_manager, True)
-
-    assert result is None
-    assert "assets" not in flow_manager.state
-    assert "record_assets_receives_benefits_prompt" in next_node
-
-
-def test_guided_intake_enabled_prefers_per_call_override(flow_manager, monkeypatch):
-    from intake_bot.nodes.nodes import guided_intake_enabled
-
-    monkeypatch.setenv("GUIDED_INTAKE_ENABLED", "true")
-    assert guided_intake_enabled(flow_manager) is True
-
-    flow_manager.state["_guided_intake"] = False
-    assert guided_intake_enabled(flow_manager) is False
-
-
-def test_guided_income_questions_use_recorded_names(flow_manager):
-    from intake_bot.nodes.nodes import (
-        _income_more_question,
-        _income_source_question,
-        _income_who_receives_question,
-    )
-
-    flow_manager.state["household_members"] = {
-        "members": [
-            {"name": "Victoria Rodriguez", "is_caller": True},
-            {"name": "Michael", "is_caller": False},
-        ]
-    }
-
-    assert _income_source_question(flow_manager, "Victoria Rodriguez") == (
-        "What income or benefits do you receive, and how much and how often?"
-    )
-    assert _income_source_question(flow_manager, "Michael") == (
-        "What income or benefits does Michael receive, and how much and how often?"
-    )
-    assert _income_more_question(flow_manager, "Michael") == (
-        "Does Michael receive any other income or benefits?"
-    )
-    assert _income_who_receives_question() == (
-        "Which members of your household receive income or benefits?"
-    )
-
-
-@pytest.mark.asyncio
 async def test_record_dv_exclusion_without_identity_proceeds(flow_manager):
     result, next_node = await record_dv_exclusion(flow_manager)
 
     assert result is None
-    assert "record_household_composition_prompt" in next_node
+    assert next_node["name"] == "record_household_composition"
     assert "people" not in flow_manager.state
 
 
@@ -3802,7 +3414,7 @@ async def test_record_dv_exclusion_registers_excluded_person(flow_manager):
     )
 
     assert result is None
-    assert "record_household_composition_prompt" in next_node
+    assert next_node["name"] == "record_household_composition"
     people = flow_manager.state["people"]["people"]
     assert people[0]["full_name"] == "Tommy"
     assert people[0]["relationship"] == "brother"
@@ -3854,7 +3466,7 @@ async def test_household_composition_requires_explicit_dv_inclusion(
     )
 
     assert result is None
-    assert "confirm_household_composition_prompt" in next_node
+    assert next_node["name"] == "confirm_household_composition"
     people = flow_manager.state["people"]["people"]
     tommy = next(person for person in people if person["full_name"] == "Tommy")
     assert tommy["roles"] == ["household_member"]
@@ -3901,29 +3513,6 @@ async def test_record_household_members_requires_explicit_dv_inclusion(flow_mana
 
 
 @pytest.mark.asyncio
-async def test_guided_income_rejects_dv_excluded_person(flow_manager):
-    from intake_bot.nodes.nodes import record_income_who_receives
-
-    await record_name(flow_manager, "Jack", "", "Adamson")
-    await record_dv_exclusion(
-        flow_manager,
-        excluded_person_name="Tommy",
-        excluded_person_relationship="brother",
-    )
-    flow_manager.state["household_members"] = {
-        "members": [{"name": "Jack Adamson", "relationship": "self", "is_caller": True}]
-    }
-
-    result, next_node = await record_income_who_receives(
-        flow_manager, receivers=["Tommy"]
-    )
-
-    assert result["status"] == Status.ERROR
-    assert "harmed them" in result["error"]
-    assert next_node is None
-
-
-@pytest.mark.asyncio
 async def test_record_name_registers_nickname_alias(flow_manager):
     await record_name(flow_manager, "Victoria", "", "Rodriguez", nickname="Vicky")
 
@@ -3942,27 +3531,6 @@ async def test_record_names_registers_additional_names_as_aliases(flow_manager):
 
     people = flow_manager.state["people"]["people"]
     assert people[0]["aliases"] == ["Vicky Rodriguez"]
-
-
-@pytest.mark.asyncio
-async def test_guided_income_resolves_nickname_alias(flow_manager):
-    from intake_bot.nodes.nodes import record_income_who_receives
-
-    await record_name(flow_manager, "Victoria", "", "Rodriguez", nickname="Vicky")
-    registry = PeopleRegistry.from_state(flow_manager.state)
-    flow_manager.state["household_members"] = {
-        "members": registry.to_household_members()
-    }
-    flow_manager.state["_guided_intake"] = True
-
-    result, next_node = await record_income_who_receives(
-        flow_manager, receivers=["Vicky"]
-    )
-
-    caller = registry.caller_record()
-    assert result is None
-    assert "record_income_source_prompt" in next_node
-    assert flow_manager.state["_income_interview"]["recipient_ids"] == [caller.id]
 
 
 @pytest.mark.asyncio
@@ -4003,68 +3571,3 @@ async def test_record_name_strips_legal_last_name_from_nickname(flow_manager):
     assert nickname["last"] == "Rodriguez"
     people = flow_manager.state["people"]["people"]
     assert people[0]["aliases"] == ["Vicky Rodriguez"]
-
-
-@pytest.mark.asyncio
-async def test_record_income_source_clears_pending_transition_on_repair(flow_manager):
-    from intake_bot.nodes.nodes import (
-        record_income_source,
-        record_income_who_receives,
-    )
-
-    await record_name(flow_manager, "Victoria", "", "Rodriguez")
-    registry = PeopleRegistry.from_state(flow_manager.state)
-    flow_manager.state["household_members"] = {
-        "members": registry.to_household_members()
-    }
-    await record_income_who_receives(flow_manager, receivers=["Victoria Rodriguez"])
-    await record_income_source(
-        flow_manager, category="Employment", amount=1200, period="Monthly"
-    )
-
-    # Simulate the transition queued by the earlier successful call in the
-    # same batched turn.
-    flow_manager._pending_transition = {"next_node": "record_income_more"}
-
-    result, next_node = await record_income_source(
-        flow_manager, category="Child Support"
-    )
-
-    assert result["status"] == Status.ERROR
-    assert next_node is None
-    assert flow_manager._pending_transition is None
-    entries = flow_manager.state["_income_interview"]["entries"]
-    assert entries == [
-        {
-            "person_id": registry.caller_record().id,
-            "category": "Employment",
-            "amount": 1200,
-            "period": "Monthly",
-        }
-    ]
-
-
-@pytest.mark.asyncio
-async def test_guided_income_error_results_are_json_serializable(flow_manager):
-    import json
-
-    from intake_bot.nodes.nodes import (
-        record_income_source,
-        record_income_who_receives,
-    )
-
-    await record_name(flow_manager, "Victoria", "", "Rodriguez")
-    registry = PeopleRegistry.from_state(flow_manager.state)
-    flow_manager.state["household_members"] = {
-        "members": registry.to_household_members()
-    }
-    await record_income_who_receives(flow_manager, receivers=["Victoria Rodriguez"])
-
-    result, next_node = await record_income_source(
-        flow_manager, category="Child Support"
-    )
-
-    assert isinstance(result, dict)
-    assert result["status"] == Status.ERROR
-    assert next_node is None
-    json.dumps(result)

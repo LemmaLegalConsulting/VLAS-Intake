@@ -69,14 +69,13 @@ def _install_offline_bot(monkeypatch):
     for name in (
         "DeepgramFluxSTTService",
         "DeepgramFluxTTSService",
-        "DeepgramTTSService",
     ):
         original = getattr(bot_module, name)
         # Keep the real upstream settings validation, replacing only provider I/O.
         replacement = type(name, (OfflineService,), {"Settings": original.Settings})
         monkeypatch.setattr(bot_module, name, replacement)
     monkeypatch.setenv("DEEPGRAM_API_KEY", "offline-test-key")
-    monkeypatch.setenv("CONVERSATIONAL_LLM_PROVIDER", "offline")
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "offline-bedrock-key")
     for name in (
         "ENABLE_TAIL_RUNNER",
         "ENABLE_TAIL_OBSERVER",
@@ -86,6 +85,12 @@ def _install_offline_bot(monkeypatch):
         monkeypatch.setenv(name, "false")
     monkeypatch.setattr(
         bot_module, "_build_conversational_llm", lambda: ScriptedLLMService([])
+    )
+    real_open_classifier = bot_module.open_case_classifier
+    monkeypatch.setattr(
+        bot_module,
+        "open_case_classifier",
+        lambda llm, *, stubbed=False: real_open_classifier(llm, stubbed=True),
     )
     monkeypatch.setattr(bot_module, "save_state_to_json", AsyncMock())
     monkeypatch.setattr(
@@ -166,6 +171,67 @@ async def test_websocket_completion_cleans_pending_flow_initialization(
         monkeypatch, offline_bot, "completion", False, initialization_started=started
     )
     assert settled.is_set()
+
+
+@pytest.mark.asyncio
+async def test_run_bot_whisker_starts_and_shuts_down_cleanly(monkeypatch, offline_bot):
+    import pipecat_whisker
+
+    real_whisker_server = pipecat_whisker.WhiskerServer
+    created_servers = []
+    created_observers = []
+
+    def ephemeral_whisker_server(*args, **kwargs):
+        kwargs.setdefault("port", 0)
+        srv = real_whisker_server(*args, **kwargs)
+        real_create_observer = srv.create_observer
+
+        def record_observer(worker, *obs_args, **obs_kwargs):
+            obs = real_create_observer(worker, *obs_args, **obs_kwargs)
+            created_observers.append((worker, obs))
+            return obs
+
+        srv.create_observer = record_observer
+        created_servers.append(srv)
+        return srv
+
+    monkeypatch.setenv("ENABLE_WHISKER", "true")
+    monkeypatch.setattr(pipecat_whisker, "WhiskerServer", ephemeral_whisker_server)
+
+    await _check_session_cleanup(monkeypatch, offline_bot, "completion", False)
+
+    assert len(created_servers) == 1
+    assert len(created_observers) == 1
+    observed_worker, observer = created_observers[0]
+    assert observed_worker is offline_bot.worker
+    assert isinstance(observer, pipecat_whisker.WhiskerObserver)
+
+
+@pytest.mark.asyncio
+async def test_run_bot_tail_runner_receives_pipeline_worker(monkeypatch, offline_bot):
+    import pipecat_tail.runner as tail_runner_mod
+    from pipecat.workers.runner import WorkerRunner
+
+    seen: dict[str, object] = {}
+
+    class StubTailRunner(WorkerRunner):
+        def __init__(self, *, force_gc: bool = False, **kwargs):
+            seen["force_gc"] = force_gc
+            super().__init__(handle_sigint=False, force_gc=force_gc)
+
+        async def run(self, worker=None, *, auto_end: bool = True):
+            seen["worker"] = worker
+            if worker is not None:
+                await self.add_workers(worker)
+            await super().run(auto_end=auto_end)
+
+    monkeypatch.setenv("ENABLE_TAIL_RUNNER", "true")
+    monkeypatch.setattr(tail_runner_mod, "TailRunner", StubTailRunner)
+
+    await _check_session_cleanup(monkeypatch, offline_bot, "completion", False)
+
+    assert seen["force_gc"] is True
+    assert seen["worker"] is offline_bot.worker
 
 
 class _EndFrameDrainBlocked(AssertionError):

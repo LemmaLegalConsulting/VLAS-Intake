@@ -11,8 +11,8 @@ sys.path.insert(0, str(CLIENT_PYTHON_DIR))
 try:
     from scenarios import build_caller_system_prompt, load_scripts
     from text_client import (
-        AzureCaller,
         FixtureCaller,
+        OpenAICompatibleCaller,
         StubCaseTypeClassifier,
         TextScenarioError,
         TextScenarioResult,
@@ -79,28 +79,26 @@ def test_scenario_phone_number_uses_expected_scenario_phone():
     assert _scenario_phone_number({}, "0000000000") == "0000000000"
 
 
-def test_text_client_builds_all_llm_service_in_all_llm_mode(monkeypatch):
-    monkeypatch.setenv("CONVERSATIONAL_LLM_PROVIDER", "openai-compatible")
-    monkeypatch.setenv("CONVERSATIONAL_LLM_MODE", "all_llm")
-    monkeypatch.setenv("OPENAI_COMPATIBLE_BASE_URL", "http://127.0.0.1:8000/v1")
-    monkeypatch.setenv("OPENAI_COMPATIBLE_MODEL", "test-gemma-model")
+def test_text_client_builds_bedrock_mantle_all_llm_service(monkeypatch):
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "test-bedrock-key")
+    monkeypatch.setenv("BEDROCK_LLM_MODEL", "google.gemma-4-26b-a4b")
 
     from intake_bot.bot import AllLLMService
 
     llm = _build_text_bot_llm()
     assert isinstance(llm, AllLLMService)
+    assert llm._settings.model == "google.gemma-4-26b-a4b"
     assert not hasattr(llm, "_deterministic_function_requests")
 
 
 def test_stub_case_type_classifier_accepts_any_description():
     classifier = StubCaseTypeClassifier("32 Divorce/Sep./Annul.")
     response = asyncio.run(
-        classifier.classify(problem_description="This is not really a legal issue.")
+        classifier.classify("This is not really a legal issue.", "English")
     )
 
-    assert response.is_eligible is True
+    assert response.in_scope is True
     assert response.legal_problem_code == "32 Divorce/Sep./Annul."
-    assert response.follow_up_questions == []
     assert classifier.calls == 1
 
 
@@ -111,27 +109,13 @@ def test_stubbed_case_type_is_removed_from_scored_state():
     assert _scored_state(state, stub_case_type=False) == state
 
 
-def test_text_client_builds_phone_llm_from_provider(monkeypatch):
-    monkeypatch.setenv("CONVERSATIONAL_LLM_PROVIDER", "phonellm")
-    monkeypatch.setenv("OMLX_BASE_URL", "http://127.0.0.1:8000/v1")
-    monkeypatch.setenv("OMLX_MODEL", "test-phone-model")
+def test_text_client_overrides_bot_model(monkeypatch):
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "test-bedrock-key")
+    monkeypatch.setenv("BEDROCK_LLM_MODEL", "google.gemma-4-26b-a4b")
 
-    llm = _build_text_bot_llm()
+    llm = _build_text_bot_llm("google.gemma-4-31b")
 
-    from intake_bot.bot import PhoneLLMService
-
-    assert isinstance(llm, PhoneLLMService)
-    assert llm._settings.model == "test-phone-model"
-
-
-def test_text_client_overrides_phone_llm_model(monkeypatch):
-    monkeypatch.setenv("CONVERSATIONAL_LLM_PROVIDER", "phonellm")
-    monkeypatch.setenv("OMLX_BASE_URL", "http://127.0.0.1:8000/v1")
-    monkeypatch.setenv("OMLX_MODEL", "env-phone-model")
-
-    llm = _build_text_bot_llm("cli-phone-model")
-
-    assert llm._settings.model == "cli-phone-model"
+    assert llm._settings.model == "google.gemma-4-31b"
 
 
 def test_text_client_parser_accepts_interactive_mode():
@@ -316,11 +300,11 @@ class EchoThenValidClient:
 
 
 @pytest.mark.asyncio
-async def test_azure_caller_retries_when_model_echoes_bot_prompt():
+async def test_caller_retries_when_model_echoes_bot_prompt():
     client = EchoThenValidClient()
-    caller = AzureCaller(
+    caller = OpenAICompatibleCaller(
         client=client,
-        model="gpt-4.1-mini",
+        model="openai.gpt-oss-20b",
         system_prompt="Scenario facts",
     )
 
@@ -351,11 +335,11 @@ class QuestionThenValidClient:
 
 
 @pytest.mark.asyncio
-async def test_azure_caller_retries_when_model_returns_bot_prompt():
+async def test_caller_retries_when_model_returns_bot_prompt():
     client = QuestionThenValidClient()
-    caller = AzureCaller(
+    caller = OpenAICompatibleCaller(
         client=client,
-        model="gpt-4.1-mini",
+        model="openai.gpt-oss-20b",
         system_prompt="Scenario facts",
     )
 
@@ -366,11 +350,11 @@ async def test_azure_caller_retries_when_model_returns_bot_prompt():
 
 
 @pytest.mark.asyncio
-async def test_azure_caller_preserves_scenario_conversation_history():
+async def test_caller_preserves_scenario_conversation_history():
     client = FakeAzureClient()
-    caller = AzureCaller(
+    caller = OpenAICompatibleCaller(
         client=client,
-        model="gpt-4.1-mini",
+        model="openai.gpt-oss-20b",
         system_prompt="Scenario facts",
     )
 
@@ -378,7 +362,7 @@ async def test_azure_caller_preserves_scenario_conversation_history():
 
     assert reply == "My reply"
     request = client.chat.completions.calls[0]
-    assert request["model"] == "gpt-4.1-mini"
+    assert request["model"] == "openai.gpt-oss-20b"
     assert request["messages"] == [
         {"role": "system", "content": "Scenario facts"},
         {"role": "assistant", "content": "What is your name?"},

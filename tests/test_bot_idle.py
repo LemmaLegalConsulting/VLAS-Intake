@@ -8,12 +8,13 @@ from pipecat.frames.frames import EndFrame, TTSSpeakFrame
 
 from intake_bot.bot import (
     AdaptiveIdleTimeout,
+    AllLLMService,
     IdleRetryHandler,
-    PhoneLLMService,
     StateContextFlowManager,
     TranscriptHandler,
+    _bedrock_mantle_base_url,
     _build_conversational_llm,
-    _build_openai_compatible_settings,
+    open_case_classifier,
     schedule_flow_initialization,
 )
 from intake_bot.utils.node_prompts import NodePrompts
@@ -59,51 +60,67 @@ async def test_schedule_flow_initialization_waits_for_pipeline_start():
     await task
 
 
-def test_conversational_llm_provider_selects_phone_llm(monkeypatch):
-    monkeypatch.setenv("CONVERSATIONAL_LLM_PROVIDER", "phonellm")
-    monkeypatch.setenv("OMLX_BASE_URL", "http://127.0.0.1:8000/v1")
-    monkeypatch.setenv("OMLX_MODEL", "test-phone-model")
+def test_conversational_llm_builds_bedrock_mantle_gemma_defaults(monkeypatch):
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "test-bedrock-key")
 
     llm = _build_conversational_llm()
 
-    assert isinstance(llm, PhoneLLMService)
-    assert llm._settings.model == "test-phone-model"
+    assert isinstance(llm, AllLLMService)
+    assert llm._settings.model == "google.gemma-4-26b-a4b"
+    assert llm._service_tier == "default"
+    assert not llm._settings.extra
+    assert llm._intake_chat_target is not None
+    assert (
+        llm._intake_chat_target.base_url
+        == "https://bedrock-mantle.us-east-1.api.aws/openai/v1"
+    )
+    assert llm._intake_chat_target.service_tier == "default"
+    assert llm._intake_chat_target.project == "default"
+    assert llm._client.project == "default"
 
 
-def test_conversational_llm_provider_selects_azure(monkeypatch):
-    from pipecat.services.azure.llm import AzureLLMService
-
-    monkeypatch.setenv("CONVERSATIONAL_LLM_PROVIDER", "azure")
-    monkeypatch.setenv("AZURE_API_KEY", "test-key")
-    monkeypatch.setenv("AZURE_LLM_ENDPOINT", "https://example.openai.azure.com")
-    monkeypatch.setenv("AZURE_LLM_MODEL", "gpt-4.1")
+def test_conversational_llm_respects_region_model_and_service_tier_envvars(monkeypatch):
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "test-bedrock-key")
+    monkeypatch.setenv("AWS_REGION", "us-west-2")
+    monkeypatch.setenv("BEDROCK_LLM_MODEL", "google.gemma-4-31b")
+    monkeypatch.setenv("BEDROCK_SERVICE_TIER", "priority")
+    monkeypatch.setenv("BEDROCK_PROJECT_ID", "vlas-prod-billing")
 
     llm = _build_conversational_llm()
 
-    assert isinstance(llm, AzureLLMService)
+    assert llm._settings.model == "google.gemma-4-31b"
+    assert llm._service_tier == "priority"
+    assert llm._intake_chat_target is not None
+    assert (
+        llm._intake_chat_target.base_url
+        == "https://bedrock-mantle.us-west-2.api.aws/openai/v1"
+    )
+    assert llm._intake_chat_target.service_tier == "priority"
+    assert llm._intake_chat_target.project == "vlas-prod-billing"
+    assert llm._client.project == "vlas-prod-billing"
 
 
-def test_openai_compatible_settings_put_chat_template_args_in_extra_body():
-    settings = _build_openai_compatible_settings()
+def test_bedrock_mantle_base_url_rejects_wrong_mantle_path(monkeypatch):
+    monkeypatch.setenv(
+        "BEDROCK_MANTLE_BASE_URL", "https://bedrock-mantle.us-east-1.api.aws/v1"
+    )
 
-    assert settings.extra == {
-        "extra_body": {"chat_template_kwargs": {"enable_thinking": False}}
-    }
-
-
-def test_openai_compatible_settings_can_omit_chat_template_args(monkeypatch):
-    monkeypatch.setenv("OPENAI_COMPATIBLE_DISABLE_THINKING", "false")
-
-    settings = _build_openai_compatible_settings()
-
-    assert not settings.extra
+    with pytest.raises(ValueError, match="/openai/v1"):
+        _bedrock_mantle_base_url()
 
 
-def test_openai_compatible_settings_prefer_neutral_env_aliases(monkeypatch):
-    monkeypatch.setenv("OMLX_MODEL", "omlx-model")
-    monkeypatch.setenv("OPENAI_COMPATIBLE_MODEL", "other-stack-model")
+@pytest.mark.asyncio
+async def test_open_case_classifier_inherits_mantle_target_and_service_tier(
+    monkeypatch,
+):
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "test-bedrock-key")
+    monkeypatch.setenv("BEDROCK_SERVICE_TIER", "priority")
+    llm = _build_conversational_llm()
 
-    assert _build_openai_compatible_settings().model == "other-stack-model"
+    async with open_case_classifier(llm) as classifier:
+        assert classifier is not None
+        assert classifier._chat._model == "google.gemma-4-26b-a4b"
+        assert classifier._chat._service_tier == "priority"
 
 
 def test_idle_retry_handler_progresses_through_prompts():
@@ -208,6 +225,8 @@ async def test_state_context_actions_run_after_context_update(monkeypatch):
     events = []
     flow_manager = object.__new__(StateContextFlowManager)
     flow_manager._initialized = True
+    flow_manager._state = {}
+    flow_manager._llm = SimpleNamespace()
 
     async def base_set_node(_self, _node_id, node_config):
         events.append(("context", node_config["pre_actions"]))
@@ -227,61 +246,17 @@ async def test_state_context_actions_run_after_context_update(monkeypatch):
     assert events == [("context", []), ("actions", [action], None)]
 
 
-@pytest.mark.asyncio
-async def test_phone_prompt_profile_compacts_role_and_task_messages(monkeypatch):
-    captured = {}
-    flow_manager = object.__new__(StateContextFlowManager)
-    flow_manager._llm_prompt_profile = "phone_llm"
-    flow_manager._phone_llm_role_message = "compact role"
-    flow_manager._llm = SimpleNamespace()
-    flow_manager._flow_context_ready_event = asyncio.Event()
-    flow_manager._current_node = None
-    flow_manager._state = {}
-    flow_manager._context_strategy = SimpleNamespace(strategy=None)
-    flow_manager._flow_context_ready_event.clear()
-
-    async def base_update(
-        _self, role_message, role_messages, task_messages, functions, strategy
-    ):
-        captured.update(
-            role_message=role_message,
-            role_messages=role_messages,
-            task_messages=task_messages,
-            functions=functions,
-            strategy=strategy,
-        )
-
-    monkeypatch.setattr(
-        "pipecat.flows.manager.FlowManager._update_llm_context", base_update
-    )
-
-    await flow_manager._update_llm_context(
-        "long GPT role",
-        None,
-        [{"role": "system", "content": "step instructions"}],
-        SimpleNamespace(standard_tools=[SimpleNamespace(name="record_language")]),
-    )
-
-    assert captured["role_message"] == "compact role"
-    assert captured["task_messages"] == [
-        {"role": "user", "content": "step instructions"}
-    ]
-    assert flow_manager._flow_context_ready_event.is_set()
-    assert flow_manager._phone_llm_active_tool_names == frozenset({"record_language"})
-    assert flow_manager._llm._phone_llm_active_tool_names == frozenset(
-        {"record_language"}
-    )
-
-
-def test_state_context_flow_manager_builds_trimmed_state_message():
+def test_state_context_flow_manager_builds_all_llm_context_message():
     flow_manager = object.__new__(StateContextFlowManager)
     flow_manager._state = {
         "call_id": "abc123",
-        "tts_voice": "aura-2-mars-en",
+        "tts_voice": "flux-alexis-en",
         "language": {"language": "English"},
         "domestic_violence": {"is_experiencing": False},
-        "income": {"monthly_amount": 0, "listing": {}, "notes": ""},
-        "assets": {"listing": [], "receives_benefits": False},
+        "case_type": {
+            "case_description": "Eviction notice",
+            "legal_problem_code": "63 Private Landlord/Tenant",
+        },
         "_internal": {"skip": True},
     }
 
@@ -289,12 +264,11 @@ def test_state_context_flow_manager_builds_trimmed_state_message():
 
     assert message is not None
     assert message["role"] == "developer"
-    assert "Caller data collected so far." in message["content"]
+    assert "Confirmed intake facts and current draft." in message["content"]
 
     payload = json.loads(message["content"].splitlines()[-1])
-    assert payload == {
-        "language": {"language": "English"},
-        "domestic_violence": {"is_experiencing": False},
-        "income": {"monthly_amount": 0},
-        "assets": {"receives_benefits": False},
-    }
+    assert payload["language"] == {"language": "English"}
+    assert payload["domestic_violence"] == {"is_experiencing": False}
+    assert payload["case_type"] == {"case_description": "Eviction notice"}
+    assert "call_id" not in payload
+    assert "tts_voice" not in payload

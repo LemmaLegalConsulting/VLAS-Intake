@@ -1,4 +1,4 @@
-"""Shared case-type interview for the development Gemma classifier."""
+"""App-owned case-type interview backed by GemmaCaseClassifier."""
 
 from typing import Literal, cast
 

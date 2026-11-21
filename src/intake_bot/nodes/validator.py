@@ -6,7 +6,6 @@ from pathlib import Path
 
 import yaml
 
-from intake_bot.models.classifier import ClassificationResponse
 from intake_bot.models.validator import (
     Assets,
     CashAssets,
@@ -15,7 +14,6 @@ from intake_bot.models.validator import (
     InvestmentAssets,
     OtherPropertyAssets,
 )
-from intake_bot.services.classifier import Classifier
 from intake_bot.services.gemma_classifier import (
     ClarificationExchange,
     Classification,
@@ -72,9 +70,9 @@ class IntakeValidator:
 
     ASSET_EXEMPT_SINGLE_WORDS, ASSET_EXEMPT_PHRASES = _load_asset_exemptions()
 
-    def __init__(self, classifier: Classifier | GemmaCaseClassifier | None = None):
+    def __init__(self, classifier: GemmaCaseClassifier | None = None):
         self.reference_data = ReferenceDataLoader()
-        self.classifier = classifier if classifier is not None else Classifier()
+        self.classifier = classifier
 
     @classmethod
     def assets_validate(
@@ -328,13 +326,11 @@ class IntakeValidator:
         language: str = "English",
         *,
         exchange: ClarificationExchange | None = None,
-    ) -> ClassificationResponse | Classification:
-        """Classify the issue through the configured classifier, never by fallback."""
-        if isinstance(self.classifier, GemmaCaseClassifier):
-            return await self.classifier.classify(case_description, language, exchange)
-        return await self.classifier.classify(
-            problem_description=case_description, language=language
-        )
+    ) -> Classification:
+        """Classify the issue through the configured Gemma case classifier."""
+        if self.classifier is None:
+            raise RuntimeError("GemmaCaseClassifier is not configured")
+        return await self.classifier.classify(case_description, language, exchange)
 
     async def check_income(
         self, income: HouseholdIncome, household_size: int | None = None

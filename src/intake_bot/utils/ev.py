@@ -1,5 +1,5 @@
 import os
-import re
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
@@ -26,18 +26,16 @@ def require_ev(key: str) -> str:
     return value
 
 
-def ev_is_true(key: str) -> bool:
+def ev_is_true(key: str, *, default: bool = False) -> bool:
     """
     Check if the specified environment variable is set to 'true' (case-insensitive) or '1'.
 
-    Args:
-        key (str): The name of the environment variable.
-
-    Returns:
-        bool: True if the environment variable is set to 'true' or '1', False otherwise.
+    When unset or blank, returns ``default``.
     """
-    value = os.getenv(key, "").strip().lower()
-    return value == "true" or value == "1"
+    raw = os.getenv(key, "").strip().lower()
+    if not raw:
+        return default
+    return raw in {"true", "1"}
 
 
 def get_ev(key: str, default: str = "") -> str:
@@ -48,63 +46,53 @@ def get_ev(key: str, default: str = "") -> str:
 
 
 # --------------------------------------------------------------------
-# Deepgram TTS Languages
+# Deepgram Flux TTS Voice
 # --------------------------------------------------------------------
 
-
-DEEPGRAM_TTS_DEFAULT_LANGUAGE_VOICES = (
-    ("EN", "flux-alexis-en"),
-    ("ES", "aura-2-olivia-es"),
-)
-DEEPGRAM_TTS_DEFAULT_VOICE_BY_LANGUAGE = dict(DEEPGRAM_TTS_DEFAULT_LANGUAGE_VOICES)
-DEEPGRAM_TTS_DEFAULT_VOICE = DEEPGRAM_TTS_DEFAULT_VOICE_BY_LANGUAGE["EN"]
+DEEPGRAM_TTS_DEFAULT_VOICE = "flux-alexis-en"
 
 
-def _normalize_language_env_token(value: object) -> str:
-    normalized = re.sub(r"[^A-Za-z0-9]+", "_", str(value).strip().upper())
-    return normalized.strip("_")
+def get_deepgram_tts_voice() -> str:
+    """Return the configured multilingual Deepgram Flux TTS voice."""
+    return get_ev("DEEPGRAM_TTS_VOICE", DEEPGRAM_TTS_DEFAULT_VOICE).strip()
 
 
-def get_deepgram_tts_voices(language: object | None = None) -> str:
-    if language is None:
-        return DEEPGRAM_TTS_DEFAULT_VOICE
+# --------------------------------------------------------------------
+# AWS Bedrock Mantle
+# --------------------------------------------------------------------
 
-    language_token = _normalize_language_env_token(language)
-    if not language_token:
-        return DEEPGRAM_TTS_DEFAULT_VOICE
+DEFAULT_BEDROCK_REGION = "us-east-1"
+DEFAULT_BEDROCK_PROJECT_ID = "default"
 
-    exact_env_key = f"DEEPGRAM_TTS_VOICE_{language_token}"
-    exact_match = get_ev(exact_env_key)
-    if exact_match:
-        return exact_match
 
-    prefix = "DEEPGRAM_TTS_VOICE_"
-    for key, raw_value in os.environ.items():
-        if not key.startswith(prefix):
-            continue
-        value = raw_value.strip()
-        if not value:
-            continue
+def is_bedrock_mantle_url(base_url: str) -> bool:
+    """Return True if ``base_url`` targets an AWS Bedrock Mantle host."""
+    hostname = urlsplit(base_url).hostname or ""
+    return hostname.startswith("bedrock-mantle.")
 
-        env_language_token = _normalize_language_env_token(key.removeprefix(prefix))
-        if not env_language_token:
-            continue
-        if (
-            env_language_token == language_token
-            or env_language_token.startswith(f"{language_token}_")
-            or language_token.startswith(f"{env_language_token}_")
-        ):
-            return value
 
-    for (
-        default_language_token,
-        language_default_voice,
-    ) in DEEPGRAM_TTS_DEFAULT_LANGUAGE_VOICES:
-        if (
-            default_language_token == language_token
-            or default_language_token.startswith(f"{language_token}_")
-            or language_token.startswith(f"{default_language_token}_")
-        ):
-            return language_default_voice
+def get_bedrock_region() -> str:
+    """Return the configured AWS region for Bedrock Mantle."""
+    return (
+        get_ev("AWS_REGION").strip()
+        or get_ev("AWS_DEFAULT_REGION").strip()
+        or DEFAULT_BEDROCK_REGION
+    )
 
-    return DEEPGRAM_TTS_DEFAULT_VOICE
+
+def get_bedrock_mantle_base_url(
+    *,
+    env_var: str = "BEDROCK_MANTLE_BASE_URL",
+    path: str = "/openai/v1",
+) -> str:
+    """Return an explicit Mantle base URL or construct the regional endpoint."""
+    explicit = get_ev(env_var).strip()
+    if explicit:
+        return explicit
+    normalized_path = "/" + path.lstrip("/")
+    return f"https://bedrock-mantle.{get_bedrock_region()}.api.aws{normalized_path}"
+
+
+def get_bedrock_project_id() -> str:
+    """Return the configured Bedrock Mantle project ID."""
+    return get_ev("BEDROCK_PROJECT_ID").strip() or DEFAULT_BEDROCK_PROJECT_ID

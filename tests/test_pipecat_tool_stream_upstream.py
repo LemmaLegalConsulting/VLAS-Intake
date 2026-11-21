@@ -4,7 +4,7 @@ Never wrap the SDK stream here. XPASS must fail the ordinary suite so dependency
 upgrades prompt review/removal, not invisibly leave our workaround in place.
 https://github.com/pipecat-ai/pipecat/pull/5342
 https://github.com/pipecat-ai/pipecat/pull/6306
-Deletion checklist: docs/phonellm-tool-stream-compatibility-plan.md
+Deletion checklist: docs/pipecat-tool-stream-workaround.md
 """
 
 import pytest

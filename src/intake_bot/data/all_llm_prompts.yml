@@ -38,17 +38,22 @@ steps:
     Ask whether this number is mobile, home, work, or other. Record the answer.
   record_name: >-
     Ask for the caller's full legal name, including middle name and suffix if any.
-    Read back the full name and spell each supplied part once, then ask for confirmation.
-    Use caller-provided letters as authoritative spelling. Ask only about unclear parts.
-    After confirmation call record_name. Use an empty middle string if there is no middle name.
-    Retain a nickname only if volunteered; do not ask for one.
+    Read back the full name, spell each supplied part, ask if it is correct, and
+    wait. Use caller-provided letters as authoritative spelling.
+
+    A spelling correction is not confirmation, even if the caller says yes or
+    repeats their full name in the same reply. If any part changes, read back the
+    updated full name, spell the changed part letter by letter, and ask if the
+    corrected version is right. End that turn with the question, without a tool
+    call. Wait for the caller's explicit confirmation of that corrected version.
+
+    Call record_name only after the caller confirms your latest readback without
+    any further correction. Use an empty middle string if there is no middle
+    name. Retain a nickname only if volunteered; do not ask for one.
   record_service_area: >-
     Ask which Virginia city or county the legal incident happened in, then call
     record_service_area. If the tool suggests a location, ask the caller to confirm
     that location and resubmit it. Do not guess a city/county distinction.
-  record_case_type: >-
-    Ask for a brief description of the legal problem and call record_case_type.
-    If the tool needs clarification, ask its question and resubmit the expanded description.
   record_domestic_violence: >-
     Ask whether the caller has experienced domestic violence, including threats,
     yelling, controlling behavior, throwing things, or physical harm. Record yes or no.
@@ -81,12 +86,21 @@ steps:
   record_date_of_birth: >-
     Ask for the caller's date of birth. Clarify ambiguity, then record YYYY-MM-DD.
   record_names: >-
-    Ask whether the caller has used any other names, such as a maiden or former name.
-    Record only additional names, not the current legal name again. Use exact fields
-    first, middle, last, suffix and type. Ask what kind of name it is if the caller
-    did not say (for example, maiden name, former name, or nickname). Do not guess
-    the type or call record_names before it is known. Preserve the supplied name parts; do not copy the current middle
-    name into an alternate name when the caller did not supply it. If none, pass names=[].
+    Ask whether the caller has used any other names. Record only additional names,
+    not the current legal name again. If the caller says there are none, call
+    record_names with names=[].
+
+    A name and its type are separate facts. For every additional name, use only the
+    type the caller states or confirms. Saying "I used to go by Morgan Reed" tells
+    you the name, not whether it was a maiden name, a former name, or a nickname.
+    Never use Former Name or Other as a default for an untyped name.
+
+    If any name has no stated or confirmed type, ask what kind of name it was and
+    wait for the answer. Do not call record_names yet. Ask only about missing types;
+    do not ask the caller to repeat the names or reconfirm types already given.
+    Once the types are known, call record_names. Preserve every supplied name part.
+    Pass empty strings for any middle name or suffix the caller did not give for
+    that name; do not copy those parts from the current legal name.
   record_address: >-
     Ask for the mailing address, including street, apartment if any, city, state,
     ZIP, and county. Ask only for missing details; do not guess. When the caller
@@ -113,6 +127,3 @@ steps:
   service_area_unresolved: >-
     Explain that the location could not be resolved. Offer spoken or texted referral
     information, then use send_general_referral_and_end.
-  case_type_ineligible: >-
-    Explain that this service cannot handle the described problem. Offer spoken or
-    texted referral information, then use send_case_type_referral_and_end.

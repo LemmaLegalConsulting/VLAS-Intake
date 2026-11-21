@@ -10,7 +10,13 @@ prompt. Raw metadata logging remains ahead of normalization.
 The explicitly temporary module is
 `src/intake_bot/pipecat_tool_stream_workaround.py`. Search
 `PIPECAT_TOOL_STREAM_WORKAROUND` for production hooks, upgrade sentinels, and
-removal instructions. Raw dependency probes still reproduce both upstream bugs on
+removal instructions. **Seam update:** after `PhoneLLMService` was removed,
+stream normalization moved to `validated_response_stream`
+(`src/intake_bot/all_llm_response.py`, called by
+`AllLLMService.get_chat_completions`) and `UnsupportedToolStreamError` recovery
+moved to `AllLLMService._process_context_with_markup_fallback`
+(`src/intake_bot/bot.py`); references to `PhoneLLMService` below remain as
+historical record. Raw dependency probes still reproduce both upstream bugs on
 Pipecat 1.16.0; strict expected failures will fail the suite on an unexpected pass.
 **Live Cloudflare/oMLX and real-audio acceptance remain pending.** No `.env`,
 installed package source, dependency, or provider configuration was changed by
@@ -232,7 +238,7 @@ must be checked for argument correctness as well as dispatch/transition.
 
 ### 5. Follow the existing upstream fixes
 
-The [upstream research](research/pipecat-sparse-tool-index-upstream.md) found
+Upstream issue and PR tracking found
 [#4987](https://github.com/pipecat-ai/pipecat/issues/4987) (closed without a fix)
 and two open, unmerged proposals:
 [#5342](https://github.com/pipecat-ai/pipecat/pull/5342) and

@@ -32,13 +32,11 @@ from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.services.llm_service import LLMService
 from pipecat.services.settings import LLMSettings
-from pipecat.transcriptions.language import Language
 from pipecat.utils.text.base_text_aggregator import TextType
 from pipecat.workers.runner import WorkerRunner
 
 from intake_bot.bot import (
     AllLLMService,
-    PhoneLLMService,
     StateContextFlowManager,
     build_context_aggregator,
 )
@@ -49,7 +47,6 @@ from intake_bot.nodes.nodes import (
     node_start,
 )
 from intake_bot.telemetry import TelemetryRecorder
-from intake_bot.utils.node_prompts import NodePrompts
 
 
 @dataclass(frozen=True)
@@ -340,20 +337,11 @@ class TextSession:
             call_id=call_id, provider="text", model=str(llm._settings.model)
         )
         self.flow_manager._telemetry = recorder
-        if isinstance(llm, (AllLLMService, PhoneLLMService)):
+        if isinstance(llm, AllLLMService):
             llm._telemetry = recorder
-        if isinstance(self.llm, PhoneLLMService):
-            self.flow_manager._llm_prompt_profile = "phone_llm"
-            self.flow_manager._phone_llm_role_message = NodePrompts().get(
-                "phone_llm_role_message"
-            )["role_message"]
         self.flow_manager._transcript_handler = _TextTranscriptHandler(self.output)
         self.flow_manager.state["call_id"] = call_id
         self.flow_manager.state["phone"] = caller_phone_number
-        self.flow_manager._tts_services = {
-            Language.EN: object(),
-            Language.ES: object(),
-        }
         if node_dependencies is not None:
             self.flow_manager._node_dependencies = node_dependencies
 

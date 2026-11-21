@@ -11,9 +11,8 @@ from typing import Any, cast
 
 from dotenv import load_dotenv
 from loguru import logger
-from openai import AsyncAzureOpenAI
+from openai import AsyncOpenAI
 from pipecat.audio.mixers.base_audio_mixer import BaseAudioMixer
-from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.frames.frames import (
     InterimTranscriptionFrame,
     LLMMessagesUpdateFrame,
@@ -29,10 +28,9 @@ from pipecat.processors.aggregators.llm_response_universal import (
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.serializers.protobuf import ProtobufFrameSerializer
-from pipecat.services.azure.llm import AzureLLMService
 from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
 from pipecat.services.deepgram.flux.tts import DeepgramFluxTTSService
-from pipecat.services.deepgram.tts import DeepgramTTSService
+from pipecat.services.openai.llm import OpenAILLMService
 from pipecat.transcriptions.language import Language
 from pipecat.transports.websocket.client import (
     WebsocketClientParams,
@@ -51,7 +49,12 @@ from test_manager import TestRunner
 
 sys.path.append(str(Path(__file__).parent.parent.parent / "src"))
 
-from intake_bot.utils.ev import get_deepgram_tts_voices
+from intake_bot.utils.ev import (
+    get_bedrock_mantle_base_url,
+    get_bedrock_project_id,
+    get_deepgram_tts_voice,
+    is_bedrock_mantle_url,
+)
 
 
 def _patch_pipecat_websocket_client_double_connect() -> None:
@@ -286,21 +289,18 @@ async def run_client(
     validate_state: bool = False,
     server_idle_timeout_secs: float | None = None,
 ):
-    azure_api_key = _require_env("AZURE_API_KEY")
-    azure_llm_endpoint = _require_env("AZURE_LLM_ENDPOINT", "AZURE_CHATGPT_ENDPOINT")
-    azure_llm_model = _require_env("AZURE_LLM_MODEL", "AZURE_CHATGPT_MODEL")
+    caller_api_key = _require_env("CALLER_LLM_API_KEY", "AWS_BEARER_TOKEN_BEDROCK")
+    caller_base_url = get_bedrock_mantle_base_url(
+        env_var="CALLER_LLM_BASE_URL",
+        path="/v1",
+    )
+    caller_project = (
+        get_bedrock_project_id() if is_bedrock_mantle_url(caller_base_url) else None
+    )
+    caller_llm_model = _get_env("CALLER_LLM_MODEL", default="openai.gpt-oss-20b")
     deepgram_api_key = _require_env("DEEPGRAM_API_KEY")
     deepgram_stt_model = _get_env("DEEPGRAM_STT_MODEL", default="flux-general-multi")
-    azure_summary_model = _get_env(
-        "AZURE_LLM_SUMMARY_MODEL",
-        "AZURE_LLM_MODEL",
-        "AZURE_CHATGPT_MODEL",
-    )
-    azure_api_version = _get_env(
-        "AZURE_LLM_API_VERSION",
-        "AZURE_OPENAI_API_VERSION",
-        default="2024-09-01-preview",
-    )
+    summary_model = _get_env("CALLER_LLM_SUMMARY_MODEL", "CALLER_LLM_MODEL")
     metadata = _build_websocket_metadata(
         call_id,
         phone_number,
@@ -333,7 +333,7 @@ async def run_client(
         if script_language == "Spanish"
         else [Language.EN, Language.ES]
     )
-    client_tts_voice = get_deepgram_tts_voices(client_language_hints[0])
+    client_tts_voice = get_deepgram_tts_voice()
     stt = DeepgramFluxSTTService(
         api_key=deepgram_api_key,
         settings=DeepgramFluxSTTService.Settings(
@@ -342,25 +342,20 @@ async def run_client(
         ),
     )
 
-    llm = AzureLLMService(
-        api_key=azure_api_key,
-        endpoint=azure_llm_endpoint,
-        settings=AzureLLMService.Settings(
-            model=azure_llm_model,
+    llm = OpenAILLMService(
+        api_key=caller_api_key,
+        base_url=caller_base_url,
+        project=caller_project,
+        settings=OpenAILLMService.Settings(
+            model=caller_llm_model,
             temperature=0.0,
         ),
     )
 
-    if script_language == "Spanish":
-        tts = DeepgramTTSService(
-            api_key=deepgram_api_key,
-            settings=DeepgramTTSService.Settings(voice=client_tts_voice),
-        )
-    else:
-        tts = DeepgramFluxTTSService(
-            api_key=deepgram_api_key,
-            settings=DeepgramFluxTTSService.Settings(voice=client_tts_voice),
-        )
+    tts = DeepgramFluxTTSService(
+        api_key=deepgram_api_key,
+        settings=DeepgramFluxTTSService.Settings(voice=client_tts_voice),
+    )
 
     system_prompt = build_client_system_prompt(script)
     messages = [{"role": "system", "content": system_prompt}]
@@ -372,7 +367,6 @@ async def run_client(
                 start=[ExternalUserTurnStartStrategy()],
                 stop=[ExternalUserTurnStopStrategy(timeout=0.2)],
             ),
-            vad_analyzer=SileroVADAnalyzer(),
         ),
     )
 
@@ -414,55 +408,61 @@ async def run_client(
         await worker.cancel()
 
     async def periodic_summarizer():
-        if not azure_summary_model:
+        if not summary_model:
             return
 
-        summary_client = AsyncAzureOpenAI(
-            api_key=azure_api_key,
-            azure_endpoint=azure_llm_endpoint,
-            api_version=azure_api_version,
-        )
-        while True:
-            await asyncio.sleep(120)
-            try:
-                current_messages = context.messages
-                if len(current_messages) < 10:
-                    continue
+        async with AsyncOpenAI(
+            api_key=caller_api_key,
+            base_url=caller_base_url,
+            project=caller_project,
+        ) as summary_client:
+            while True:
+                await asyncio.sleep(120)
+                try:
+                    current_messages = context.messages
+                    if len(current_messages) < 10:
+                        continue
 
-                logger.debug(f"""Client {client_name} summarizing conversation...""")
-                conversation = [
-                    message
-                    for message in current_messages
-                    if isinstance(message, dict) and message.get("role") != "system"
-                ]
-                if not conversation:
-                    continue
+                    logger.debug(
+                        f"""Client {client_name} summarizing conversation..."""
+                    )
+                    conversation = [
+                        message
+                        for message in current_messages
+                        if isinstance(message, dict) and message.get("role") != "system"
+                    ]
+                    if not conversation:
+                        continue
 
-                response = await summary_client.chat.completions.create(
-                    model=azure_summary_model,
-                    messages=[
+                    response = await summary_client.chat.completions.create(
+                        model=summary_model,
+                        messages=[
+                            {
+                                "role": "system",
+                                "content": "Summarize the conversation so far, capturing all key information provided and the current state of the intake process.",
+                            },
+                            *conversation,
+                        ],
+                    )
+                    summary = response.choices[0].message.content
+
+                    new_messages = [
+                        {"role": "system", "content": system_prompt},
                         {
                             "role": "system",
-                            "content": "Summarize the conversation so far, capturing all key information provided and the current state of the intake process.",
+                            "content": f"""Previous conversation summary: {summary}""",
                         },
-                        *conversation,
-                    ],
-                )
-                summary = response.choices[0].message.content
-
-                new_messages = [
-                    {"role": "system", "content": system_prompt},
-                    {
-                        "role": "system",
-                        "content": f"""Previous conversation summary: {summary}""",
-                    },
-                ]
-                await worker.queue_frame(
-                    LLMMessagesUpdateFrame(messages=cast(Any, new_messages))
-                )
-                logger.info(f"""Client {client_name} context updated with summary.""")
-            except Exception as exc:  # noqa: BLE001 - summarization is best effort
-                logger.error(f"""Client {client_name} summarization failed: {exc}""")
+                    ]
+                    await worker.queue_frame(
+                        LLMMessagesUpdateFrame(messages=cast(Any, new_messages))
+                    )
+                    logger.info(
+                        f"""Client {client_name} context updated with summary."""
+                    )
+                except Exception as exc:  # noqa: BLE001 - summarization is best effort
+                    logger.error(
+                        f"""Client {client_name} summarization failed: {exc}"""
+                    )
 
     runner = WorkerRunner(handle_sigint=True)
     await runner.add_workers(worker)

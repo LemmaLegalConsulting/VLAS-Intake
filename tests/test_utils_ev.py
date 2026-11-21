@@ -1,15 +1,12 @@
-import os
-
 import pytest
 
-from intake_bot.utils.ev import ev_is_true, get_deepgram_tts_voices, get_ev, require_ev
-
-
-@pytest.fixture(autouse=True)
-def clear_deepgram_voice_environment(monkeypatch):
-    for key in list(os.environ):
-        if key.startswith("DEEPGRAM_TTS_VOICE_"):
-            monkeypatch.delenv(key, raising=False)
+from intake_bot.utils.ev import (
+    DEEPGRAM_TTS_DEFAULT_VOICE,
+    ev_is_true,
+    get_deepgram_tts_voice,
+    get_ev,
+    require_ev,
+)
 
 
 def test_get_ev_returns_existing_value(monkeypatch):
@@ -74,67 +71,22 @@ def test_ev_is_true_parses_boolean_values(monkeypatch, raw_value, expected):
     assert ev_is_true("BOOL_KEY") is expected
 
 
-def test_ev_is_true_returns_false_when_missing(monkeypatch):
+def test_ev_is_true_returns_default_when_missing_or_blank(monkeypatch):
     monkeypatch.delenv("BOOL_KEY", raising=False)
-
     assert ev_is_true("BOOL_KEY") is False
+    assert ev_is_true("BOOL_KEY", default=True) is True
+
+    monkeypatch.setenv("BOOL_KEY", "   ")
+    assert ev_is_true("BOOL_KEY", default=True) is True
 
 
-def test_get_deepgram_tts_voices_uses_default_voice_without_language(monkeypatch):
-    monkeypatch.delenv("DEEPGRAM_TTS_VOICE_EN", raising=False)
-    monkeypatch.delenv("DEEPGRAM_TTS_VOICE_ES", raising=False)
+def test_get_deepgram_tts_voice_uses_default_when_unset(monkeypatch):
+    monkeypatch.delenv("DEEPGRAM_TTS_VOICE", raising=False)
 
-    voice = get_deepgram_tts_voices()
-
-    assert voice == "flux-alexis-en"
+    assert get_deepgram_tts_voice() == DEEPGRAM_TTS_DEFAULT_VOICE
 
 
-def test_get_deepgram_tts_voices_uses_language_default_without_env_override(
-    monkeypatch,
-):
-    monkeypatch.delenv("DEEPGRAM_TTS_VOICE_EN", raising=False)
-    monkeypatch.delenv("DEEPGRAM_TTS_VOICE_ES", raising=False)
+def test_get_deepgram_tts_voice_uses_env_override(monkeypatch):
+    monkeypatch.setenv("DEEPGRAM_TTS_VOICE", "flux-heather-en")
 
-    voice = get_deepgram_tts_voices("ES")
-
-    assert voice == "aura-2-olivia-es"
-
-
-def test_get_deepgram_tts_voices_prefers_exact_language_code_match(monkeypatch):
-    monkeypatch.setenv("DEEPGRAM_TTS_VOICE_EN", "flux-drew-en")
-    monkeypatch.setenv("DEEPGRAM_TTS_VOICE_ES", "aura-2-celeste-es")
-
-    english_voice = get_deepgram_tts_voices("EN")
-    spanish_voice = get_deepgram_tts_voices("ES")
-
-    assert english_voice == "flux-drew-en"
-    assert spanish_voice == "aura-2-celeste-es"
-
-
-def test_get_deepgram_tts_voices_matches_locale_suffix(monkeypatch):
-    monkeypatch.delenv("DEEPGRAM_TTS_VOICE_EN", raising=False)
-    monkeypatch.setenv("DEEPGRAM_TTS_VOICE_ES_US", "aura-2-celeste-es")
-
-    voice = get_deepgram_tts_voices("ES")
-
-    assert voice == "aura-2-celeste-es"
-
-
-def test_get_deepgram_tts_voices_returns_global_default_for_unknown_language(
-    monkeypatch,
-):
-    monkeypatch.delenv("DEEPGRAM_TTS_VOICE_EN", raising=False)
-    monkeypatch.delenv("DEEPGRAM_TTS_VOICE_FR", raising=False)
-
-    voice = get_deepgram_tts_voices("FR")
-
-    assert voice == "flux-alexis-en"
-
-
-def test_get_deepgram_tts_voices_does_not_use_bare_env_fallback(monkeypatch):
-    monkeypatch.setenv("DEEPGRAM_TTS_VOICE", "flux-ignored-en")
-    monkeypatch.delenv("DEEPGRAM_TTS_VOICE_EN", raising=False)
-
-    voice = get_deepgram_tts_voices("EN")
-
-    assert voice == "flux-alexis-en"
+    assert get_deepgram_tts_voice() == "flux-heather-en"

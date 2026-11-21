@@ -73,7 +73,15 @@ def test_supplemental_expense_notes_are_optional_but_checked_when_expected():
 def test_state_validator_ignores_internal_prompt_section_metadata():
     validator = _load_test_manager_module().StateValidator()
     passed, mismatches = validator.compare_states(
-        {"language": {"language": "English"}, "_llm_active_section": "record_address"},
+        {
+            "language": {"language": "English"},
+            "_llm_active_section": "record_address",
+            "_case_type_draft": {
+                "issue": "Eviction",
+                "phase": "recorded",
+                "version": 1,
+            },
+        },
         {"language": {"language": "English"}},
     )
     assert passed and not mismatches

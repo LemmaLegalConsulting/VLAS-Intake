@@ -5,15 +5,12 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from intake_bot.bot import AllLLMService, PhoneLLMService
+from intake_bot.bot import AllLLMService
 from intake_bot.nodes.case_type import ANSWER_TOOL, CORRECTION_TOOL, ISSUE_TOOL
 from intake_bot.nodes.nodes import NodeDependencies, node_record_case_type
 from intake_bot.nodes.validator import IntakeValidator
 from intake_bot.services.gemma_classifier import GemmaCaseClassifier
-from intake_bot.services.legalserver import (
-    _build_matter_payload,
-    save_intake_legalserver,
-)
+from intake_bot.services.legalserver import _build_matter_payload, _intake_review_text
 from intake_bot.testing.text_pipeline import TextSession
 from intake_bot.utils.node_prompts import NodePrompts
 from tests.fixtures.tool_stream import chunk, replay_client, tool_response
@@ -29,7 +26,6 @@ def tool(name, **args):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("service", [AllLLMService, PhoneLLMService])
 @pytest.mark.parametrize("language", ["English", "Spanish"])
 @pytest.mark.parametrize(
     "scenario",
@@ -47,7 +43,7 @@ def tool(name, **args):
         "no_extra_question",
     ],
 )
-async def test_case_type_interview(service, language, scenario):
+async def test_case_type_interview(language, scenario):
     spanish = language == "Spanish"
     issue = (
         "Tengo un problema con mi arrendador."
@@ -112,9 +108,7 @@ async def test_case_type_interview(service, language, scenario):
         responses.append(follow_replies[scenario])
 
     chat = AsyncMock(side_effect=responses)
-    conversational = []
-    if service is AllLLMService:
-        conversational.append(tool(ISSUE_TOOL, case_description="Invented summary"))
+    conversational = [tool(ISSUE_TOOL, case_description="Invented summary")]
     if scenario == "duplicate":
         conversational.append(
             [
@@ -147,10 +141,9 @@ async def test_case_type_interview(service, language, scenario):
         if spanish
         else "Who is on the other side of this legal issue?"
     )
-    if service is AllLLMService:
-        conversational.append(speak(next_question))
+    conversational.append(speak(next_question))
 
-    llm = service(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
     async with replay_client(*conversational) as (client, _):
         llm._client = client
         async with TextSession(
@@ -233,29 +226,27 @@ async def test_case_type_interview(service, language, scenario):
         )
         assert payload["case_disposition"] == "Incomplete Intake"
         assert "legal_problem_code" not in payload and "rejection_reason" not in payload
-    assert "no matter submitted" in (await save_intake_legalserver(turn.state)).message
+        review_note = _intake_review_text(turn.state)
+        assert f"Case type requires review: {case['review_reason']}." in review_note
+        if scenario == "timeout":
+            assert "Classifier failure: timeout." in review_note
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("service", [AllLLMService, PhoneLLMService])
-async def test_correction_clears_a_previously_saved_code_even_if_classifier_is_unavailable(
-    service,
-):
-    llm = service(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+async def test_correction_clears_a_previously_saved_code_even_if_classifier_is_unavailable():
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
     chat = AsyncMock(
         side_effect=['{"choice":"Private Landlord/Tenant"}', TimeoutError()]
     )
     first = "My private landlord is evicting me."
     replacement = "Actually, I called about the wrong thing. I need help with unpaid wages instead."
     opening = speak("Who is on the other side of this legal issue?")
-    responses = (
-        [tool(ISSUE_TOOL, case_description=first), opening]
-        if service is AllLLMService
-        else []
-    )
-    responses.append(tool(CORRECTION_TOOL, case_description=replacement))
-    if service is AllLLMService:
-        responses.append(opening)
+    responses = [
+        tool(ISSUE_TOOL, case_description=first),
+        opening,
+        tool(CORRECTION_TOOL, case_description=replacement),
+        opening,
+    ]
     async with replay_client(*responses) as (client, _):
         llm._client = client
         async with TextSession(

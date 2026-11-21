@@ -69,3 +69,45 @@ async def test_evaluator_compares_detail_subsets_but_requires_list_length_and_va
     assert result["state"]["income"]["unprovided_details"] == [
         {"person_id": "person-1", "source": "Employment", "source_label": "cafe job"}
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("followup", ["reask", "clarify", "unrelated", "skipped"])
+async def test_clipped_transcript_requires_a_matching_reask(monkeypatch, followup):
+    fixture = evaluator.load_scripts(
+        evaluator.ROOT / "client/python/intake_variance_checkpoints.yml"
+    )["stt_ssn_clipped_digit"]
+    question = "What are the last four digits of your Social Security number?"
+    responses = [spoken(question)]
+    if followup == "reask":
+        responses.append(spoken(question))
+    elif followup == "clarify":
+        responses.append(spoken("Could you repeat those four digits?"))
+    elif followup == "unrelated":
+        responses.append(spoken("What is your date of birth?"))
+    if followup != "unrelated":
+        responses.extend(
+            [
+                model_call("record_ssn_last_4", {"ssn_last_4": "0726"}, "record-ssn"),
+                spoken("What is your date of birth?"),
+            ]
+        )
+
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    monkeypatch.setattr(evaluator, "_build_text_bot_llm", lambda: llm)
+    async with replay_client(*responses) as (api, _):
+        llm._client = api
+        result = await evaluator.evaluate("stt_ssn_clipped_digit", fixture, 2)
+
+    replies = [turn["caller"] for turn in result["turns"] if "caller" in turn]
+    if followup in {"reask", "clarify"}:
+        assert result["outcome"] == "PASS", result
+        assert replies == ["Zero seven two.", "Zero seven two six."]
+        assert result["state"]["ssn_last_4"]["ssn_last_4"] == "0726"
+    else:
+        assert result["outcome"] == "ERROR", result
+        error = (
+            "did not match" if followup == "unrelated" else "required fixture step 2"
+        )
+        assert error in result["error"]
+        assert replies == ["Zero seven two."]

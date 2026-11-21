@@ -1,6 +1,5 @@
 """Model-owned conversation with compact prompts and bounded recording tools.
 
-This profile is independent of PhoneLLM's deterministic question/extraction gate.
 Handlers accept model-supplied facts; they do not interpret caller text or repair
 malformed semantic arguments. Existing validators and eligibility calculations
 remain the persistence interface.
@@ -23,12 +22,16 @@ from pipecat.flows.types import FlowsFunctionSchema
 from pydantic import ValidationError
 
 from intake_bot.all_llm_income import (
+    INCOME_NOT_PROVIDED_CATEGORY,
+    NO_INCOME_CATEGORY,
+    add_entry,
+    empty_interview,
     income_listing,
+    mark_no_income,
     matches_source,
     record_source,
     source_label,
 )
-from intake_bot.guided_income import add_entry, empty_interview, mark_no_income
 from intake_bot.models.intake_flow_result import AdversePartiesResult, Status
 from intake_bot.models.validator import (
     AdverseParties,
@@ -305,7 +308,7 @@ async def _correct_asset(args: dict[str, Any], flow: FlowManager):
 _INCOME_CATEGORIES = [
     category
     for category in ReferenceDataLoader().income_categories
-    if category not in {"No Household Income", "Income Not Provided"}
+    if category not in {NO_INCOME_CATEGORY, INCOME_NOT_PROVIDED_CATEGORY}
 ]
 
 
@@ -497,13 +500,14 @@ def _income_step(state: dict[str, Any]):
         "This is the same income interview, not a new question boundary. Reuse income facts the caller already gave for the current person in any earlier turn. "
         "If their source, amount and frequency were already stated, record those facts now instead of asking again. "
         "If they were explicitly reported to receive no income or benefits, finish that member with no_income=true. "
+        "If their finances were already explicitly stated to be unknown, declined, or that the caller prefers not to answer or share (in any language), call record_unknown_income with their member_id and income_status=unknown or declined (and no source) now instead of asking again. "
         "Only when their information is missing, ask for current income or benefits, source, whole-dollar amount and frequency. "
         "No job does not establish no income or benefits. Clarify Social Security subtype. Medicaid is not income. "
         "Child support belongs to the adult receiving payment, not the child beneficiary. "
         "Record each source with record_income_entry, copying its recipient's member_id. Retain volunteered facts about other members. "
         "For distinct jobs sharing a category, record each separately with its caller-provided source_label (for example cafe job and library job). Copy the same label on retries or corrections; never combine job amounts or overwrite one job with another. "
         "If a previously unavailable member now explicitly supplies complete finances, record their sources then finish_income_member(no_income=false, finances_now_complete=true); do not clear a refusal for one amount alone. "
-        "A recorded source is not a reason to repeat a question already answered. If the caller already said this is all income for this person, finish that member now. Ask about other sources only when completeness has not already been answered. "
+        "A recorded source is not a reason to repeat a question already answered. If the caller already said this is all income or that there is no other income or benefits for this person (in any language), call finish_income_member(no_income=false) immediately without narrating or asking about other sources. Ask about other sources only when completeness has not already been answered. "
         "After all sources are known, use finish_income_member(no_income=false). "
         "For an explicit no income answer use finish_income_member(no_income=true); never default an unknown answer to zero. "
         "If an amount remains unavailable after one clarification, call record_unknown_income for that source. "
@@ -536,9 +540,7 @@ def context_message(state: dict[str, Any]) -> dict[str, Any]:
         "assets",
     )
     known = {key: state[key] for key in keys if key in state}
-    if state.get("_case_classifier_development") and isinstance(
-        known.get("case_type"), dict
-    ):
+    if isinstance(known.get("case_type"), dict):
         known["case_type"] = {
             "case_description": known["case_type"].get("case_description")
         }
@@ -611,7 +613,7 @@ def _clear_unprovided_income(
             for item in draft["entries"]
             if not (
                 item["person_id"] == member_id
-                and item["category"] == "Income Not Provided"
+                and item["category"] == INCOME_NOT_PROVIDED_CATEGORY
             )
         ]
     return True
@@ -703,7 +705,7 @@ async def _record_unknown_income(args: dict[str, Any], flow: FlowManager):
             for item in draft["entries"]
             if not matches_source(item, member_id, source, label)
         ]
-    add_entry(draft, member_id, "Income Not Provided", 0, "Monthly")
+    add_entry(draft, member_id, INCOME_NOT_PROVIDED_CATEGORY, 0, "Monthly")
     detail = {"person_id": member_id}
     if source is not None:
         detail["source"] = source
@@ -729,7 +731,7 @@ async def _record_unknown_income(args: dict[str, Any], flow: FlowManager):
 
 def _income_summary_phase(draft: dict[str, Any]) -> str:
     has_reported_income = any(
-        entry["amount"] > 0 or entry["category"] == "Income Not Provided"
+        entry["amount"] > 0 or entry["category"] == INCOME_NOT_PROVIDED_CATEGORY
         for entry in draft["entries"]
     )
     return (
@@ -748,7 +750,12 @@ def _income_recording_result(flow: FlowManager, draft: dict[str, Any]):
     return {
         "status": "success",
         "income_draft": draft,
-        "next": "Retain this entry and reuse all already provided facts. If the caller explicitly said this is all income for this person or household, finish the covered members. Otherwise ask only for missing facts or additional sources. Do not record the same entry again.",
+        "next": (
+            "Retain this entry and reuse all already provided facts. "
+            "If the caller already stated this is all income or that they receive no other income or benefits (in any language), "
+            "call finish_income_member(no_income=false) now instead of asking about other sources or narrating that you will finish. "
+            "Otherwise ask only for missing facts or additional sources. Do not record the same entry again."
+        ),
     }, None
 
 
@@ -780,7 +787,9 @@ async def _finish_income_member(args: dict[str, Any], flow: FlowManager):
             "No source is recorded for this person. Record their income, or use no_income=true only for an explicit none answer."
         )
     elif args.get("finances_now_complete"):
-        if not any(e["category"] != "Income Not Provided" for e in entries) or any(
+        if not any(
+            e["category"] != INCOME_NOT_PROVIDED_CATEGORY for e in entries
+        ) or any(
             item["person_id"] == member_id and item.get("source") is not None
             for item in draft.get("unknown_sources", [])
         ):
@@ -793,9 +802,20 @@ async def _finish_income_member(args: dict[str, Any], flow: FlowManager):
         _clear_unprovided_income(draft, member_id)
     if member_id not in draft["completed_ids"]:
         draft["completed_ids"].append(member_id)
-    if all(p["member_id"] in draft["completed_ids"] for p in _roster(flow.state)):
+    roster = _roster(flow.state)
+    pending = [p for p in roster if p["member_id"] not in draft["completed_ids"]]
+    if not pending:
         draft["phase"] = _income_summary_phase(draft)
-    return {"status": "success"}, _income_node()
+        return {"status": "success"}, _income_node()
+    return {
+        "status": "success",
+        "next": (
+            f"Next pending member: {json.dumps(pending[0])}. "
+            "Check earlier caller messages before speaking: if the caller already gave income, explicit no income, "
+            "or stated that they do not know or prefer not to answer about this member (in any language), "
+            "record it immediately with a tool instead of asking."
+        ),
+    }, _income_node()
 
 
 async def _record_essential_expenses(args: dict[str, Any], flow: FlowManager):

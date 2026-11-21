@@ -6,9 +6,9 @@ SDK integer indices, unique IDs, and sequential (not interleaved) complete calls
 Text/usage stay streaming; original chunks stay untouched. SDK coercion before
 this seam cannot be detected here.
 
-Remove this module and its bot.py hooks when a released upstream fix passes the
+Remove this module and its bot.py/all_llm_response.py hooks when a released upstream fix passes the
 raw sentinels in tests/test_pipecat_tool_stream_upstream.py AND application tests.
-Plan/deletion checklist: docs/phonellm-tool-stream-compatibility-plan.md
+Plan/deletion checklist: docs/pipecat-tool-stream-workaround.md
 Upstream: https://github.com/pipecat-ai/pipecat/pull/5342
           https://github.com/pipecat-ai/pipecat/pull/6306
 """
@@ -27,7 +27,7 @@ from openai.types.chat import ChatCompletionChunk
 def _warn_active() -> None:
     logger.warning(
         "PIPECAT_TOOL_STREAM_WORKAROUND active for pipecat-ai={}; "
-        "review/remove after upstream fixes: docs/phonellm-tool-stream-compatibility-plan.md",
+        "review/remove after upstream fixes: docs/pipecat-tool-stream-workaround.md",
         version("pipecat-ai"),
     )
 

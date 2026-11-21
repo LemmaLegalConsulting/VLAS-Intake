@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Protocol, cast
 
 from dotenv import load_dotenv
-from openai import AsyncAzureOpenAI, AsyncOpenAI
+from openai import AsyncOpenAI
 from openai.types.chat import ChatCompletionMessageParam
 
 CLIENT_PYTHON_DIR = Path(__file__).resolve().parent
@@ -27,14 +27,20 @@ sys.path.insert(0, str(CLIENT_PYTHON_DIR))
 from scenarios import SCRIPTS_FILE, build_caller_system_prompt, load_scripts
 from test_manager import TestRunner
 
-from intake_bot.bot import _build_conversational_llm, open_development_classifier
-from intake_bot.models.classifier import ClassificationResponse
+from intake_bot.bot import _build_conversational_llm, open_case_classifier
 from intake_bot.nodes.nodes import NodeDependencies
 from intake_bot.nodes.validator import IntakeValidator
 from intake_bot.services.dialpad import SMS
+from intake_bot.services.gemma_classifier import ClarificationExchange, Matched
 from intake_bot.testing.text_pipeline import TextSession, TextTurnResult
+from intake_bot.utils.ev import (
+    get_bedrock_mantle_base_url,
+    get_bedrock_project_id,
+    get_ev,
+    is_bedrock_mantle_url,
+)
 
-DEFAULT_CALLER_MODEL = "gpt-4.1-mini"
+DEFAULT_CALLER_MODEL = "openai.gpt-oss-20b"
 DEFAULT_MAX_TURNS = 80
 DEFAULT_TEXT_FLUSH_TIMEOUT_SECS = 30.0
 DEFAULT_CALLER_RETRY_ATTEMPTS = 4
@@ -187,21 +193,8 @@ class AutomatedCaller:
         raise RuntimeError("The caller model did not produce a caller reply")
 
 
-class AzureCaller(AutomatedCaller):
-    """Generate the automated caller's next text reply with Azure OpenAI."""
-
-    def __init__(
-        self,
-        *,
-        client: AsyncAzureOpenAI,
-        model: str,
-        system_prompt: str,
-    ):
-        super().__init__(client=client, model=model, system_prompt=system_prompt)
-
-
 class OpenAICompatibleCaller(AutomatedCaller):
-    """Generate caller replies from a local OpenAI-compatible server."""
+    """Generate caller replies from an OpenAI-compatible endpoint (e.g. Bedrock Mantle)."""
 
     def __init__(
         self,
@@ -216,8 +209,8 @@ class OpenAICompatibleCaller(AutomatedCaller):
 class StubCaseTypeClassifier:
     """Accept every case description and return the scenario's expected code.
 
-    This is an evaluation-only shim for environments where the Azure classifier
-    is unavailable. The category result is excluded from scored state validation.
+    This is an evaluation-only shim for text scenarios that exclude case-type
+    classification from scored state validation.
     """
 
     def __init__(self, legal_problem_code: str):
@@ -225,15 +218,13 @@ class StubCaseTypeClassifier:
         self.calls = 0
 
     async def classify(
-        self, *, problem_description: str, language: str = "English"
-    ) -> ClassificationResponse:
+        self,
+        issue: str,
+        language: str = "English",
+        exchange: ClarificationExchange | None = None,
+    ) -> Matched:
         self.calls += 1
-        return ClassificationResponse(
-            legal_problem_code=self.legal_problem_code,
-            confidence=1.0,
-            is_eligible=True,
-            follow_up_questions=[],
-        )
+        return Matched(legal_problem_code=self.legal_problem_code)
 
 
 @dataclass
@@ -457,36 +448,23 @@ def _scenario_phone_number(script_config: dict[str, Any], fallback: str) -> str:
     return str(configured).strip() if configured else fallback
 
 
-def _azure_endpoint() -> str:
-    endpoint = os.getenv("AZURE_LLM_ENDPOINT") or os.getenv("AZURE_CHATGPT_ENDPOINT")
-    if not endpoint:
-        raise ValueError("AZURE_LLM_ENDPOINT or AZURE_CHATGPT_ENDPOINT must be set")
-    return endpoint
-
-
-def _build_azure_client() -> AsyncAzureOpenAI:
-    api_version = (
-        os.getenv("AZURE_LLM_API_VERSION")
-        or os.getenv("AZURE_OPENAI_API_VERSION")
-        or "2024-09-01-preview"
-    )
-    return AsyncAzureOpenAI(
-        api_key=_required_env("AZURE_API_KEY"),
-        azure_endpoint=_azure_endpoint(),
-        api_version=api_version,
-    )
-
-
-def _build_local_client() -> AsyncOpenAI:
-    base_url = os.getenv("OPENAI_COMPATIBLE_BASE_URL") or os.getenv(
-        "OMLX_BASE_URL", "http://127.0.0.1:8000/v1"
+def _build_caller_client(base_url: str | None = None) -> AsyncOpenAI:
+    # GPT-OSS on Bedrock Mantle uses /v1, separate from Gemma 4's /openai/v1.
+    resolved_base_url = (base_url or "").strip() or get_bedrock_mantle_base_url(
+        env_var="CALLER_LLM_BASE_URL", path="/v1"
     )
     api_key = (
-        os.getenv("OPENAI_COMPATIBLE_API_KEY")
-        or os.getenv("OMLX_API_KEY")
-        or "sk-no-key-required"
+        get_ev("CALLER_LLM_API_KEY").strip()
+        or get_ev("AWS_BEARER_TOKEN_BEDROCK").strip()
     )
-    return AsyncOpenAI(api_key=api_key, base_url=base_url)
+    if not api_key:
+        raise ValueError(
+            "CALLER_LLM_API_KEY or AWS_BEARER_TOKEN_BEDROCK must be set for automated caller runs"
+        )
+    project = (
+        get_bedrock_project_id() if is_bedrock_mantle_url(resolved_base_url) else None
+    )
+    return AsyncOpenAI(api_key=api_key, base_url=resolved_base_url, project=project)
 
 
 def _expected_case_code(script_config: dict[str, Any]) -> str:
@@ -535,19 +513,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Chat with the intake bot using responses entered at the console",
     )
     parser.add_argument(
-        "--caller-provider",
-        choices=("azure", "local"),
-        default="azure",
-        help="Automated caller provider (default: azure)",
+        "--caller-base-url",
+        default=None,
+        help="Override the automated caller OpenAI-compatible base URL (defaults to CALLER_LLM_BASE_URL or Bedrock Mantle /v1)",
     )
     parser.add_argument(
         "--caller-model",
         default=None,
-        help=(
-            "Automated caller model. Azure defaults to "
-            f"{DEFAULT_CALLER_MODEL}; local defaults to the configured "
-            "OpenAI-compatible model."
-        ),
+        help=f"Automated caller model (defaults to CALLER_LLM_MODEL or {DEFAULT_CALLER_MODEL}).",
     )
     parser.add_argument(
         "--stub-case-type",
@@ -560,7 +533,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--bot-model",
         default=None,
-        help="Override the intake bot model (Azure deployment or local OMLX model)",
+        help="Override the Bedrock Mantle intake bot model",
     )
     parser.add_argument(
         "--phone",
@@ -625,26 +598,14 @@ async def _run_one_from_cli(
         raise TypeError(f"Script '{script_name}' has invalid format")
 
     caller_prompt = build_caller_system_prompt(script_name, scripts, text_mode=True)
-    if args.caller_provider == "local":
-        caller_model = (
-            args.caller_model
-            or os.getenv("OPENAI_COMPATIBLE_MODEL")
-            or os.getenv("OMLX_MODEL", "gemma-4-26b-a4b-it-8bit")
-        )
-        caller = OpenAICompatibleCaller(
-            client=_build_local_client(),
-            model=caller_model,
-            system_prompt=caller_prompt,
-        )
-    else:
-        caller_model = args.caller_model or os.getenv(
-            "AZURE_CALLER_MODEL", DEFAULT_CALLER_MODEL
-        )
-        caller = AzureCaller(
-            client=_build_azure_client(),
-            model=caller_model,
-            system_prompt=caller_prompt,
-        )
+    caller_model = (
+        args.caller_model or os.getenv("CALLER_LLM_MODEL") or DEFAULT_CALLER_MODEL
+    )
+    caller = OpenAICompatibleCaller(
+        client=_build_caller_client(args.caller_base_url),
+        model=caller_model,
+        system_prompt=caller_prompt,
+    )
     bot_llm = _build_text_bot_llm(args.bot_model)
     classifier = (
         StubCaseTypeClassifier(_expected_case_code(script_config))
@@ -660,7 +621,7 @@ async def _run_one_from_cli(
             stream.write(json.dumps(event, ensure_ascii=True) + "\n")
 
     try:
-        async with open_development_classifier(
+        async with open_case_classifier(
             bot_llm, stubbed=args.stub_case_type
         ) as gemma_classifier:
             result = await run_text_scenario(
@@ -712,7 +673,7 @@ async def _run_one_from_cli(
 async def _run_interactive_from_cli(args: argparse.Namespace) -> bool:
     bot_llm = _build_text_bot_llm(args.bot_model)
     call_id = f"text-interactive-{uuid.uuid4().hex[:10]}"
-    async with open_development_classifier(bot_llm) as classifier:
+    async with open_case_classifier(bot_llm) as classifier:
         result = await run_interactive_session(
             bot_llm=bot_llm,
             call_id=call_id,

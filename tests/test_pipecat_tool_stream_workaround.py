@@ -39,7 +39,7 @@ asyncio.run(main())
     )
     assert result.stderr.count("PIPECAT_TOOL_STREAM_WORKAROUND") == 1
     assert version("pipecat-ai") in result.stderr
-    assert "docs/phonellm-tool-stream-compatibility-plan.md" in result.stderr
+    assert "docs/pipecat-tool-stream-workaround.md" in result.stderr
 
 
 @pytest.mark.asyncio

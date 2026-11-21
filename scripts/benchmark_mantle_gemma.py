@@ -1,73 +1,244 @@
-"""Compare streamed Gemma 4 26B-A4B on Cloudflare and Bedrock Mantle."""
+"""Compare streamed Gemma 4 26B-A4B on AWS Bedrock Mantle: default vs. priority."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import math
 import os
 import random
 import re
+import statistics
+import time
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import AsyncExitStack
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from statistics import median
 from typing import Any
 
 import dotenv
 from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 
-from scripts.benchmark_cloudflare_llm import (
-    Variant,
-    percentile,
-    request_for,
-    run_case,
-    summarize,
-)
-from scripts.cloudflare_eval_cases import Case, cases
+from scripts.mantle_eval_cases import Case, cases
+
+DEFAULT_MODEL = "google.gemma-4-26b-a4b"
 
 
-class Arm(Variant):
+@dataclass(frozen=True)
+class Arm:
+    tier: str
+    model_id: str = DEFAULT_MODEL
+
     @property
     def name(self) -> str:
-        return self.model if self.tier else "cloudflare"
-
-    @property
-    def model_id(self) -> str:
-        return super().model_id if self.tier is None else "google.gemma-4-26b-a4b"
-
-    @property
-    def tier(self) -> str | None:
-        return (
-            self.model.removeprefix("mantle-")
-            if self.model.startswith("mantle-")
-            else None
-        )
+        return f"mantle-{self.tier}"
 
     @property
     def control(self) -> dict[str, Any]:
-        return {"transport": "provider_default"}
+        return {"transport": "provider_default", "service_tier": self.tier}
 
 
-ARMS = (
-    Arm("gemma-4", "default"),
-    Arm("mantle-default", "default"),
-    Arm("mantle-priority", "default"),
-)
+def model_arms(model_id: str = DEFAULT_MODEL) -> tuple[Arm, ...]:
+    return (Arm("default", model_id), Arm("priority", model_id))
 
 
 def arm_request(arm: Arm, case: Case, max_tokens: int) -> dict[str, Any]:
-    request = request_for(arm, case, max_tokens)
-    # Do not pass Cloudflare's provider-specific Chat Completions extension to AWS.
-    # Neither provider gets an explicit reasoning override in this comparison.
-    del request["extra_body"]
-    if arm.tier is not None:
-        request["service_tier"] = arm.tier
-    return request
+    return {
+        "model": arm.model_id,
+        "messages": [dict(message) for message in case.messages],
+        "tools": case.tools,
+        "tool_choice": "auto",
+        "temperature": 0.0,
+        "max_tokens": max_tokens,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+        "service_tier": arm.tier,
+    }
+
+
+def score(case: Case, calls: list[dict[str, str]], text: str) -> tuple[bool, str]:
+    if case.expected_tool is None:
+        # Checks abstention, NOT clarification quality or output language.
+        passed = not calls and bool(text.strip())
+        return passed, "clarification shape only; human review required"
+    if len(calls) != 1 or calls[0]["name"] != case.expected_tool:
+        return False, f"expected one {case.expected_tool} call"
+    try:
+        arguments = json.loads(calls[0]["arguments"])
+    except (TypeError, ValueError):
+        return False, "invalid argument JSON"
+    if (
+        not isinstance(arguments, dict)
+        or arguments.keys() != case.expected_arguments.keys()
+    ):
+        return False, "argument keys differ from expected"
+    for key, expected in case.expected_arguments.items():
+        actual = arguments[key]
+        # JSON booleans must not pass as integers (False == 0 in Python).
+        if type(actual) is not type(expected):
+            return False, f"wrong type for {key}"
+        if key == "receivers":
+            if not all(isinstance(item, str) for item in actual) or sorted(
+                actual
+            ) != sorted(expected):
+                return False, f"wrong value for {key}"
+        elif actual != expected:
+            return False, f"wrong value for {key}"
+    return True, "exact arguments"
+
+
+async def run_case(
+    client: AsyncOpenAI,
+    arm: Arm,
+    case: Case,
+    max_tokens: int,
+    timeout: float = 60,
+    *,
+    request: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    if request is None:
+        request = arm_request(arm, case, max_tokens)
+    row: dict[str, Any] = {
+        "variant": arm.name,
+        "model": arm.model_id,
+        "thinking_control": arm.control,
+        "language": case.language,
+        "case": case.name,
+        "expected_tool": case.expected_tool,
+        "expected_arguments": case.expected_arguments,
+        "request_sha256": hashlib.sha256(
+            json.dumps(request, sort_keys=True).encode()
+        ).hexdigest(),
+        "ok": False,
+        "passed": False,
+        "finish_reason": None,
+        "truncated": False,
+        "first_chunk_ms": None,
+        "ttft_ms": None,
+        "first_text_ms": None,
+        "total_ms": None,
+        "prompt_tokens": None,
+        "completion_tokens": None,
+        "reasoning_tokens": None,
+        "cached_prompt_tokens": None,
+        "reported_service_tier": None,
+        "tool_calls": [],
+        "text": "",
+    }
+    started = time.perf_counter()
+    calls: dict[int, dict[str, str]] = {}
+    text_parts = []
+    try:
+        async with (
+            asyncio.timeout(timeout),
+            await client.chat.completions.create(**request) as stream,
+        ):
+            async for chunk in stream:
+                elapsed = round((time.perf_counter() - started) * 1000, 1)
+                if row["first_chunk_ms"] is None:
+                    row["first_chunk_ms"] = elapsed
+                tier = getattr(chunk, "service_tier", None)
+                if tier:
+                    row["reported_service_tier"] = tier
+                if chunk.usage:
+                    prompt_details = getattr(chunk.usage, "prompt_tokens_details", None)
+                    row["cached_prompt_tokens"] = getattr(
+                        prompt_details, "cached_tokens", None
+                    )
+                    row["prompt_tokens"] = chunk.usage.prompt_tokens
+                    row["completion_tokens"] = chunk.usage.completion_tokens
+                    details = getattr(chunk.usage, "completion_tokens_details", None)
+                    row["reasoning_tokens"] = getattr(details, "reasoning_tokens", None)
+                for choice in chunk.choices:
+                    if choice.finish_reason:
+                        row["finish_reason"] = choice.finish_reason
+                    delta = choice.delta
+                    if delta.content:
+                        text_parts.append(delta.content)
+                        if row["first_text_ms"] is None:
+                            row["first_text_ms"] = elapsed
+                    output = bool(delta.content)
+                    for call in delta.tool_calls or []:
+                        entry = calls.setdefault(
+                            call.index, {"name": "", "arguments": ""}
+                        )
+                        if call.function:
+                            name = call.function.name or ""
+                            arguments = call.function.arguments or ""
+                            output = output or bool(name or arguments)
+                            entry["name"] += name
+                            entry["arguments"] += arguments
+                    if output and row["ttft_ms"] is None:
+                        row["ttft_ms"] = elapsed
+        row["ok"] = True
+    except Exception as error:  # noqa: BLE001 - retain failed arms in denominators
+        # Avoid persisting provider exception bodies, which can contain credentials.
+        row["error"] = type(error).__name__
+        row["http_status"] = getattr(error, "status_code", None)
+    row["total_ms"] = round((time.perf_counter() - started) * 1000, 1)
+    row["tool_calls"] = [calls[index] for index in sorted(calls)]
+    row["text"] = "".join(text_parts)
+    row["truncated"] = row["finish_reason"] == "length"
+    row["successful_termination"] = row["finish_reason"] in ("stop", "tool_calls")
+    passed, validation = score(case, row["tool_calls"], row["text"])
+    row["passed"] = row["ok"] and row["successful_termination"] and passed
+    row["validation"] = (
+        validation
+        if row["successful_termination"]
+        else f"unsuccessful termination: {row['finish_reason']}"
+    )
+    return row
+
+
+def percentile(values: list[float], fraction: float) -> float | None:
+    """Nearest-rank percentile; meaningful tail estimates require many samples."""
+    if not values:
+        return None
+    return round(sorted(values)[max(0, math.ceil(len(values) * fraction) - 1)], 1)
+
+
+def summarize(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    summaries = []
+    for variant, language in sorted({(r["variant"], r["language"]) for r in rows}):
+        group = [
+            r for r in rows if (r["variant"], r["language"]) == (variant, language)
+        ]
+        valid = [r for r in group if r["passed"]]
+        tool_rows = [r for r in group if r["expected_tool"] is not None]
+        total = [r["total_ms"] for r in valid]
+        ttft = [r["ttft_ms"] for r in valid if r["ttft_ms"] is not None]
+        summaries.append(
+            {
+                "variant": variant,
+                "language": language,
+                "runs": len(group),
+                "passed": len(valid),
+                "pass_rate": round(len(valid) / len(group), 4),
+                "tool_argument_accuracy": round(
+                    sum(r["passed"] for r in tool_rows) / len(tool_rows), 4
+                )
+                if tool_rows
+                else None,
+                "api_errors": sum(not r["ok"] for r in group),
+                "truncated": sum(r["truncated"] for r in group),
+                "unsuccessful_termination": sum(
+                    r["ok"] and not r["successful_termination"] for r in group
+                ),
+                "over_5s": sum(r["total_ms"] > 5000 for r in group),
+                "valid_p50_ttft_ms": percentile(ttft, 0.5),
+                "valid_p95_ttft_ms": percentile(ttft, 0.95),
+                "valid_p50_total_ms": percentile(total, 0.5),
+                "valid_p95_total_ms": percentile(total, 0.95),
+                "valid_mean_total_ms": round(statistics.mean(total), 1)
+                if total
+                else None,
+            }
+        )
+    return summaries
 
 
 def selected_cases(smoke: bool) -> list[Case]:
@@ -86,13 +257,17 @@ def selected_cases(smoke: bool) -> list[Case]:
 
 
 def schedule(
-    fixtures: list[Case], runs: int, seed: int
+    fixtures: list[Case],
+    runs: int,
+    seed: int,
+    model_id: str = DEFAULT_MODEL,
 ) -> Iterator[tuple[Arm, Case, int]]:
+    arms = model_arms(model_id)
     rng = random.Random(seed)
     pairs = [(case, repeat) for case in fixtures for repeat in range(1, runs + 1)]
     rng.shuffle(pairs)
     for case, repeat in pairs:
-        for arm in rng.sample(ARMS, k=len(ARMS)):
+        for arm in rng.sample(arms, k=len(arms)):
             yield arm, case, repeat
 
 
@@ -139,7 +314,7 @@ def comparison(rows: list[dict[str, Any]]) -> dict[str, Any]:
         baseline = standard.get((row["language"], row["case"], row["repeat"]))
         if baseline and baseline["passed"]:
             both_passed.append((baseline, row))
-    paired = {"both_passed": len(both_passed)}
+    paired: dict[str, Any] = {"both_passed": len(both_passed)}
     for metric in ("ttft_ms", "total_ms"):
         deltas = [
             baseline[metric] - priority[metric]
@@ -147,31 +322,35 @@ def comparison(rows: list[dict[str, Any]]) -> dict[str, Any]:
             if baseline[metric] is not None and priority[metric] is not None
         ]
         paired[f"{metric}_samples"] = len(deltas)
-        paired[f"median_saved_{metric}"] = round(median(deltas), 1) if deltas else None
+        paired[f"median_saved_{metric}"] = (
+            round(statistics.median(deltas), 1) if deltas else None
+        )
     return {"summary": summaries, "priority_vs_default_requested_tiers": paired}
 
 
 def make_plan(args: argparse.Namespace, fixtures: list[Case]) -> dict[str, Any]:
+    arms = model_arms(args.model)
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "started_at": datetime.now(UTC).isoformat(),
         "aws_region": args.region,
+        "model": args.model,
         "seed": args.seed,
         "runs_per_case": args.runs,
         "timeout_seconds": args.timeout,
         "fixtures": [asdict(case) for case in fixtures],
-        "request_count": len(fixtures) * args.runs * len(ARMS),
+        "request_count": len(fixtures) * args.runs * len(arms),
         "arms": {
             arm.name: {
                 k: v
                 for k, v in arm_request(arm, fixtures[0], args.max_tokens).items()
                 if k not in ("messages", "tools")
             }
-            for arm in ARMS
+            for arm in arms
         },
         "limitations": [
-            "Sequential clients, shuffled within matched case/repeat blocks; no warmup or retries. Includes connection and provider cache effects.",
-            "Reasoning uses provider defaults, which may differ; only the AWS request tier changes within the AWS comparison.",
+            "Sequential client, shuffled within matched case/repeat blocks; no warmup or retries. Includes connection and provider cache effects.",
+            "Only the AWS service_tier changes between arms; reasoning uses provider defaults.",
             "TTFT is first text or tool name/argument delta, not headers, reasoning-only deltas, or first audio.",
             "Clarification scores test abstention and nonempty text only; inspect raw replies for correctness and language.",
             "Missing returned service tier means unverified, not proof of fallback or of successful prioritization.",
@@ -182,8 +361,6 @@ def make_plan(args: argparse.Namespace, fixtures: list[Case]) -> dict[str, Any]:
 async def evaluate(
     args: argparse.Namespace,
     aws_key: str,
-    cf_key: str,
-    account: str,
     *,
     aws_project: str | None = None,
 ) -> dict[str, Any]:
@@ -209,21 +386,9 @@ async def evaluate(
                 ),
             )
         )
-        cf = await stack.enter_async_context(
-            AsyncOpenAI(
-                api_key=cf_key,
-                base_url=f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1",
-                max_retries=0,
-                timeout=args.timeout,
-                http_client=DefaultAsyncHttpxClient(
-                    follow_redirects=False, trust_env=False, timeout=args.timeout
-                ),
-            )
-        )
-        # The SDK inherits these even with explicit API keys. Keep the AWS
-        # project off Cloudflare requests, and don't send an OpenAI org.
+        # Keep ambient OpenAI org/project headers off AWS unless explicitly supplied.
         aws.project = aws_project
-        aws.organization = cf.organization = cf.project = None
+        aws.organization = None
         with (
             journal.open("x", encoding="utf-8") as handle,
             args.output.open("x", encoding="utf-8") as output,
@@ -231,10 +396,10 @@ async def evaluate(
             output.write(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
             output.flush()
             for index, (arm, case, repeat) in enumerate(
-                schedule(fixtures, args.runs, args.seed), 1
+                schedule(fixtures, args.runs, args.seed, model_id=args.model), 1
             ):
                 row = await run_case(
-                    aws if arm.tier else cf,
+                    aws,
                     arm,
                     case,
                     args.max_tokens,
@@ -270,6 +435,10 @@ def main() -> None:
         default=os.getenv("AWS_REGION")
         or os.getenv("AWS_DEFAULT_REGION")
         or "us-east-1",
+    )
+    parser.add_argument(
+        "--model",
+        default=os.getenv("BEDROCK_LLM_MODEL") or DEFAULT_MODEL,
     )
     parser.add_argument("--runs", type=int)
     parser.add_argument("--max-tokens", type=int, default=2048)
@@ -329,22 +498,17 @@ def main() -> None:
             parser.error("set AWS's OPENAI_API_KEY and OPENAI_PROJECT_ID")
     else:
         aws_key = os.getenv("AWS_BEARER_TOKEN_BEDROCK")
+        aws_project = os.getenv("BEDROCK_PROJECT_ID", "").strip() or "default"
         if not aws_key:
             parser.error(
                 "AWS_BEARER_TOKEN_BEDROCK is not set in the environment or project .env"
             )
-    cf_key = os.getenv("CLOUDFLARE_API_TOKEN") or os.getenv("CLOUDFLARE_AUTH_TOKEN")
-    account = os.getenv("CLOUDFLARE_ACCOUNT_ID", "")
-    if not cf_key or not re.fullmatch(r"[a-fA-F0-9]{32}", account):
-        parser.error("set CLOUDFLARE_API_TOKEN and a valid CLOUDFLARE_ACCOUNT_ID")
-    report = asyncio.run(
-        evaluate(args, aws_key, cf_key, account, aws_project=aws_project)
-    )
+    report = asyncio.run(evaluate(args, aws_key, aws_project=aws_project))
     print(json.dumps(report["priority_vs_default_requested_tiers"], indent=2))
     print(f"Report: {args.output}")
     if any(
         not any(row["variant"] == arm.name and row["ok"] for row in report["results"])
-        for arm in ARMS
+        for arm in model_arms(args.model)
     ):
         raise SystemExit(
             "At least one arm returned no successful streams; check the report before comparing tiers."

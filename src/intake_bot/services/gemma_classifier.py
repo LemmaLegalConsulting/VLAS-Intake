@@ -261,33 +261,31 @@ class OpenAIClassifierChat:
         *,
         capacity: asyncio.Semaphore | None = None,
         deadline: float = 4.0,
-        disable_thinking: bool = False,
+        service_tier: str | None = None,
     ) -> None:
         self._client = client
         self._model = model
         self._capacity = capacity if capacity is not None else asyncio.Semaphore(1)
         self._deadline = deadline
-        self._extra_body = (
-            {"chat_template_kwargs": {"enable_thinking": False}}
-            if disable_thinking
-            else None
-        )
+        self._service_tier = service_tier
 
     async def __call__(self, system: str, caller_data: str) -> str:
         # The deadline includes time waiting for capacity, not only HTTP time.
+        request_kwargs: dict = {
+            "model": self._model,
+            "temperature": 0,
+            "max_tokens": 256,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": caller_data},
+            ],
+            "stream": False,
+        }
+        if self._service_tier:
+            request_kwargs["service_tier"] = self._service_tier
         async with asyncio.timeout(self._deadline), self._capacity:
-            reply = await self._client.chat.completions.create(
-                model=self._model,
-                temperature=0,
-                max_tokens=256,
-                response_format={"type": "json_object"},
-                messages=[
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": caller_data},
-                ],
-                stream=False,
-                extra_body=self._extra_body,
-            )
+            reply = await self._client.chat.completions.create(**request_kwargs)
         if not isinstance(reply, ChatCompletion):
             raise _InvalidReply
         reported_model = getattr(reply, "model", None)

@@ -12,6 +12,7 @@ from typing import Any
 
 from openai.types.chat import ChatCompletionChunk
 
+# PIPECAT_TOOL_STREAM_WORKAROUND TODO(remove): see the module's deletion checklist.
 from intake_bot.pipecat_tool_stream_workaround import normalize_tool_stream
 from intake_bot.tool_markup import find_tool_markup_start
 

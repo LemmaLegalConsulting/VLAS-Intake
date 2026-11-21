@@ -88,9 +88,7 @@ async def evaluate(
 ) -> dict[str, Any]:
     llm = _build_text_bot_llm()
     if not isinstance(llm, AllLLMService):
-        raise TypeError(
-            "Checkpoint evaluation requires CONVERSATIONAL_LLM_MODE=all_llm"
-        )
+        raise TypeError("Checkpoint evaluation requires AllLLMService")
     caller = FixtureCaller(fixture["steps"])
     initial = getattr(nodes, "node_" + fixture["initial_node"])()
     turns = []

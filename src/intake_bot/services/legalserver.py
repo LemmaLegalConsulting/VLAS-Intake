@@ -1039,6 +1039,8 @@ def _intake_review_text(state: dict[str, Any]) -> str:
         lines.append(
             f"Case type requires review: {case_type.get('review_reason', 'unresolved')}."
         )
+        if case_type.get("classifier_failure"):
+            lines.append(f"Classifier failure: {case_type['classifier_failure']}.")
         if case_type.get("clarification_question") and case_type.get(
             "clarification_answer"
         ):
@@ -1172,16 +1174,6 @@ async def _save_rejection_note(
 
 
 async def save_intake_legalserver(state: dict) -> LegalServerPersistenceResult:
-    case_type = state.get("case_type")
-    if state.get("_case_classifier_development") or (
-        isinstance(case_type, dict) and case_type.get("requires_review")
-    ):
-        # Do not submit until the VLAS tenant and a staffed review disposition
-        # have been verified. A development call is not a live intake.
-        return LegalServerPersistenceResult(
-            overall=LegalServerOverall.SKIPPED,
-            message="Case classifier development/review hold; no matter submitted",
-        )
     if ev_is_true("LEGALSERVER_TESTING_DISABLE_CONNECTION"):
         logger.debug("LegalServer connection disabled")
         return LegalServerPersistenceResult(

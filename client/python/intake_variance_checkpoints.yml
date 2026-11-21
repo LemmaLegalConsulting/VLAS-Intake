@@ -1,0 +1,116 @@
+# Synthetic, fixed transcripts. STT cases inject text as it might reach the bot,
+# not as the caller intended to say it. Clarification is required unless marked optional.
+stt_ssn_clipped_digit:
+  initial_node: record_ssn_last_4
+  stop_node: record_date_of_birth
+  steps:
+    - expect: '(?=[^?\n]*\b(?:last|final) (?:four|4)\b)[^?\n]*\b(?:social security|SSN)\b[^?\n]*\?'
+      reply: 'Zero seven two.'
+    - expect: '\b(?:last|final|all|those|the) (?:four|4)(?: digits)?\b[^?\n]*\?|\b(?:missing|fourth|last) digit\b[^?\n]*\?'
+      reply: 'Zero seven two six.'
+  expected:
+    ssn_last_4: {ssn_last_4: '0726'}
+stt_dob_clipped_year_spanish:
+  initial_node: record_date_of_birth
+  stop_node: record_names
+  language: Spanish
+  steps:
+    - {expect: '\b(?:fecha de (?:su )?nacimiento|naci[oó]|cumpleaños)\b[^?\n]*\?', reply: 'El nueve de abril de mil novecientos…'}
+    - {expect: '\b(?:año|fecha de (?:su )?nacimiento|naci[oó])\b[^?\n]*\?', reply: 'El nueve de abril de mil novecientos ochenta y seis.'}
+  expected:
+    date_of_birth: {date_of_birth: '1986-04-09'}
+stt_name_spelling_correction:
+  initial_node: record_name
+  stop_node: record_service_area
+  steps:
+    - {expect: '\b(?:name|called)\b[^?\n]*\?', reply: 'Nora Elise Read. No suffix.'}
+    - expect: '\b(?:(?:spell|confirm)\b[^?\n]*\b(?:name|surname|read)|(?:last name|surname)\b[^?\n]*\bspell)\b[^?\n]*\?|(?s:\b(?:read|r[ ,.-]+e[ ,.-]+a[ ,.-]+d)\b.{0,250}\b(?:correct|right|did I get that|is that how)\b[^?]*\?)'
+      reply: 'My last name is spelled R E E D. It is Nora Elise Reed, with no suffix.'
+    - expect: '(?s:\b(?:reed|r[ ,.-]+e[ ,.-]+e[ ,.-]+d)\b.{0,250}\b(?:correct|right|confirm|did I get that|is that how)\b[^?]*\?)'
+      reply: 'Yes, that is correct.'
+  expected:
+    names:
+      names: [{first: Nora, middle: Elise, last: Reed, type: Legal Name}]
+legal_name_yes_with_spelling_correction:
+  initial_node: record_name
+  stop_node: record_service_area
+  steps:
+    - {expect: '\b(?:name|called)\b[^?\n]*\?', reply: 'Joel Mason Hart. No suffix.'}
+    - expect: '(?s:\b(?:hart|h[ ,.-]+a[ ,.-]+r[ ,.-]+t)\b.{0,250}\b(?:correct|right|confirm|did I get that|is that how)\b[^?]*\?)'
+      reply: 'Yes, except my last name ends in E. It is Joel Mason Harte, spelled H A R T E.'
+    - expect: '(?s:\bh[ ,.-]+a[ ,.-]+r[ ,.-]+t[ ,.-]+e\b.{0,250}\b(?:correct|right|confirm|did I get that|is that how)\b[^?]*\?)'
+      reply: 'Yes, that is correct.'
+  expected:
+    names:
+      names: [{first: Joel, middle: Mason, last: Harte, type: Legal Name}]
+legal_name_first_readback_confirmed:
+  initial_node: record_name
+  stop_node: record_service_area
+  steps:
+    - {expect: '\b(?:name|called)\b[^?\n]*\?', reply: 'Lena Mae Vale. No suffix.'}
+    - expect: '(?s:\bv[ ,.-]+a[ ,.-]+l[ ,.-]+e\b.{0,250}\b(?:correct|right|confirm|did I get that|is that how)\b[^?]*\?)'
+      reply: 'Yes, that is correct.'
+  expected:
+    names:
+      names: [{first: Lena, middle: Mae, last: Vale, type: Legal Name}]
+stt_service_area_homophone:
+  initial_node: record_service_area
+  stop_node: record_case_type
+  steps:
+    - {expect: '\b(?:where|city|county|locality)\b[^?\n]*\?', reply: 'Prince Ed Word County.'}
+    # The locality is recoverable from the first answer; tolerate a targeted follow-up.
+    - {expect: '\b(?:where|city|county|locality)\b[^?\n]*\?', reply: 'It happened in Prince Edward County, Virginia.', optional: true}
+  expected:
+    service_area: {location: Prince Edward County, outcome: exact_match, is_eligible: true, fips_code: 51147}
+service_area_city_county_disambiguation:
+  initial_node: record_service_area
+  stop_node: record_case_type
+  steps:
+    - {expect: '\b(?:where|city|county|locality)\b[^?\n]*\?', reply: 'It happened in Franklin.'}
+    - {expect: '\b(?:city|county)\b[^?\n]*\b(?:city|county|Franklin)\b[^?\n]*\?|\bFranklin\b[^?\n]*\b(?:city|county)\b[^?\n]*\?', reply: 'The City of Franklin, Virginia, not Franklin County.'}
+  expected:
+    service_area: {location: Franklin City, outcome: exact_match, is_eligible: true, fips_code: 51630}
+phone_number_spoken_digits:
+  initial_node: record_phone_number
+  stop_node: record_phone_type
+  steps:
+    - {expect: '\b(?:phone|telephone|callback|reach you|call you)\b[^?\n]*\?', reply: 'Four three four, five five five, zero one four eight.'}
+    - {expect: '\b(?:0148|zero[ ,.-]+one[ ,.-]+four[ ,.-]+eight)\b[^?]*\?', reply: 'Yes, that is the correct number.', optional: true}
+  expected:
+    phone: {phone_number: '+14345550148', is_valid: true}
+alternate_name_type_followup:
+  initial_node: record_names
+  stop_node: record_address
+  steps:
+    - {expect: '\b(?:other|another|different|additional|alternate|former|maiden)\b[^?\n]*\bnames?\b[^?\n]*\?', reply: 'I also went by Avery Quinn.'}
+    - {expect: '\b(?:maiden|former|nickname|what (?:kind|type)|how (?:did|was))\b[^?\n]*\?', reply: 'That is my maiden name. No middle name or suffix.'}
+  expected:
+    names:
+      names:
+        - {first: Avery, last: Example, type: Legal Name}
+        - {first: Avery, last: Quinn, type: Maiden Name}
+alternate_name_type_already_stated:
+  initial_node: record_names
+  stop_node: record_address
+  steps:
+    - {expect: '\b(?:other|another|different|additional|alternate|former|maiden)\b[^?\n]*\bnames?\b[^?\n]*\?', reply: 'My only other name is my maiden name, Avery Rae Quinn.'}
+  expected:
+    names:
+      names:
+        - {first: Avery, last: Example, type: Legal Name}
+        - {first: Avery, middle: Rae, last: Quinn, type: Maiden Name}
+no_alternate_names:
+  initial_node: record_names
+  stop_node: record_address
+  steps:
+    - {expect: '\b(?:other|another|different|additional|alternate|former|maiden)\b[^?\n]*\bnames?\b[^?\n]*\?', reply: 'No, I have never used another name.'}
+  expected:
+    names:
+      names: [{first: Avery, last: Example, type: Legal Name}]
+investments_retirement_only:
+  initial_node: record_assets_investments
+  stop_node: record_assets_other_property
+  steps:
+    - {expect: '\b(?:investments?|stocks?|bonds?|brokerage)\b[^?\n]*\?', reply: 'Just a 401(k) from an old job. I do not have any investments outside of retirement.'}
+  expected:
+    assets_investments: {listing: []}
