@@ -1,8 +1,8 @@
-"""Evaluate local all-LLM intake checkpoints with fixed, question-checked callers.
+"""Evaluate all-LLM intake checkpoints with fixed, question-checked callers.
 
-Run with INTAKE_BOT_ENV_FILE pointing outside the repo. No caller model or legal
-classifier is invoked. Fixtures contain synthetic facts, and every failed turn
-is retained in the output rather than repaired by the caller harness.
+Loads ``INTAKE_BOT_ENV_FILE`` when set, otherwise the repo ``.env`` file. No caller
+model or legal classifier is invoked. Fixtures contain synthetic facts, and every
+failed turn is retained in the output rather than repaired by the caller harness.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ import asyncio
 import copy
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -92,6 +93,12 @@ async def evaluate(
     caller = FixtureCaller(fixture["steps"])
     initial = getattr(nodes, "node_" + fixture["initial_node"])()
     turns = []
+    dispatched_tools: list[str] = []
+
+    @llm.event_handler("on_function_calls_started")
+    async def _capture_tools(_service, calls):
+        dispatched_tools.extend(call.function_name for call in calls)
+
     result: dict[str, Any] = {"name": name, "caller": "fixed-fixture", "turns": turns}
     started = time.monotonic()
     async with TextSession(
@@ -114,9 +121,36 @@ async def evaluate(
                         caller.assert_complete()
                         break
                     reply = await caller.reply(turn.assistant_text)
+                    step = fixture["steps"][caller.index - 1]
                     turns[-1]["caller"] = reply
+                    dispatched_tools.clear()
                     turn = await session.send_user_turn(reply)
+                    turns[-1]["tools_after_reply"] = dispatched_tools.copy()
+                    forbidden = set(step.get("forbid_tools", ())).intersection(
+                        dispatched_tools
+                    )
+                    if forbidden:
+                        turns.append(
+                            {
+                                "node": turn.current_node,
+                                "assistant": turn.assistant_text,
+                            }
+                        )
+                        raise RuntimeError(
+                            f"Forbidden tools after fixture step {caller.index}: {', '.join(sorted(forbidden))}"
+                        )
             errors = mismatches(fixture["expected"], turn.state)
+            final_text = "\n".join(turn.assistant_text)
+            if (pattern := fixture.get("expect_final")) and not re.search(
+                pattern, final_text, re.IGNORECASE
+            ):
+                errors.append(f"Final assistant turn did not match: {pattern}")
+            if (pattern := fixture.get("reject_final")) and re.search(
+                pattern, final_text, re.IGNORECASE
+            ):
+                errors.append(
+                    f"Final assistant turn matched forbidden wording: {pattern}"
+                )
             result.update(outcome="FAIL" if errors else "PASS", mismatches=errors)
         except Exception as exc:  # noqa: BLE001 - retain failed checkpoint evidence
             result.update(outcome="ERROR", error=f"{type(exc).__name__}: {exc}")
@@ -130,9 +164,7 @@ async def evaluate(
 
 async def run(args: argparse.Namespace) -> int:
     env = os.getenv("INTAKE_BOT_ENV_FILE")
-    if not env:
-        raise ValueError("Set INTAKE_BOT_ENV_FILE to an external local-model env file")
-    load_dotenv(env, override=True)
+    load_dotenv(env or (ROOT / ".env"), override=True)
     fixtures = load_scripts(args.fixtures)
     selected = args.only or list(fixtures)
     results = []

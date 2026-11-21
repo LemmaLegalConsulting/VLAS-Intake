@@ -290,3 +290,30 @@ def test_pending_case_type_does_not_erase_an_independent_screening_result():
     assert payload["case_disposition"] == "Rejected"
     assert payload["rejection_reason"] == {"lookup_value_name": "Over Income"}
     assert "legal_problem_code" not in payload
+
+
+def test_unresolved_service_area_is_not_marked_out_of_service_area():
+    unresolved = _build_matter_payload(
+        {
+            "names": {"names": [{"first": "Avery", "last": "Example"}]},
+            "service_area": {
+                "outcome": "unresolved_service_area",
+                "is_eligible": None,
+            },
+        }
+    )
+    assert unresolved is not None
+    assert unresolved["rejection_reason"] == {"lookup_value_name": "Other"}
+
+    unserved = _build_matter_payload(
+        {
+            "names": {"names": [{"first": "Avery", "last": "Example"}]},
+            "service_area": {
+                "location": "North Carolina",
+                "outcome": "unserved",
+                "is_eligible": False,
+            },
+        }
+    )
+    assert unserved is not None
+    assert unserved["rejection_reason"] == {"lookup_value_name": "Out of Service Area"}

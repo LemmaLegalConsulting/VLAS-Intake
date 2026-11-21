@@ -1360,6 +1360,19 @@ async def record_service_area(
         resolved = await _node_dependencies(flow_manager).validator.check_service_area(
             location=corrected
         )
+        if (
+            len(pending_candidates) == 1
+            and corrected == location.strip()
+            and resolved.get("outcome") == "unserved"
+            and resolved.get("match_type") == "state"
+            and (resolved.get("canonical_name") or "").casefold()
+            == pending_candidates[0].casefold()
+        ):
+            _clear_service_area_pending(flow_manager)
+            _reset_retry_count(flow_manager)
+            return _service_area_success(
+                resolved, "unserved", candidate=pending_candidates[0]
+            )
 
         _clear_service_area_pending(flow_manager)
         return _handle_service_area_resolution(flow_manager, resolved)
@@ -1380,29 +1393,25 @@ def _handle_service_area_resolution(
     outcome = resolved.get("outcome", "unknown")
     candidates = resolved.get("candidates", [])
 
-    if outcome == "exact_match":
+    if outcome == "unserved" and resolved.get("match_type") == "state":
+        # A separate caller turn must confirm that this is the incident state,
+        # not where the caller lives. A bare state must not end intake by itself.
         _reset_retry_count(flow_manager)
-        result = ServiceAreaResult(
-            status=Status.SUCCESS,
-            is_eligible=resolved.get("is_eligible"),
-            location=resolved.get("canonical_name"),
-            fips_code=resolved.get("fips"),
-            outcome=outcome,
-            candidates=candidates,
-            match_type=resolved.get("match_type"),
+        state = resolved["canonical_name"]
+        _store_service_area_pending(flow_manager, [state])
+        return (
+            ServiceAreaResult(
+                status=Status.ERROR,
+                outcome="suggested",
+                candidates=[state],
+                error=f"Please confirm: did the incident itself happen in {state}?",
+            ),
+            None,
         )
-        next_node = NodeConfig(node_record_case_type())
-    elif outcome == "unserved":
+    if outcome in ("exact_match", "unserved"):
         _reset_retry_count(flow_manager)
-        result = ServiceAreaResult(
-            status=Status.SUCCESS,
-            is_eligible=False,
-            location=resolved.get("canonical_name"),
-            fips_code=resolved.get("fips"),
-            outcome=outcome,
-        )
-        next_node = NodeConfig(node_service_area_unserved())
-    elif outcome == "suggested":
+        return _service_area_success(resolved, outcome)
+    if outcome == "suggested":
         _reset_retry_count(flow_manager)
         _store_service_area_pending(flow_manager, candidates[:1])
         result = ServiceAreaResult(
@@ -1435,7 +1444,7 @@ def _handle_service_area_resolution(
             status=Status.ERROR,
             outcome=outcome,
             candidates=candidates,
-            error="I couldn't identify a Virginia city or county from that response. Ask the caller to repeat or spell the city or county.",
+            error="I couldn't match the incident location to our coverage list. Ask the caller to repeat or spell the city or county. If they gave a town name, ask which county the incident happened in. Do not assume the location is outside coverage.",
         )
         next_node = None
     else:
@@ -1491,7 +1500,7 @@ def _service_area_success(
     location = resolved.get("canonical_name") or candidate
     result = ServiceAreaResult(
         status=Status.SUCCESS,
-        is_eligible=resolved.get("is_eligible"),
+        is_eligible=False if outcome == "unserved" else resolved.get("is_eligible"),
         location=location,
         fips_code=resolved.get("fips"),
         outcome=outcome,

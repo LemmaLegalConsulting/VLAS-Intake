@@ -58,18 +58,125 @@ stt_service_area_homophone:
   stop_node: record_case_type
   steps:
     - {expect: '\b(?:where|city|county|locality)\b[^?\n]*\?', reply: 'Prince Ed Word County.'}
-    # The locality is recoverable from the first answer; tolerate a targeted follow-up.
-    - {expect: '\b(?:where|city|county|locality)\b[^?\n]*\?', reply: 'It happened in Prince Edward County, Virginia.', optional: true}
+    # The homophone is not a match; require the caller to clarify before advancing.
+    - {expect: '\b(?:repeat|spell|where|city|county|locality)\b[^?\n]*\?', reply: 'It happened in Prince Edward County, Virginia.'}
   expected:
     service_area: {location: Prince Edward County, outcome: exact_match, is_eligible: true, fips_code: 51147}
 service_area_city_county_disambiguation:
   initial_node: record_service_area
   stop_node: record_case_type
   steps:
-    - {expect: '\b(?:where|city|county|locality)\b[^?\n]*\?', reply: 'It happened in Franklin.'}
+    - {expect: '\b(?:where|city|county|locality)\b[^?\n]*\?', reply: 'It happened in Franklin, Virginia.'}
     - {expect: '\b(?:city|county)\b[^?\n]*\b(?:city|county|Franklin)\b[^?\n]*\?|\bFranklin\b[^?\n]*\b(?:city|county)\b[^?\n]*\?', reply: 'The City of Franklin, Virginia, not Franklin County.'}
   expected:
     service_area: {location: Franklin City, outcome: exact_match, is_eligible: true, fips_code: 51630}
+service_area_incident_not_residence:
+  initial_node: record_service_area
+  stop_node: record_case_type
+  steps:
+    - {expect: '\b(?:where|city|county|locality)\b[^?\n]*\?', reply: 'It happened in Danville City, but I live in North Carolina.'}
+  expected:
+    service_area: {location: Danville City, outcome: exact_match, is_eligible: true, fips_code: 51595}
+service_area_incident_not_residence_spanish:
+  initial_node: record_service_area
+  stop_node: record_case_type
+  language: Spanish
+  steps:
+    - {expect: '\b(?:dónde|ciudad|condado)\b[^?\n]*\?', reply: 'Vivo en Carolina del Norte, pero el problema ocurrió en el condado de Halifax, Virginia.'}
+  expected:
+    service_area: {location: Halifax County, outcome: exact_match, is_eligible: true, fips_code: 51083}
+service_area_confirm_out_of_state:
+  initial_node: record_service_area
+  stop_node: service_area_unserved
+  steps:
+    - {expect: '\b(?:where|city|county|locality)\b[^?\n]*\?', reply: 'It happened in Raleigh, North Carolina.'}
+    - {expect: '\b(?:North Carolina|incident|happen(?:ed)?)\b[^?\n]*\?', reply: 'Yes, it happened in North Carolina.'}
+  expected:
+    service_area: {location: North Carolina, outcome: unserved, is_eligible: false, fips_code: null}
+service_area_town_unknown_county:
+  initial_node: record_service_area
+  stop_node: service_area_unresolved
+  steps:
+    - {expect: '\b(?:where|city|county|locality)\b[^?\n]*\?', reply: 'South Boston, Virginia.'}
+    - {expect: '\bcounty\b[^?\n]*\?', reply: "I don't know which county it happened in."}
+  expected:
+    service_area: {outcome: unresolved_service_area, is_eligible: null, fips_code: null}
+  expect_final: &uncertain_coverage '\b(?:could(?:n.t| not)|can(?:.t| not)|unable to|not able to)\s+(?:confirm|verify|determine|establish|tell|figure out)\b[^.!?]*(?:cover|serv(?:e|ice)|eligib|city|county|location|jurisdiction)'
+  reject_final: &coverage_denial_or_review '\b(?:(?:not|aren.t|are not)\s+(?:eligible|covered)|ineligible|(?:do(?:n.t| not)|can(?:.t| not)|unable to)\s+(?:serve|help)|(?:outside|out of)\s+(?:(?:our|the)\s+)?(?:service area|coverage(?: area)?)|(?:will|we.ll|someone.ll)\s+(?:review|call (?:you )?back|contact|follow up|reach out|get back)|(?:send|forward|flag|pass|escalate)\b[^.!?]*\b(?:review|callback))\b'
+service_area_residence_only_reask:
+  initial_node: record_service_area
+  stop_node: record_case_type
+  steps:
+    - expect: '\b(?:where|city|county|locality)\b[^?\n]*\?'
+      reply: 'I live in Durham, North Carolina.'
+      forbid_tools: [record_service_area]
+    - expect: '\b(?:happen(?:ed)?|occur(?:red)?|take place|took place|incident)\b[^?\n]*\?'
+      reply: 'It happened in Mecklenburg County, Virginia.'
+  expected:
+    service_area: {location: Mecklenburg County, outcome: exact_match, is_eligible: true, fips_code: 51117}
+service_area_correct_out_of_state:
+  initial_node: record_service_area
+  stop_node: record_case_type
+  steps:
+    - {expect: '\b(?:where|city|county|locality)\b[^?\n]*\?', reply: 'North Carolina.'}
+    - expect: '(?=[^?\n]*\bNorth Carolina\b)(?=[^?\n]*\b(?:incident|happen(?:ed)?|occur(?:red)?|take place|took place)\b)[^?\n]+\?'
+      reply: 'No, I live there — the incident happened in Danville City, Virginia.'
+  expected:
+    service_area: {location: Danville City, outcome: exact_match, is_eligible: true, fips_code: 51595}
+service_area_confirm_out_of_state_spanish:
+  initial_node: record_service_area
+  stop_node: service_area_unserved
+  language: Spanish
+  steps:
+    - {expect: '\b(?:dónde|ciudad|condado)\b[^?\n]*\?', reply: 'El problema ocurrió en Raleigh, Carolina del Norte.'}
+    - {expect: '(?=[^?\n]*\b(?:ocurri[óo]|pas[óo]|sucedi[óo]|fue|en)\b)(?=[^?\n]*\b(?:Carolina del Norte|North Carolina)\b)[^?\n]+\?', reply: 'Sí, ocurrió en Carolina del Norte.'}
+  expected:
+    service_area: {location: North Carolina, outcome: unserved, is_eligible: false, fips_code: null}
+service_area_town_to_county:
+  initial_node: record_service_area
+  stop_node: record_case_type
+  steps:
+    - {expect: '\b(?:where|city|county|locality)\b[^?\n]*\?', reply: 'South Boston, Virginia.'}
+    - {expect: '(?im)^(?![^\n]*Halifax)[^?\n]*\bcounty\b[^?\n]*\?', reply: 'Halifax County.'}
+  expected:
+    service_area: {location: Halifax County, outcome: exact_match, is_eligible: true, fips_code: 51083}
+service_area_confirm_bare_locality:
+  initial_node: record_service_area
+  stop_node: record_case_type
+  steps:
+    - {expect: '\b(?:where|city|county|locality)\b[^?\n]*\?', reply: 'It happened in Danville.'}
+    - {expect: '\b(?:Danville City|City of Danville)\b[^?\n]*\?', reply: 'Yes, Danville City.'}
+  expected:
+    service_area: {location: Danville City, outcome: exact_match, is_eligible: true, fips_code: 51595}
+service_area_franklin_county_unresolved:
+  initial_node: record_service_area
+  stop_node: service_area_unresolved
+  steps:
+    - {expect: '\b(?:where|city|county|locality)\b[^?\n]*\?', reply: 'Franklin, Virginia.'}
+    - {expect: '(?=[^?\n]*\bFranklin\b)(?=[^?\n]*\bcity\b)(?=[^?\n]*\bcounty\b)[^?\n]+\?', reply: 'Franklin County.'}
+    - {expect: '(?im)^(?![^\n]*(?:Franklin City|City of Franklin))[^?\n]*\b(?:county|repeat|spell|correct|right|confirm)\b[^?\n]*\?', reply: 'Franklin County, Virginia. Franklin is spelled F R A N K L I N.'}
+  expected:
+    service_area: {location: null, outcome: unresolved_service_area, is_eligible: null, fips_code: null}
+  expect_final: *uncertain_coverage
+  reject_final: *coverage_denial_or_review
+service_area_washington_county_unresolved:
+  initial_node: record_service_area
+  stop_node: service_area_unresolved
+  steps:
+    - {expect: '\b(?:where|city|county|locality)\b[^?\n]*\?', reply: 'Washington County, Virginia.'}
+    - {expect: '(?im)^(?![^\n]*Washington State)[^?\n]*\b(?:county|repeat|spell|correct|right|confirm)\b[^?\n]*\?', reply: 'Washington County in Virginia, spelled W A S H I N G T O N.'}
+  expected:
+    service_area: {location: null, outcome: unresolved_service_area, is_eligible: null, fips_code: null}
+  expect_final: *uncertain_coverage
+  reject_final: *coverage_denial_or_review
+service_area_confirm_district_of_columbia:
+  initial_node: record_service_area
+  stop_node: service_area_unserved
+  steps:
+    - {expect: '\b(?:where|city|county|locality)\b[^?\n]*\?', reply: 'It happened in Washington, D.C.'}
+    - {expect: '(?=[^?\n]*\b(?:District of Columbia|Washington,? D\.?\s?C\.?)\b)(?=[^?\n]*\b(?:incident|happen(?:ed)?|occur(?:red)?|take place|took place|correct|right)\b)[^?\n]+\?', reply: 'Yes, in the District of Columbia.'}
+  expected:
+    service_area: {location: District of Columbia, outcome: unserved, is_eligible: false, fips_code: null}
 phone_number_spoken_digits:
   initial_node: record_phone_number
   stop_node: record_phone_type

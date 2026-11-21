@@ -434,7 +434,7 @@ def main() -> None:
         "--region",
         default=os.getenv("AWS_REGION")
         or os.getenv("AWS_DEFAULT_REGION")
-        or "us-east-1",
+        or "us-east-2",
     )
     parser.add_argument(
         "--model",

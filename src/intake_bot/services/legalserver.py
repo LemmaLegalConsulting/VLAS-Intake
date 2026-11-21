@@ -1520,8 +1520,9 @@ def _build_matter_payload(state: dict[str, Any]) -> dict[str, Any] | None:
 
     rejection_reason_name = None
 
-    if isinstance(state.get("service_area"), dict) and not state["service_area"].get(
-        "is_eligible", True
+    if (
+        isinstance(state.get("service_area"), dict)
+        and state["service_area"].get("is_eligible") is False
     ):
         rejection_reason_name = "Out of Service Area"
 

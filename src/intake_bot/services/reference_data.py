@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import yaml
 from loguru import logger
@@ -12,12 +12,146 @@ from intake_bot.utils.globals import DATA_DIR
 
 LocalityInfo = dict[str, Any]
 
+_NON_VA_STATE_NAMES: dict[str, str] = {
+    "alabama": "Alabama",
+    "al": "Alabama",
+    "alaska": "Alaska",
+    "ak": "Alaska",
+    "arizona": "Arizona",
+    "az": "Arizona",
+    "arkansas": "Arkansas",
+    "ar": "Arkansas",
+    "california": "California",
+    "ca": "California",
+    "colorado": "Colorado",
+    "co": "Colorado",
+    "connecticut": "Connecticut",
+    "ct": "Connecticut",
+    "delaware": "Delaware",
+    "de": "Delaware",
+    "florida": "Florida",
+    "fl": "Florida",
+    "georgia": "Georgia",
+    "ga": "Georgia",
+    "hawaii": "Hawaii",
+    "hi": "Hawaii",
+    "idaho": "Idaho",
+    "id": "Idaho",
+    "illinois": "Illinois",
+    "il": "Illinois",
+    "indiana": "Indiana",
+    "in": "Indiana",
+    "iowa": "Iowa",
+    "ia": "Iowa",
+    "kansas": "Kansas",
+    "ks": "Kansas",
+    "kentucky": "Kentucky",
+    "ky": "Kentucky",
+    "louisiana": "Louisiana",
+    "la": "Louisiana",
+    "maine": "Maine",
+    "me": "Maine",
+    "maryland": "Maryland",
+    "md": "Maryland",
+    "massachusetts": "Massachusetts",
+    "ma": "Massachusetts",
+    "michigan": "Michigan",
+    "mi": "Michigan",
+    "minnesota": "Minnesota",
+    "mn": "Minnesota",
+    "mississippi": "Mississippi",
+    "ms": "Mississippi",
+    "missouri": "Missouri",
+    "mo": "Missouri",
+    "montana": "Montana",
+    "mt": "Montana",
+    "nebraska": "Nebraska",
+    "ne": "Nebraska",
+    "nevada": "Nevada",
+    "nv": "Nevada",
+    "new hampshire": "New Hampshire",
+    "nh": "New Hampshire",
+    "new jersey": "New Jersey",
+    "nj": "New Jersey",
+    "new mexico": "New Mexico",
+    "nm": "New Mexico",
+    "new york": "New York",
+    "ny": "New York",
+    "north carolina": "North Carolina",
+    "nc": "North Carolina",
+    "north dakota": "North Dakota",
+    "nd": "North Dakota",
+    "ohio": "Ohio",
+    "oh": "Ohio",
+    "oklahoma": "Oklahoma",
+    "ok": "Oklahoma",
+    "oregon": "Oregon",
+    "or": "Oregon",
+    "pennsylvania": "Pennsylvania",
+    "pa": "Pennsylvania",
+    "rhode island": "Rhode Island",
+    "ri": "Rhode Island",
+    "south carolina": "South Carolina",
+    "sc": "South Carolina",
+    "south dakota": "South Dakota",
+    "sd": "South Dakota",
+    "tennessee": "Tennessee",
+    "tn": "Tennessee",
+    "texas": "Texas",
+    "tx": "Texas",
+    "utah": "Utah",
+    "ut": "Utah",
+    "vermont": "Vermont",
+    "vt": "Vermont",
+    "washington": "Washington",
+    "washington state": "Washington",
+    "wa": "Washington",
+    "west virginia": "West Virginia",
+    "wv": "West Virginia",
+    "wisconsin": "Wisconsin",
+    "wi": "Wisconsin",
+    "wyoming": "Wyoming",
+    "wy": "Wyoming",
+    "district of columbia": "District of Columbia",
+    "dc": "District of Columbia",
+    "washington dc": "District of Columbia",
+    "puerto rico": "Puerto Rico",
+    "pr": "Puerto Rico",
+    "guam": "Guam",
+    "gu": "Guam",
+    "us virgin islands": "U.S. Virgin Islands",
+    "vi": "U.S. Virgin Islands",
+    "american samoa": "American Samoa",
+    "as": "American Samoa",
+    "northern mariana islands": "Northern Mariana Islands",
+    "mp": "Northern Mariana Islands",
+}
+
 
 def normalize_text(text: str) -> str:
     ascii_text = (
         unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
     )
     return re.sub(r"\s+", " ", ascii_text.strip().lower())
+
+
+def _locality_key(text: str) -> str:
+    locality = re.sub(r"[, ]+(?:commonwealth of virginia|virginia|va)$", "", text)
+    locality = re.sub(r"^(?:the|el|la)\s+", "", locality)
+    for prefix, kind in (
+        ("county of ", "county"),
+        ("city of ", "city"),
+        ("condado de ", "county"),
+        ("ciudad de ", "city"),
+    ):
+        if locality.startswith(prefix):
+            return f"{locality.removeprefix(prefix)} {kind}"
+    return locality
+
+
+def _non_va_state_name(text: str) -> str | None:
+    state_key = re.sub(r"\s+", " ", text.replace(".", "").replace(",", " ")).strip()
+    return _NON_VA_STATE_NAMES.get(state_key)
 
 
 class ReferenceDataLoader:
@@ -102,208 +236,9 @@ class ReferenceDataLoader:
     def legal_problem_code_from_label(self, label: str) -> str | None:
         return self.legal_problem_codes.get(label.strip())
 
-    @staticmethod
-    def _strip_trailing_punctuation(text: str) -> str:
-        return text.strip(".,!?;:")
-
-    @staticmethod
-    def _strip_va_suffix(words: list[str]) -> list[str]:
-        if not words:
-            return words
-        if len(words) >= 3:
-            suffix = " ".join(words[-3:]).strip(".,!?;:")
-            if suffix == "commonwealth of virginia":
-                return words[:-3]
-        last = words[-1].strip(".,!?;:")
-        if last in ("va", "virginia"):
-            return words[:-1]
-        return words
-
-    @staticmethod
-    def _is_out_of_state(normalized: str) -> bool:
-        words = ReferenceDataLoader._clean_words(normalized)
-        NON_VA_STATES = frozenset(
-            {
-                "alabama",
-                "alaska",
-                "arizona",
-                "arkansas",
-                "california",
-                "colorado",
-                "connecticut",
-                "delaware",
-                "florida",
-                "georgia",
-                "hawaii",
-                "idaho",
-                "illinois",
-                "indiana",
-                "iowa",
-                "kansas",
-                "kentucky",
-                "louisiana",
-                "maine",
-                "maryland",
-                "massachusetts",
-                "michigan",
-                "minnesota",
-                "mississippi",
-                "missouri",
-                "montana",
-                "nebraska",
-                "nevada",
-                "new hampshire",
-                "new jersey",
-                "new mexico",
-                "new york",
-                "north carolina",
-                "north dakota",
-                "ohio",
-                "oklahoma",
-                "oregon",
-                "pennsylvania",
-                "rhode island",
-                "south carolina",
-                "south dakota",
-                "tennessee",
-                "texas",
-                "utah",
-                "vermont",
-                "washington state",
-                "west virginia",
-                "wisconsin",
-                "wyoming",
-                "district of columbia",
-                "puerto rico",
-                "guam",
-                "u.s. virgin islands",
-                "us virgin islands",
-                "american samoa",
-                "northern mariana islands",
-            }
-        )
-        NON_VA_ABBREVS = frozenset(
-            {
-                "al",
-                "ak",
-                "az",
-                "ar",
-                "ca",
-                "co",
-                "ct",
-                "de",
-                "fl",
-                "ga",
-                "hi",
-                "id",
-                "il",
-                "in",
-                "ia",
-                "ks",
-                "ky",
-                "la",
-                "me",
-                "md",
-                "ma",
-                "mi",
-                "mn",
-                "ms",
-                "mo",
-                "mt",
-                "ne",
-                "nv",
-                "nh",
-                "nj",
-                "nm",
-                "ny",
-                "nc",
-                "nd",
-                "oh",
-                "ok",
-                "or",
-                "pa",
-                "ri",
-                "sc",
-                "sd",
-                "tn",
-                "tx",
-                "ut",
-                "vt",
-                "wa",
-                "wv",
-                "wi",
-                "wy",
-                "dc",
-                "pr",
-                "gu",
-                "vi",
-                "as",
-                "mp",
-            }
-        )
-
-        for n in range(4, 0, -1):
-            for i in range(len(words) - n + 1):
-                phrase = " ".join(words[i : i + n])
-                if phrase in NON_VA_STATES:
-                    return True
-        for i, word in enumerate(words):
-            if word == "washington":
-                if i + 1 < len(words) and words[i + 1] == "county":
-                    continue
-                return True
-            if word in NON_VA_STATES:
-                return True
-        return bool(words and words[-1] in NON_VA_ABBREVS)
-
-    @staticmethod
-    def _clean_words(normalized: str) -> list[str]:
-        return [w.strip(".,!?;:") for w in normalized.split()]
-
-    def _match_anchored(self, normalized: str) -> str | None:
-        """Full-input anchored matching.  Returns canonical name or None."""
-        words = self._clean_words(normalized.replace(",", " "))
-        words = self._strip_va_suffix(words)
-        if not words:
-            return None
-        stripped = " ".join(words)
-
-        # 1. Exact canonical
-        for canonical in self.virginia_localities:
-            if normalize_text(canonical) == stripped:
-                return canonical
-
-        # 2. Official-name normalization (not a generic bare-name alias).
-        alias_match = self.official_name_normalizations.get(stripped)
-        if alias_match and alias_match in self.virginia_localities:
-            return alias_match
-
-        # 3. "<name> County" / "<name> City" — anchored at end
-        if len(words) >= 2:
-            suffix = words[-1]
-            if suffix in ("county", "city"):
-                name_words = words[:-1]
-                candidate = " ".join(name_words).title() + " " + suffix.title()
-                for canonical in self.virginia_localities:
-                    if normalize_text(canonical) == normalize_text(candidate):
-                        return canonical
-
-        # 4. "County of <name>" / "City of <name>"
-        if len(words) >= 3 and words[0] in ("county", "city") and words[1] == "of":
-            name_words = words[2:]
-            candidate = " ".join(name_words).title() + " " + words[0].title()
-            for canonical in self.virginia_localities:
-                if normalize_text(canonical) == normalize_text(candidate):
-                    return canonical
-
-        return None
-
-    def _has_anchor_term(self, normalized: str) -> bool:
-        words = normalized.strip(".,!?;:").split()
-        return any(w.strip(".,!?;:") in ("county", "city") for w in words)
-
-    def resolve_service_area(self, location: str) -> dict:
-        result = {
+    def resolve_service_area(self, location: str) -> dict[str, Any]:
+        """Look up the incident locality or a standalone incident state; never parse sentences."""
+        result: dict[str, Any] = {
             "outcome": "unknown",
             "canonical_name": None,
             "fips": None,
@@ -311,130 +246,66 @@ class ReferenceDataLoader:
             "candidates": [],
             "match_type": None,
         }
-
-        normalized = normalize_text(location)
-        if not normalized:
+        text = normalize_text(location).strip(".,!?;: ")
+        if not text:
             return result
 
-        # 1. Full-input anchored matching. This must precede state-token checks so
-        # canonical localities such as Virginia Beach are not mistaken for a state.
-        anchored = self._match_anchored(normalized)
-        if anchored:
-            info = self.virginia_localities[anchored]
-            result.update(
-                outcome="exact_match",
-                canonical_name=anchored,
-                fips=info["fips"],
-                is_eligible=info["is_eligible"],
-                match_type="canonical",
-            )
-            return result
-
-        # 2. Check for explicit non-Virginia states (with punctuation stripped).
-        state_cleaned = self._strip_trailing_punctuation(normalized)
-        if self._is_out_of_state(state_cleaned):
-            result["outcome"] = "unserved"
-            return result
-
-        # 3. Check ambiguous names (only bare ambiguous names, not county/city forms)
-        ambig_match = self.ambiguous_names.get(
-            self._strip_trailing_punctuation(normalized)
+        locality = _locality_key(text)
+        localities = self.virginia_localities
+        canonical = next(
+            (name for name in localities if normalize_text(name) == locality),
+            self.official_name_normalizations.get(locality),
         )
-        if ambig_match and not self._has_anchor_term(normalized):
-            result.update(
-                outcome="ambiguous",
-                fips=None,
-                is_eligible=None,
-                candidates=ambig_match,
-                match_type="ambiguous",
-            )
-            return result
+        if canonical is not None and canonical in localities:
+            info = localities[canonical]
+            eligible = info["is_eligible"]
+            return {
+                **result,
+                "outcome": "exact_match" if eligible else "unserved",
+                "canonical_name": canonical,
+                "fips": info["fips"],
+                "is_eligible": eligible,
+                "match_type": "canonical",
+            }
+        # Never scan a sentence for a state: it could describe residence.
+        state_name = _non_va_state_name(text)
+        if state_name is not None:
+            return {
+                **result,
+                "outcome": "unserved",
+                "canonical_name": state_name,
+                "is_eligible": False,
+                "match_type": "state",
+            }
 
-        # 4. If input contains county/city anchor and anchored forms didn't match, unresolved
-        if self._has_anchor_term(normalized):
-            result["outcome"] = "unresolved_service_area"
-            return result
+        candidates = self.ambiguous_names.get(locality)
+        if candidates:
+            return {
+                **result,
+                "outcome": "ambiguous",
+                "candidates": candidates,
+                "match_type": "ambiguous",
+            }
 
-        # 5. Bare "Virginia" must not fuzzy-suggest anything
-        bare = self._strip_trailing_punctuation(normalized)
-        if bare in ("virginia", "va"):
-            result["outcome"] = "unresolved_service_area"
-            return result
-
-        # 6. Bare names of covered localities are suggestions, not exact matches.
-        bare_matches = [
-            canonical
-            for canonical in self.virginia_localities
-            if normalize_text(canonical.rsplit(" ", 1)[0]) == bare
+        # Bare matches can suggest a clarification, not decide coverage.
+        candidates = [
+            name
+            for name in localities
+            if normalize_text(name.rsplit(" ", 1)[0]) == locality
         ]
-        if len(bare_matches) == 1:
-            result.update(
-                outcome="suggested",
-                canonical_name=bare_matches[0],
-                fips=None,
-                is_eligible=None,
-                candidates=bare_matches,
-                match_type="bare_name",
-            )
-            return result
-
-        # 7. Fuzzy match — rank suggestions only
-        from rapidfuzz import fuzz, process, utils
-
-        locality_names = list(self.virginia_localities.keys())
-        fuzzy_matches = process.extract(
-            location,
-            locality_names,
-            scorer=cast(Any, fuzz.WRatio),
-            score_cutoff=50,
-            limit=5,
-            processor=utils.default_process,
-        )
-
-        if not fuzzy_matches:
-            result["outcome"] = "unresolved_service_area"
-            return result
-
-        strong_matches = [
-            (name, score) for name, score, _ in fuzzy_matches if score >= 75
-        ]
-
-        if len(strong_matches) == 1:
-            name, _score = strong_matches[0]
-            info = self.virginia_localities[name]
-            result.update(
-                outcome="suggested",
-                canonical_name=name,
-                fips=None,
-                is_eligible=None,
-                candidates=[name],
-                match_type="fuzzy",
-            )
-        elif len(strong_matches) == 2:
-            candidates = [name for name, _ in strong_matches]
-            result.update(
-                outcome="ambiguous",
-                fips=None,
-                is_eligible=None,
-                candidates=candidates,
-                match_type="fuzzy",
-            )
-        elif len(strong_matches) > 2:
-            candidates = [name for name, _ in strong_matches[:2]]
-            result.update(
-                outcome="ambiguous",
-                fips=None,
-                is_eligible=None,
-                candidates=candidates,
-                match_type="fuzzy",
-            )
-        else:
-            result.update(
-                outcome="unresolved_service_area",
-                fips=None,
-                is_eligible=None,
-                candidates=[],
-                match_type="fuzzy",
-            )
-
-        return result
+        if len(candidates) == 1:
+            return {
+                **result,
+                "outcome": "suggested",
+                "canonical_name": candidates[0],
+                "candidates": candidates,
+                "match_type": "bare_name",
+            }
+        if candidates:
+            return {
+                **result,
+                "outcome": "ambiguous",
+                "candidates": candidates,
+                "match_type": "bare_name",
+            }
+        return {**result, "outcome": "unresolved_service_area"}

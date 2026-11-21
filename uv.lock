@@ -1187,7 +1187,6 @@ dependencies = [
     { name = "pydantic" },
     { name = "python-dotenv" },
     { name = "pyyaml" },
-    { name = "rapidfuzz" },
 ]
 
 [package.dev-dependencies]
@@ -1199,6 +1198,7 @@ dev = [
     { name = "pipecat-ai-whisker" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
+    { name = "rapidfuzz" },
     { name = "types-aiofiles" },
     { name = "types-pyyaml" },
     { name = "uvicorn" },
@@ -1206,6 +1206,7 @@ dev = [
 test = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
+    { name = "rapidfuzz" },
 ]
 
 [package.metadata]
@@ -1220,7 +1221,6 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.13.5" },
     { name = "python-dotenv", specifier = ">=1.2.3" },
     { name = "pyyaml", specifier = ">=6.0.3" },
-    { name = "rapidfuzz", specifier = ">=3.14.6" },
 ]
 
 [package.metadata.requires-dev]
@@ -1232,6 +1232,7 @@ dev = [
     { name = "pipecat-ai-whisker", specifier = ">=2.0.1" },
     { name = "pytest", specifier = ">=9.1.1" },
     { name = "pytest-asyncio", specifier = ">=1.4.0" },
+    { name = "rapidfuzz", specifier = ">=3.14.6" },
     { name = "types-aiofiles", specifier = ">=25.1.0.20260518" },
     { name = "types-pyyaml", specifier = ">=6.0.12.20260906" },
     { name = "uvicorn", specifier = ">=0.52.4" },
@@ -1239,6 +1240,7 @@ dev = [
 test = [
     { name = "pytest", specifier = ">=9.1.1" },
     { name = "pytest-asyncio", specifier = ">=1.4.0" },
+    { name = "rapidfuzz", specifier = ">=3.14.6" },
 ]
 
 [[package]]

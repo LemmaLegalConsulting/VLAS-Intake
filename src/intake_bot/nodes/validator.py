@@ -308,10 +308,10 @@ class IntakeValidator:
 
     async def check_service_area(self, location: str) -> dict:
         """
-        Check if the caller's location or legal problem occurred in an eligible service area.
+        Look up the location of the legal incident, never the caller's address.
         Returns a structured result dict with keys:
           - outcome: str — "exact_match", "suggested", "ambiguous", "unserved",
-                     "unknown"
+                     "unresolved_service_area", "unknown"
           - canonical_name: str | None
           - fips: int | None
           - is_eligible: bool | None

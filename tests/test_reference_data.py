@@ -1,5 +1,3 @@
-from unittest.mock import patch
-
 import pytest
 
 from intake_bot.services.reference_data import ReferenceDataLoader
@@ -69,22 +67,48 @@ def test_legal_problem_code_from_label_unknown(loader):
         ("Halifax", "suggested", "Halifax County", None, None),
         ("Isle of Wight", "suggested", "Isle of Wight County", None, None),
         ("Prince Edward", "suggested", "Prince Edward County", None, None),
-        # -- wrapper patterns --
-        # -- out-of-state (full names) --
-        ("North Carolina", "unserved", None, None, None),
-        ("Tennessee", "unserved", None, None, None),
-        ("Kentucky", "unserved", None, None, None),
-        ("West Virginia", "unserved", None, None, None),
-        ("Maryland", "unserved", None, None, None),
-        ("District of Columbia", "unserved", None, None, None),
-        # -- out-of-state (abbreviation at end) --
-        ("Raleigh NC", "unserved", None, None, None),
-        ("Nashville TN", "unserved", None, None, None),
-        # -- out-of-state sentence --
-        ("I live in South Carolina now", "unserved", None, None, None),
-        ("We moved from Ohio", "unserved", None, None, None),
-        # -- Franklin ambiguity --
-        ("Franklin", "ambiguous", None, None, None),
+        ("Danville VA", "suggested", "Danville City", None, None),
+        ("Danville, Virginia", "suggested", "Danville City", None, None),
+        ("Condado de Hálifax, Virginia", "exact_match", "Halifax County", 51083, True),
+        (
+            "el condado de Halifax, Virginia",
+            "exact_match",
+            "Halifax County",
+            51083,
+            True,
+        ),
+        ("Ciudad de Franklin", "exact_match", "Franklin City", 51630, True),
+        ("la ciudad de Danville", "exact_match", "Danville City", 51595, True),
+        ("The City of Franklin, Virginia", "exact_match", "Franklin City", 51630, True),
+        ("the County of Amelia", "exact_match", "Amelia County", 51007, True),
+        # A state name must be submitted on its own to request confirmation.
+        ("North Carolina", "unserved", "North Carolina", None, False),
+        ("West Virginia", "unserved", "West Virginia", None, False),
+        ("NC!", "unserved", "North Carolina", None, False),
+        ("wv", "unserved", "West Virginia", None, False),
+        ("D.C.", "unserved", "District of Columbia", None, False),
+        ("Washington, D.C.", "unserved", "District of Columbia", None, False),
+        ("Washington DC", "unserved", "District of Columbia", None, False),
+        ("Washington State", "unserved", "Washington", None, False),
+        ("I live in South Carolina now", "unresolved_service_area", None, None, None),
+        ("We moved from Ohio", "unresolved_service_area", None, None, None),
+        (
+            "It happened in Danville City, but I live in NC.",
+            "unresolved_service_area",
+            None,
+            None,
+            None,
+        ),
+        (
+            "Vivo en Carolina del Norte, pero pasó en la ciudad de Danville.",
+            "unresolved_service_area",
+            None,
+            None,
+            None,
+        ),
+        ("Danville, NC.", "unresolved_service_area", None, None, None),
+        ("South Boston, VA", "unresolved_service_area", None, None, None),
+        ("Prince Ed Word County", "unresolved_service_area", None, None, None),
         # -- unknown/unresolved --
         ("Nonexistent Place", "unresolved_service_area", None, None, None),
         ("", "unknown", None, None, None),
@@ -108,8 +132,9 @@ def test_resolve_service_area_real(
     )
 
 
-def test_ambiguous_franklin_candidates(loader):
-    result = loader.resolve_service_area("Franklin")
+@pytest.mark.parametrize("location", ["Franklin", "Franklin, VA", "Franklin, Virginia"])
+def test_ambiguous_franklin_candidates(loader, location):
+    result = loader.resolve_service_area(location)
     assert result["outcome"] == "ambiguous"
     assert set(result.get("candidates", [])) == {"Franklin City", "Franklin County"}
 
@@ -124,30 +149,15 @@ def test_franklin_city_resolves_exact(loader):
 
 def test_franklin_county_not_resolved(loader):
     result = loader.resolve_service_area("Franklin County")
-    assert result["outcome"] not in ("exact_match", "unserved"), (
-        f"Franklin County should not resolve as a configured locality, got {result['outcome']}"
-    )
-    # Fuzzy may suggest Franklin City; that fallback is consumed via retry/referral path
-    # Not an exact/unserved match, so it will follow unresolved behavior
+    assert result["outcome"] == "unresolved_service_area"
+    assert result["candidates"] == []
+    assert result["is_eligible"] is None
 
 
 def test_washington_county_is_not_misclassified_as_a_state(loader):
     for location in ("Washington County", "Washington County, Virginia"):
         result = loader.resolve_service_area(location)
         assert result["outcome"] == "unresolved_service_area"
-
-
-def test_abbreviation_position_sensitive(loader):
-    assert loader.resolve_service_area("NC")["outcome"] == "unserved"
-    assert loader.resolve_service_area("nc")["outcome"] == "unserved"
-    assert loader.resolve_service_area("in Tennessee")["outcome"] == "unserved"
-    assert loader.resolve_service_area("I am in NC")["outcome"] == "unserved"
-
-
-def test_out_of_state_does_not_override_va_city(loader):
-    assert loader.resolve_service_area("Danville VA")["outcome"] != "unserved"
-    result = loader.resolve_service_area("Danville NC")
-    assert result["outcome"] == "unserved"
 
 
 def test_known_served_localities_all(loader):
@@ -178,25 +188,8 @@ def test_official_name_normalizations_only(loader):
 
 def test_no_whole_sentence_alias_match(loader):
     result = loader.resolve_service_area("I was in Amelia last week")
-    assert result["outcome"] in ("unresolved_service_area", "unknown", "suggested"), (
-        f"Whole-sentence 'Amelia' matched unexpectedly: {result['outcome']}"
-    )
-
-
-def test_out_of_state_with_punctuation(loader):
-    assert loader.resolve_service_area("Danville, NC.")["outcome"] == "unserved"
-    assert loader.resolve_service_area("Danville NC,")["outcome"] == "unserved"
-    assert loader.resolve_service_area("Raleigh, NC!")["outcome"] == "unserved"
-
-
-def test_va_suffix_resolves_city(loader):
-    result = loader.resolve_service_area("Danville VA")
-    assert result["outcome"] in ("exact_match", "suggested")
-    assert result.get("canonical_name") == "Danville City"
-
-    result2 = loader.resolve_service_area("Danville, Virginia")
-    assert result2["outcome"] == "unresolved_service_area"
-    assert result2.get("canonical_name") is None
+    assert result["outcome"] == "unresolved_service_area"
+    assert result["candidates"] == []
 
 
 def test_commonwealth_of_virginia_suffix_resolves_locality(loader):
@@ -215,32 +208,6 @@ def test_bare_virginia_does_not_suggest(loader):
     result2 = loader.resolve_service_area("va")
     assert result2["outcome"] == "unresolved_service_area"
     assert result2.get("canonical_name") is None
-
-
-def test_direct_franklin_county_unresolved(loader):
-    result = loader.resolve_service_area("Franklin County")
-    assert result["outcome"] not in ("exact_match", "unserved"), (
-        f"Franklin County must not resolve directly: {result['outcome']}"
-    )
-    # Must not fuzzy-suggest Franklin City
-    assert result.get("canonical_name") is None
-    assert result["outcome"] == "unresolved_service_area"
-
-
-def test_three_strong_fuzzy_matches_return_top_two(loader):
-    matches = [
-        ("Amelia County", 95, 0),
-        ("Amherst County", 90, 1),
-        ("Arlington County", 85, 2),
-    ]
-    with patch(
-        "rapidfuzz.process.extract",
-        return_value=matches,
-    ):
-        result = loader.resolve_service_area("ambiguous place")
-
-    assert result["outcome"] == "ambiguous"
-    assert result["candidates"] == ["Amelia County", "Amherst County"]
 
 
 def test_county_of_pattern(loader):

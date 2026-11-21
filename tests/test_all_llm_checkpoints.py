@@ -72,6 +72,121 @@ async def test_evaluator_compares_detail_subsets_but_requires_list_length_and_va
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "responses"),
+    [
+        (
+            "service_area_incident_not_residence_spanish",
+            [
+                spoken("¿En qué ciudad o condado ocurrió el problema?"),
+                model_call(
+                    "record_service_area",
+                    {"location": "condado de Halifax, Virginia"},
+                    "incident",
+                ),
+            ],
+        ),
+        (
+            "service_area_confirm_out_of_state",
+            [
+                spoken("What city or county did the incident happen in?"),
+                model_call(
+                    "record_service_area", {"location": "North Carolina"}, "incident"
+                ),
+                spoken("Did the incident happen in North Carolina?"),
+                model_call("record_service_area", {"location": "yes"}, "confirmed"),
+                spoken(
+                    "We don't serve that location. Would you like resources by phone or text?"
+                ),
+            ],
+        ),
+        (
+            "service_area_town_unknown_county",
+            [
+                spoken("What city or county did the incident happen in?"),
+                model_call(
+                    "record_service_area",
+                    {"location": "South Boston, Virginia"},
+                    "incident",
+                ),
+                spoken("Which county did it happen in?"),
+                model_call("record_service_area", {"location": ""}, "unknown"),
+                spoken(
+                    "I couldn't confirm coverage. Would you like resources by phone or text?"
+                ),
+            ],
+        ),
+    ],
+)
+async def test_service_area_checkpoint_through_real_flow(monkeypatch, name, responses):
+    fixture = evaluator.load_scripts(
+        evaluator.ROOT / "client/python/intake_variance_checkpoints.yml"
+    )[name]
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    monkeypatch.setattr(evaluator, "_build_text_bot_llm", lambda: llm)
+    async with replay_client(*responses) as (api, _):
+        llm._client = api
+        result = await evaluator.evaluate(name, fixture, 5)
+    assert result["outcome"] == "PASS", result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("final_sentence", "expected_outcome"),
+    [
+        ("I couldn't confirm coverage.", "PASS"),
+        ("Your location is outside our service area.", "FAIL"),
+        ("I couldn't confirm coverage. You are ineligible.", "FAIL"),
+        (
+            "I couldn't confirm coverage. Someone will review this and call you back.",
+            "FAIL",
+        ),
+    ],
+)
+async def test_unresolved_checkpoint_scores_final_wording(
+    monkeypatch, final_sentence, expected_outcome
+):
+    fixture = evaluator.load_scripts(
+        evaluator.ROOT / "client/python/intake_variance_checkpoints.yml"
+    )["service_area_town_unknown_county"]
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    monkeypatch.setattr(evaluator, "_build_text_bot_llm", lambda: llm)
+    async with replay_client(
+        spoken("What city or county did the incident happen in?"),
+        model_call(
+            "record_service_area", {"location": "South Boston, Virginia"}, "town"
+        ),
+        spoken("Which county did it happen in?"),
+        model_call("record_service_area", {"location": ""}, "unknown"),
+        spoken(f"{final_sentence} Would you like resources by phone or text?"),
+    ) as (api, _):
+        llm._client = api
+        result = await evaluator.evaluate("unresolved-wording", fixture, 5)
+    assert result["outcome"] == expected_outcome, result
+    assert result["state"]["service_area"]["outcome"] == "unresolved_service_area"
+
+
+@pytest.mark.asyncio
+async def test_residence_only_checkpoint_rejects_coverage_tool_call(monkeypatch):
+    fixture = evaluator.load_scripts(
+        evaluator.ROOT / "client/python/intake_variance_checkpoints.yml"
+    )["service_area_residence_only_reask"]
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    monkeypatch.setattr(evaluator, "_build_text_bot_llm", lambda: llm)
+    async with replay_client(
+        spoken("What city or county did the incident happen in?"),
+        model_call("record_service_area", {"location": "North Carolina"}, "residence"),
+        spoken("Where did the incident happen?"),
+    ) as (api, _):
+        llm._client = api
+        result = await evaluator.evaluate("residence-only", fixture, 5)
+    assert result["outcome"] == "ERROR", result
+    assert result["error"].endswith(
+        "Forbidden tools after fixture step 1: record_service_area"
+    )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("followup", ["reask", "clarify", "unrelated", "skipped"])
 async def test_clipped_transcript_requires_a_matching_reask(monkeypatch, followup):
     fixture = evaluator.load_scripts(
@@ -111,3 +226,34 @@ async def test_clipped_transcript_requires_a_matching_reask(monkeypatch, followu
         )
         assert error in result["error"]
         assert replies == ["Zero seven two."]
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_runner_defaults_to_repo_env_when_env_file_unset(
+    monkeypatch, tmp_path
+):
+    loaded_paths: list[object] = []
+
+    def fake_load_dotenv(path=None, override=False):
+        loaded_paths.append((path, override))
+        return True
+
+    async def fake_evaluate(name, fixture, timeout):
+        return {"name": name, "outcome": "PASS", "seconds": 0.01}
+
+    monkeypatch.delenv("INTAKE_BOT_ENV_FILE", raising=False)
+    monkeypatch.setattr(evaluator, "load_dotenv", fake_load_dotenv)
+    monkeypatch.setattr(evaluator, "evaluate", fake_evaluate)
+    output = tmp_path / "results.json"
+    args = evaluator.argparse.Namespace(
+        fixtures=evaluator.ROOT / "client/python/intake_variance_checkpoints.yml",
+        only=["service_area_incident_not_residence"],
+        repeats=1,
+        timeout=5.0,
+        output=output,
+    )
+
+    rc = await evaluator.run(args)
+    assert rc == 0
+    assert loaded_paths == [(evaluator.ROOT / ".env", True)]
+    assert output.exists()

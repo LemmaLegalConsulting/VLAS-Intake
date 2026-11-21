@@ -39,7 +39,7 @@ async def test_check_household_composition(adults, children, expected_valid):
         ("Amelia County", "Amelia County", 51007, "exact_match"),
         ("Amelia", "Amelia County", None, "suggested"),
         ("amelia", "Amelia County", None, "suggested"),
-        ("ameila", "Amelia County", None, "suggested"),
+        ("ameila", None, None, "unresolved_service_area"),
         ("Nonexistent Place", None, None, "unresolved_service_area"),
         ("amelia county", "Amelia County", 51007, "exact_match"),
         ("Buckingham", "Buckingham County", None, "suggested"),

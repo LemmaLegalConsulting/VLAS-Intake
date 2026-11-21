@@ -94,7 +94,10 @@ def test_referral_content_language_selection():
         "Please visit V L A S dot O R G and look for additional resources. Goodbye."
     )
     assert REFERRAL.sms_text("English") == (
-        "Law-Line cannot help directly with this issue. You can find other resources here: https://www.vlas.org/additional-resources"
+        "Here are the Law-Line resources you requested: https://www.vlas.org/additional-resources"
+    )
+    assert REFERRAL.sms_text("Spanish") == (
+        "Estos son los recursos de Law-Line que solicitó: https://www.vlas.org/additional-resources"
     )
 
 

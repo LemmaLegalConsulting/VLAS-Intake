@@ -727,7 +727,7 @@ async def test_record_service_area_unknown(flow_manager, patch_validator):
         }
     )
     result, next_node = await record_service_area(flow_manager, "Nowhere")
-    assert "couldn't identify a Virginia city or county" in result["error"]
+    assert "repeat or spell" in result["error"]
     assert next_node is None
 
 
@@ -994,24 +994,61 @@ async def test_record_service_area_three_ambiguous_candidates_limits_pending(
 
 
 @pytest.mark.asyncio
-async def test_record_service_area_unserved_out_of_state_routes_to_referral(
+@pytest.mark.parametrize("answer", ["yes", "North Carolina", "NC", "Amelia County"])
+async def test_record_service_area_out_of_state_requires_confirmation(
+    flow_manager, patch_validator, answer
+):
+    patch_validator.check_service_area = IntakeValidator().check_service_area
+    result, next_node = await record_service_area(flow_manager, "North Carolina")
+    assert result["outcome"] == "suggested"
+    assert result["candidates"] == ["North Carolina"]
+    assert result["is_eligible"] is None
+    assert next_node is None
+    assert "service_area" not in flow_manager.state
+
+    result, next_node = await record_service_area(flow_manager, answer)
+    assert result["status"] == Status.SUCCESS
+    if answer in ("yes", "North Carolina", "NC"):
+        assert result["location"] == "North Carolina"
+        assert result["is_eligible"] is False
+        assert result["fips_code"] is None
+        assert next_node["name"] == "service_area_unserved"
+        assert next_node["functions"] == [send_general_referral_and_end]
+    else:
+        assert result["location"] == "Amelia County"
+        assert result["is_eligible"] is True
+        assert result["fips_code"] == 51007
+        assert next_node["name"] == "record_case_type"
+
+
+@pytest.mark.asyncio
+async def test_record_service_area_negated_state_does_not_confirm_and_resets_retry(
     flow_manager, patch_validator
 ):
-    patch_validator.check_service_area = AsyncMock(
-        return_value={
-            "outcome": "unserved",
-            "canonical_name": None,
-            "fips": None,
-            "is_eligible": False,
-            "candidates": [],
-            "match_type": None,
-        }
-    )
-    fm = flow_manager
-    result, next_node = await record_service_area(fm, "North Carolina")
-    assert result["status"] == Status.SUCCESS
-    assert result["is_eligible"] is False
-    assert next_node["name"] == "service_area_unserved"
+    patch_validator.check_service_area = IntakeValidator().check_service_area
+    # Charge one prior unresolved attempt before triggering state confirmation.
+    result, next_node = await record_service_area(flow_manager, "Unknown Town")
+    assert result["status"] == Status.ERROR
+    assert next_node is None
+    assert flow_manager.state.get("_service_area_unresolved_count") == 1
+
+    # Entering state confirmation should reset the unresolved retry counter.
+    result, next_node = await record_service_area(flow_manager, "NC")
+    assert result["outcome"] == "suggested"
+    assert result["candidates"] == ["North Carolina"]
+    assert next_node is None
+    assert flow_manager.state.get("_service_area_unresolved_count") is None
+
+    # Saying "not North Carolina" must not confirm North Carolina as unserved.
+    result, next_node = await record_service_area(flow_manager, "not North Carolina")
+    assert result["status"] == Status.ERROR
+    assert next_node is None
+
+    # Saying "no" after resetting retries gets a retry instead of immediate referral.
+    result, next_node = await record_service_area(flow_manager, "no")
+    assert result["status"] == Status.ERROR
+    assert next_node is None
+    assert flow_manager.state.get("_service_area_unresolved_count") == 1
 
 
 @pytest.mark.asyncio

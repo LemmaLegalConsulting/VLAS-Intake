@@ -72,7 +72,7 @@ def test_conversational_llm_builds_bedrock_mantle_gemma_defaults(monkeypatch):
     assert llm._intake_chat_target is not None
     assert (
         llm._intake_chat_target.base_url
-        == "https://bedrock-mantle.us-east-1.api.aws/openai/v1"
+        == "https://bedrock-mantle.us-east-2.api.aws/openai/v1"
     )
     assert llm._intake_chat_target.service_tier == "default"
     assert llm._intake_chat_target.project == "default"

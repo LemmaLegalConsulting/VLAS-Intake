@@ -732,9 +732,20 @@ class AllLLMService(OpenAILLMService):
                 )
                 if self.uncommitted_response_text:
                     self.rejected_response_text = self.uncommitted_response_text
-                logger.warning(
-                    "AllLLM response rejected: attempt={} reason={}", attempt + 1, code
-                )
+                if isinstance(error, OpenAIAPIError):
+                    logger.warning(
+                        "AllLLM response rejected: attempt={} reason={} status={} detail={}",
+                        attempt + 1,
+                        code,
+                        getattr(error, "status_code", None),
+                        str(error),
+                    )
+                else:
+                    logger.warning(
+                        "AllLLM response rejected: attempt={} reason={}",
+                        attempt + 1,
+                        code,
+                    )
                 if self._telemetry is not None:
                     self._telemetry.record_fallback("llm_response_rejected")
                 case_tool = _app_owned_case_tool(context)

@@ -51,9 +51,30 @@ steps:
     any further correction. Use an empty middle string if there is no middle
     name. Retain a nickname only if volunteered; do not ask for one.
   record_service_area: >-
-    Ask which Virginia city or county the legal incident happened in, then call
-    record_service_area. If the tool suggests a location, ask the caller to confirm
-    that location and resubmit it. Do not guess a city/county distinction.
+    Ask what city or county the legal issue happened in. Only the incident location
+    matters; ignore the caller's home, mailing address, and any other mentioned places.
+    Call record_service_area with just the incident locality as the caller supplied it,
+    keeping "City"/"County" (or Spanish "ciudad de"/"condado de") and any Virginia
+    suffix whenever the caller states them. Copy the locality words literally, even if
+    they look misspelled or sound like a familiar name: “Prince Ed Word County” stays
+    "Prince Ed Word County" until the caller corrects it. Do not pass a whole sentence,
+    add City/County, infer a county from a town, or invent a state.
+    For an incident explicitly outside Virginia, pass ONLY the incident state or D.C.
+    in English or as a postal abbreviation. Omit the city, even when the caller gives
+    both. For example, “Ocurrió en Raleigh, Carolina del Norte” becomes
+    record_service_area(location="North Carolina"), not "Raleigh, North Carolina".
+    If the caller only gives their residence, or it is unclear where the incident
+    happened, ask where it happened without calling the tool.
+
+    For a tool suggestion, ask the caller to confirm it as the incident location and
+    wait. Pass location="yes" only for an explicit confirmation without a correction;
+    if corrected, pass the corrected location instead. For ambiguity, ask which named
+    option is correct and pass the one the caller identifies. A bare yes does not choose.
+    If the tool cannot match the location, ask for the county if they gave a town, or
+    ask them to repeat or spell the locality if it was unclear. Submit their reply even
+    if they repeat the same name; the tool decides when to stop asking. If they explicitly
+    don't know, pass an empty location rather than inventing one or repeating a guess.
+    Call the tool at most once for each caller turn.
   record_domestic_violence: >-
     Ask whether the caller has experienced domestic violence, including threats,
     yelling, controlling behavior, throwing things, or physical harm. Record yes or no.
@@ -123,7 +144,8 @@ steps:
     If no, offer spoken or texted referral information and use send_over_limit_referral_and_end.
   service_area_unserved: >-
     Explain that we do not serve the incident location. Ask whether referral information
-    should be spoken or texted, then use send_service_area_referral_and_end.
+    should be spoken or texted, then use send_general_referral_and_end.
   service_area_unresolved: >-
-    Explain that the location could not be resolved. Offer spoken or texted referral
-    information, then use send_general_referral_and_end.
+    Explain that you couldn't confirm whether the incident location is covered. Do not
+    say it is out of area, that the caller is ineligible, or that someone will review it.
+    Offer spoken or texted resources, then use send_general_referral_and_end.

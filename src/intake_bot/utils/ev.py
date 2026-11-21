@@ -61,7 +61,7 @@ def get_deepgram_tts_voice() -> str:
 # AWS Bedrock Mantle
 # --------------------------------------------------------------------
 
-DEFAULT_BEDROCK_REGION = "us-east-1"
+DEFAULT_BEDROCK_REGION = "us-east-2"
 DEFAULT_BEDROCK_PROJECT_ID = "default"
 
 

@@ -68,15 +68,14 @@ flowchart TD
 
     location -- Exact match served --> case_type
     location -- Suggested --> location_confirm{Confirm?}
-    location_confirm -- Yes --> case_type
-    location_confirm -- No --> location
-    location -- Ambiguous --> location_pick{Pick from ≤2}
-    location_pick -- Selected --> case_type
-    location_pick -- Neither --> location
-    location -- Unserved/out-of-state --> referral_general
-    location -- Unknown --> location_retry{≤2 retries}
-    location_retry -- Retry --> location
-    location_retry -- Exhausted --> referral_general
+    location_confirm -- Yes, covered --> case_type
+    location_confirm -- Yes, out of state --> referral_general
+    location_confirm -- No or correction --> location
+    location -- Ambiguous --> location_pick{Which city or county?}
+    location_pick -- Named choice --> location
+    location -- Unresolved --> location_retry{Second unresolved attempt?}
+    location_retry -- No, clarify --> location
+    location_retry -- Yes, offer resources without denying coverage --> referral_general
 
     case_type -- Matched or Review Required --> adverse_parties
     case_type -- Needs Clarification (max 1) --> case_desc_clarify
@@ -204,10 +203,10 @@ uv run python client/python/text_client.py --script standard_english --caller-mo
 - Use **fixed, question-checked caller replies** (`scripts/evaluate_all_llm_checkpoints.py` + `client/python/*_checkpoints.yml`) for debugging Gemma 4 as the intake bot and for pass/fail regression tests. Answer only an expected question, fail on unexpected questions, and check saved intake state.
 - Use **`openai.gpt-oss-20b` as the only automated caller model** for exploratory or dynamic tests (`--caller-model openai.gpt-oss-20b`). Keep the caller separate from the Gemma bot (on Mantle, GPT-OSS uses `/v1` while Gemma 4 uses `/openai/v1`, which `text_client.py` configures separately by default). Treat dynamic runs as exploratory, not as regression gates. Keep traces with caller information local.
 
-Run checkpoint evaluations:
+Run checkpoint evaluations (loads `.env` by default, or set `INTAKE_BOT_ENV_FILE` to override):
 
 ```bash
-INTAKE_BOT_ENV_FILE=<external-local-env> uv run python scripts/evaluate_all_llm_checkpoints.py \
+uv run python scripts/evaluate_all_llm_checkpoints.py \
   --repeats 3 --output logs/intake-checkpoints/results.json
 uv run python scripts/summarize_all_llm_run.py logs/intake-checkpoints
 ```
@@ -227,14 +226,14 @@ Compare streamed `google.gemma-4-26b-a4b` latency, TTFT, pass rate, and token us
 
 ```bash
 # Dry-run plan preview (no credentials or network)
-uv run python -m scripts.benchmark_mantle_gemma --region us-east-1 --smoke --dry-run
+uv run python -m scripts.benchmark_mantle_gemma --region us-east-2 --smoke --dry-run
 
 # Smoke check (8 requests)
-uv run python -m scripts.benchmark_mantle_gemma --region us-east-1 \
+uv run python -m scripts.benchmark_mantle_gemma --region us-east-2 \
   --smoke --output logs/mantle_gemma_smoke.json
 
 # Full evaluation (156 requests across 2 tiers x 26 cases x 3 runs)
-uv run python -m scripts.benchmark_mantle_gemma --region us-east-1 \
+uv run python -m scripts.benchmark_mantle_gemma --region us-east-2 \
   --runs 3 --output logs/mantle_gemma_eval.json
 ```
 
