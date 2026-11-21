@@ -4,16 +4,19 @@ import inspect
 import json
 import re
 import uuid
-from collections.abc import Awaitable, Callable
-from contextlib import ExitStack
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, ClassVar, cast
+from urllib.parse import urlsplit
 
 import aiofiles
 from loguru import logger
 from openai import (
     APIConnectionError,
     APITimeoutError,
+    AsyncOpenAI,
 )
 from openai import (
     APIError as OpenAIAPIError,
@@ -25,6 +28,7 @@ from pipecat.flows import ActionConfig, ContextStrategy, FlowManager, NodeConfig
 from pipecat.frames.frames import (
     EndFrame,
     Frame,
+    FunctionCallResultProperties,
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
     LLMTextFrame,
@@ -49,7 +53,7 @@ from pipecat.services.azure.llm import AzureLLMService
 from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
 from pipecat.services.deepgram.flux.tts import DeepgramFluxTTSService
 from pipecat.services.deepgram.tts import DeepgramTTSService
-from pipecat.services.llm_service import FunctionCallFromLLM
+from pipecat.services.llm_service import FunctionCallFromLLM, FunctionCallParams
 from pipecat.services.openai.llm import OpenAILLMService
 from pipecat.transcriptions.language import Language
 from pipecat.transports.base_transport import BaseTransport
@@ -72,19 +76,32 @@ from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 from pydantic import ValidationError
 
+from intake_bot.all_llm_response import (
+    UnusableLLMResponseError,
+    parse_json_tool_markup,
+    validated_response_stream,
+)
 from intake_bot.models.legalserver import LegalServerOverall
+from intake_bot.nodes import case_type
 from intake_bot.nodes.nodes import (
     GUIDED_INTAKE_STATE_KEY,
+    NodeDependencies,
     caller_ended_conversation,
     end_conversation,
     node_start,
+    sms_service,
 )
 from intake_bot.nodes.utils import save_state_to_json
+from intake_bot.nodes.validator import IntakeValidator
 
 # PIPECAT_TOOL_STREAM_WORKAROUND TODO(remove): see the module's deletion checklist.
 from intake_bot.pipecat_tool_stream_workaround import (
     UnsupportedToolStreamError,
     normalize_tool_stream,
+)
+from intake_bot.services.gemma_classifier import (
+    GemmaCaseClassifier,
+    OpenAIClassifierChat,
 )
 from intake_bot.services.legalserver import save_intake_legalserver
 from intake_bot.telemetry import TelemetryRecorder
@@ -152,6 +169,8 @@ class StateContextFlowManager(FlowManager):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
+        if isinstance(self._llm, AllLLMService):
+            self._llm_prompt_profile = "all_llm"
 
         def with_flow_manager(
             handler: Callable[[dict], Awaitable[None]],
@@ -169,7 +188,95 @@ class StateContextFlowManager(FlowManager):
             if len(inspect.signature(handler).parameters) == 1:
                 self.register_action(action_type, with_flow_manager(handler))
 
+    @property
+    def _uses_gemma_classifier(self) -> bool:
+        return self._node_dependencies is not None and isinstance(
+            getattr(self._node_dependencies.validator, "classifier", None),
+            GemmaCaseClassifier,
+        )
+
+    async def _create_transition_func(self, name, handler):
+        transition = await super()._create_transition_func(name, handler)
+        if self._uses_gemma_classifier and name in case_type.CASE_TOOL_NODES:
+            original_transition = transition
+
+            async def with_caller_text(params: FunctionCallParams) -> None:
+                # Never trust a tool argument to supply the transcript. Each new
+                # tool dispatch must be backed by a fresh caller message on its node.
+                source = next(
+                    (
+                        msg
+                        for msg in reversed(params.context.get_messages())
+                        if isinstance(msg, dict) and msg.get("role") == "user"
+                    ),
+                    None,
+                )
+                text = source.get("content") if source is not None else None
+                if (
+                    self.current_node not in case_type.CASE_TOOL_NODES[name]
+                    or source is getattr(self, "_last_case_type_source", None)
+                    or not isinstance(text, str)
+                    or not text.strip()
+                    or PhoneLLMService._is_task_message(text)
+                    or text.startswith("Confirmed intake facts and current draft.")
+                ):
+                    await params.result_callback(
+                        {"status": "ignored"},
+                        properties=FunctionCallResultProperties(
+                            run_llm=False,
+                            on_context_updated=self._check_and_execute_transition,
+                        ),
+                    )
+                    return
+                self._last_case_type_source = source
+                await original_transition(
+                    replace(params, arguments={**params.arguments, "caller_text": text})
+                )
+
+            transition = with_caller_text
+        if self._llm_prompt_profile != "all_llm":
+            return transition
+
+        async def grouped_transition(params: FunctionCallParams) -> None:
+            async def grouped_result(result, *, properties=None):
+                properties = properties or FunctionCallResultProperties()
+                # Flows 1.16 forces run_llm=True for every stay-on-node result.
+                # Serial sibling calls may not be in-progress yet, so native
+                # grouping alone cannot coalesce them. Only the batch's final
+                # result requests continuation; a pending edge owns the next run.
+                last = getattr(params.llm, "_intake_tool_batch_last", {}).pop(
+                    params.tool_call_id, True
+                )
+                if properties.run_llm is not False:
+                    properties = replace(
+                        properties, run_llm=last and not self._pending_transition
+                    )
+                properties = replace(
+                    properties, on_context_updated=self._check_and_execute_transition
+                )
+                await params.result_callback(result, properties=properties)
+
+            await transition(replace(params, result_callback=grouped_result))
+
+        return grouped_transition
+
     async def _set_node(self, node_id: str, node_config: NodeConfig) -> None:
+        if self._llm_prompt_profile == "all_llm":
+            from intake_bot.all_llm_flow import prepare_node
+
+            node_config = prepare_node(node_config, self.state)
+            if isinstance(self._llm, AllLLMService):
+                self._llm._intake_language = self.state.get("language", {}).get(
+                    "language", "English"
+                )
+        if self._uses_gemma_classifier:
+            self.state["_case_classifier_development"] = True
+            cast(Any, self._llm)._case_classifier_development = True
+            if node_id == case_type.ISSUE_NODE:
+                language = self.state.get("language", {}).get("language", "English")
+                node_config = case_type.initial_node(node_config, language)
+            elif node_id == "record_adverse_parties":
+                node_config = case_type.with_correction_tool(node_config)
         if self._flow_context_ready_event is not None:
             self._flow_context_ready_event.clear()
 
@@ -248,6 +355,10 @@ class StateContextFlowManager(FlowManager):
         return value
 
     def _build_state_context_message(self) -> dict | None:
+        if self._llm_prompt_profile == "all_llm":
+            from intake_bot.all_llm_flow import context_message
+
+            return context_message(self.state)
         trimmed_state = {}
         for key, value in self.state.items():
             if key in self._STATE_CONTEXT_EXCLUDED_TOP_LEVEL_KEYS:
@@ -255,6 +366,12 @@ class StateContextFlowManager(FlowManager):
             if isinstance(key, str) and key.startswith("_"):
                 continue
 
+            if (
+                key == "case_type"
+                and self._uses_gemma_classifier
+                and isinstance(value, dict)
+            ):
+                value = {"case_description": value.get("case_description")}
             trimmed_value = self._trim_state_context_value(value)
             if trimmed_value in (None, "", [], {}):
                 continue
@@ -322,13 +439,34 @@ class StateContextFlowManager(FlowManager):
         update_config = strategy or self._context_strategy
         effective_task_messages = list(task_messages)
 
-        if (
-            self._current_node is not None
-            and update_config.strategy == ContextStrategy.RESET
+        case_question = self._uses_gemma_classifier and any(
+            message.get("content", "").startswith(case_type.TASK_MARKER)
+            for message in effective_task_messages
+            if isinstance(message, dict)
+        )
+        if not case_question and (
+            self._llm_prompt_profile == "all_llm"
+            or (
+                self._current_node is not None
+                and update_config.strategy == ContextStrategy.RESET
+            )
         ):
             state_context_message = self._build_state_context_message()
             if state_context_message is not None:
                 effective_task_messages.insert(0, state_context_message)
+
+        if self._llm_prompt_profile == "all_llm" and effective_task_messages:
+            # Local chat templates handle one explicit current task more reliably
+            # than several developer messages without a user turn after RESET.
+            effective_task_messages = [
+                {
+                    "role": "user",
+                    "content": "\n\n".join(
+                        message.get("content", "")
+                        for message in effective_task_messages
+                    ),
+                }
+            ]
 
         if getattr(self, "_llm_prompt_profile", None) == "phone_llm":
             advertised_functions = getattr(functions, "standard_tools", None)
@@ -658,6 +796,218 @@ def build_context_aggregator(
     )
 
 
+@dataclass(frozen=True)
+class _IntakeChatTarget:
+    model: str
+    base_url: str
+    api_key: str = field(repr=False)
+    disable_thinking: bool
+
+
+def _app_owned_case_tool(llm, context: LLMContext) -> str | None:
+    if not getattr(llm, "_case_classifier_development", False):
+        return None
+    tools = PhoneLLMService._tools_by_name(context)
+    for name in (case_type.ANSWER_TOOL, case_type.ISSUE_TOOL):
+        if name in tools:
+            return name
+    return None
+
+
+async def _dispatch_case_turn(llm, context: LLMContext, tool_name: str) -> None:
+    await llm.run_function_calls(
+        [
+            FunctionCallFromLLM(
+                context=context,
+                tool_call_id=f"case-turn-{uuid.uuid4().hex[:8]}",
+                function_name=tool_name,
+                arguments={},
+            )
+        ]
+    )
+
+
+class AllLLMService(OpenAILLMService):
+    """OpenAI-compatible intake service with no deterministic question/extraction gate.
+
+    This keeps only the provider-compatibility behaviour needed to stream tool calls
+    safely (normalization, metadata logging, markup sanitizing, and markup recovery).
+    All intake questions and answers are left to the model and the Flows prompt set.
+    """
+
+    _markup_context: LLMContext | None = None
+    _markup_buffer: str = ""
+    _telemetry: Any = None
+    _intake_language: str = "English"
+    _intake_chat_target: _IntakeChatTarget | None = None
+    _response_dispatched: bool = False
+
+    def __init__(self, **kwargs: Any) -> None:
+        kwargs.setdefault("run_in_parallel", False)
+        super().__init__(**kwargs)
+        self._tool_markup_sanitizer = ToolMarkupSanitizer()
+        self._intake_tool_batch_last: dict[str, bool] = {}
+        self.uncommitted_response_text = ""
+        self.rejected_response_text = ""
+
+    def reset_response_diagnostics(self) -> None:
+        self.uncommitted_response_text = ""
+        self.rejected_response_text = ""
+
+    def _observe_response_text(self, text: str) -> None:
+        self.uncommitted_response_text += text
+
+    async def run_function_calls(self, function_calls) -> None:
+        calls = list(function_calls)
+        self._response_dispatched = bool(calls)
+        for index, call in enumerate(calls):
+            self._intake_tool_batch_last[call.tool_call_id] = index == len(calls) - 1
+        await super().run_function_calls(calls)
+
+    async def push_frame(
+        self, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM
+    ) -> None:
+        if direction == FrameDirection.DOWNSTREAM:
+            if isinstance(frame, LLMFullResponseStartFrame):
+                self._tool_markup_sanitizer = ToolMarkupSanitizer()
+            sanitizer = self._tool_markup_sanitizer
+            if isinstance(frame, LLMTextFrame):
+                frame.text = sanitizer.feed(frame.text)
+                if not frame.text:
+                    return
+            elif isinstance(frame, LLMFullResponseEndFrame):
+                remaining = sanitizer.feed("", final=True)
+                if remaining:
+                    await super().push_frame(LLMTextFrame(remaining), direction)
+        await super().push_frame(frame, direction)
+
+    async def _push_llm_text(self, text: str) -> None:
+        if self._markup_context is None:
+            await super()._push_llm_text(text)
+            return
+        # Keep prose until markup, too, has been validated. A failed attempt
+        # cannot retract text already spoken to the caller.
+        self._markup_buffer += text
+
+    async def get_chat_completions(self, context: LLMContext) -> Any:
+        stream = await super().get_chat_completions(context)
+        return validated_response_stream(
+            log_llm_response(
+                stream,
+                call_id=(
+                    self._telemetry.call_id if self._telemetry is not None else ""
+                ),
+                model=str(self._settings.model),
+            ),
+            observe_text=self._observe_response_text,
+        )
+
+    async def _process_context(self, context: LLMContext) -> None:
+        await self._process_context_with_markup_fallback(context)
+
+    async def _process_context_with_markup_fallback(self, context: LLMContext) -> None:
+        """Retry a rejected inference once with the same facts, never repaired arguments."""
+        code = "unusable_response"
+        for attempt in range(2):
+            self._response_dispatched = False
+            self.uncommitted_response_text = ""
+            try:
+                await self._process_response_attempt(context)
+                self.uncommitted_response_text = ""
+                return
+            except (
+                UnsupportedToolStreamError,
+                UnusableLLMResponseError,
+                OpenAIAPIError,
+            ) as error:
+                code = (
+                    str(error)
+                    if isinstance(
+                        error, (UnsupportedToolStreamError, UnusableLLMResponseError)
+                    )
+                    else type(error).__name__
+                )
+                if self.uncommitted_response_text:
+                    self.rejected_response_text = self.uncommitted_response_text
+                logger.warning(
+                    "AllLLM response rejected: attempt={} reason={}", attempt + 1, code
+                )
+                if self._telemetry is not None:
+                    self._telemetry.record_fallback("llm_response_rejected")
+                case_tool = _app_owned_case_tool(self, context)
+                if case_tool:
+                    if not self._response_dispatched:
+                        await _dispatch_case_turn(self, context, case_tool)
+                    return
+                # Never replay a batch that may already have produced effects.
+                # Permanent provider errors (e.g. auth) are not repaired by retry.
+                status = getattr(error, "status_code", None)
+                if self._response_dispatched or (
+                    status is not None and status < 500 and status != 429
+                ):
+                    break
+                if isinstance(error, OpenAIAPIError) and attempt == 0:
+                    await asyncio.sleep(0.05)
+        message = (
+            "Lo siento, tengo un problema técnico al procesar la respuesta. Por favor, inténtelo de nuevo en un momento."
+            if self._intake_language == "Spanish"
+            else "I'm sorry, I'm having a technical problem processing the response. Please try again in a moment."
+        )
+        await self.push_error(
+            error_msg=f"LLM response failed after bounded recovery: {code}"
+        )
+        await super()._push_llm_text(message)
+
+    async def _process_response_attempt(self, context: LLMContext) -> None:
+        case_tool = _app_owned_case_tool(self, context)
+        self._markup_context = context
+        self._markup_buffer = ""
+        try:
+            logger.info(
+                "Conversational LLM request: call_id={} model={}",
+                self._telemetry.call_id if self._telemetry is not None else "",
+                self._settings.model,
+            )
+            await super()._process_context(context)
+        finally:
+            buffer = self._markup_buffer
+            self._markup_context = None
+            self._markup_buffer = ""
+
+        if case_tool and self._response_dispatched:
+            return  # The interaction layer owns the only spoken question here.
+        if not buffer or (start := find_tool_markup_start(buffer, final=True)) is None:
+            if case_tool:
+                await _dispatch_case_turn(self, context, case_tool)
+            elif buffer:
+                await super()._push_llm_text(buffer)
+            return
+        if self._response_dispatched:
+            raise UnusableLLMResponseError("mixed_native_and_markup")
+        parsed = parse_json_tool_markup(buffer[start:])
+        if parsed is not None:
+            name, arguments = parsed
+            if name in PhoneLLMService._tools_by_name(context):
+                if start and not case_tool:
+                    await super()._push_llm_text(buffer[:start])
+                logger.info("AllLLM recovered unparsed tool-call markup for {}", name)
+                await self.run_function_calls(
+                    [
+                        FunctionCallFromLLM(
+                            context=context,
+                            tool_call_id=f"all-llm-markup-{uuid.uuid4().hex[:8]}",
+                            function_name=name,
+                            arguments=arguments,
+                        )
+                    ]
+                )
+                return
+        if case_tool:
+            await _dispatch_case_turn(self, context, case_tool)
+            return
+        raise UnusableLLMResponseError("unparseable_tool_markup")
+
+
 class PhoneLLMService(OpenAILLMService):
     """OpenAI-compatible PhoneLLM service with a deterministic language gate.
 
@@ -665,6 +1015,9 @@ class PhoneLLMService(OpenAILLMService):
     for the first finite-choice question. Handle that one choice locally and
     leave the rest of the intake flow on PhoneLLM.
     """
+
+    _intake_chat_target: _IntakeChatTarget | None = None
+    _markup_case_tool: str | None = None
 
     def __init__(self, **kwargs: Any) -> None:
         # Intake handlers mutate shared draft state (for example several income
@@ -3137,6 +3490,8 @@ class PhoneLLMService(OpenAILLMService):
             return "record_service_area", {"location": user_content.strip()}
 
         if "record_case_type" in tools:
+            if _app_owned_case_tool(self, context) == case_type.ISSUE_TOOL:
+                return case_type.ISSUE_TOOL, {}
             return "record_case_type", {
                 "case_description": self._case_description_value(context, user_content)
             }
@@ -3442,6 +3797,12 @@ class PhoneLLMService(OpenAILLMService):
                     await super().push_frame(LLMTextFrame(remaining), direction)
         await super().push_frame(frame, direction)
 
+    async def run_function_calls(self, function_calls) -> None:
+        calls = list(function_calls)
+        if calls:
+            self._phone_case_dispatched = True
+        await super().run_function_calls(calls)
+
     async def _push_llm_text(self, text: str) -> None:
         """Stream text, but hold back unparsed tool-call markup.
 
@@ -3452,6 +3813,9 @@ class PhoneLLMService(OpenAILLMService):
         """
         if self._markup_context is None:
             await super()._push_llm_text(text)
+            return
+        if self._markup_case_tool:
+            self._markup_buffer += text
             return
         text = self._markup_buffer + text
         self._markup_buffer = ""
@@ -3477,6 +3841,8 @@ class PhoneLLMService(OpenAILLMService):
 
     async def _process_context_with_markup_fallback(self, context: LLMContext) -> None:
         """Run inference and recover tool calls that arrived as text markup."""
+        case_tool = self._markup_case_tool = _app_owned_case_tool(self, context)
+        self._phone_case_dispatched = False
         self._markup_context = context
         self._markup_buffer = ""
         try:
@@ -3497,21 +3863,37 @@ class PhoneLLMService(OpenAILLMService):
                 error.response_id,
                 error,
             )
-            repair = self._opening_prompt(context) or self._DID_NOT_CATCH_PROMPT
-            await super()._push_llm_text(repair)
+            if case_tool:
+                if not self._phone_case_dispatched:
+                    await _dispatch_case_turn(self, context, case_tool)
+            else:
+                repair = self._opening_prompt(context) or self._DID_NOT_CATCH_PROMPT
+                await super()._push_llm_text(repair)
+            return
+        except OpenAIAPIError:
+            if not case_tool:
+                raise
+            if not self._phone_case_dispatched:
+                await _dispatch_case_turn(self, context, case_tool)
             return
         finally:
             buffer = self._markup_buffer
             self._markup_context = None
             self._markup_buffer = ""
+            self._markup_case_tool = None
 
-        if not buffer:
+        if case_tool and self._phone_case_dispatched:
             return
-        if find_tool_markup_start(buffer, final=True) is None:
-            await super()._push_llm_text(buffer)
+        if not buffer or (start := find_tool_markup_start(buffer, final=True)) is None:
+            if case_tool:
+                await _dispatch_case_turn(self, context, case_tool)
+            elif buffer:
+                await super()._push_llm_text(buffer)
             return
 
-        parsed = self._parse_streamed_tool_call(buffer, context)
+        parsed = self._parse_streamed_tool_call(
+            buffer[start:] if case_tool else buffer, context
+        )
         if parsed is not None:
             name, arguments = parsed
             active_tools = set(self._tools_by_name(context)) | set(
@@ -3531,6 +3913,9 @@ class PhoneLLMService(OpenAILLMService):
                 )
                 return
 
+        if case_tool:
+            await _dispatch_case_turn(self, context, case_tool)
+            return
         logger.warning(
             "PhoneLLM emitted unparseable tool-call markup; requesting a repeat"
         )
@@ -4162,16 +4547,75 @@ class PhoneLLMService(OpenAILLMService):
         )
 
 
+_CLASSIFIER_CAPACITY = asyncio.Semaphore(4)
+
+
+@asynccontextmanager
+async def open_development_classifier(
+    llm, *, stubbed: bool = False
+) -> AsyncGenerator[GemmaCaseClassifier | None]:
+    """Own a dedicated classifier client on the effective conversational target."""
+    mode = get_ev("INTAKE_CASE_CLASSIFIER", "legacy").strip().lower()
+    if mode == "legacy" or stubbed:
+        yield None
+        return
+    if mode != "gemma4-dev":
+        raise ValueError("INTAKE_CASE_CLASSIFIER must be legacy or gemma4-dev")
+    target = getattr(llm, "_intake_chat_target", None)
+    if (
+        not isinstance(target, _IntakeChatTarget)
+        or "gemma-4" not in target.model.lower()
+    ):
+        raise ValueError(
+            "gemma4-dev requires an OpenAI-compatible Gemma 4 conversational target"
+        )
+    endpoint = urlsplit(target.base_url)
+    if endpoint.scheme not in {"http", "https"} or not endpoint.hostname:
+        raise ValueError("gemma4-dev requires a valid conversational endpoint")
+    if (
+        endpoint.hostname.startswith("bedrock-mantle.")
+        and endpoint.path.rstrip("/") != "/openai/v1"
+    ):
+        raise ValueError(
+            "Gemma 4 on Bedrock Mantle requires the regional /openai/v1 route"
+        )
+    async with AsyncOpenAI(
+        api_key=target.api_key, base_url=target.base_url, max_retries=0
+    ) as client:
+        yield GemmaCaseClassifier(
+            OpenAIClassifierChat(
+                client,
+                target.model,
+                capacity=_CLASSIFIER_CAPACITY,
+                disable_thinking=target.disable_thinking,
+            )
+        )
+
+
 def _build_conversational_llm(model: str | None = None) -> Any:
     provider = get_ev("CONVERSATIONAL_LLM_PROVIDER", "phonellm").strip().lower()
     if provider in {"phonellm", "omlx", "openai-compatible"}:
-        return PhoneLLMService(
-            api_key=get_ev("OPENAI_COMPATIBLE_API_KEY")
-            or get_ev("OMLX_API_KEY", "sk-no-key-required"),
-            base_url=get_ev("OPENAI_COMPATIBLE_BASE_URL")
-            or get_ev("OMLX_BASE_URL", "http://127.0.0.1:8000/v1"),
-            settings=_build_openai_compatible_settings(model=model),
+        service_type = (
+            AllLLMService
+            if get_ev("CONVERSATIONAL_LLM_MODE", "deterministic").strip().lower()
+            in {"all_llm", "all-llm", "llm"}
+            else PhoneLLMService
         )
+        api_key = get_ev("OPENAI_COMPATIBLE_API_KEY") or get_ev(
+            "OMLX_API_KEY", "sk-no-key-required"
+        )
+        base_url = get_ev("OPENAI_COMPATIBLE_BASE_URL") or get_ev(
+            "OMLX_BASE_URL", "http://127.0.0.1:8000/v1"
+        )
+        settings = _build_openai_compatible_settings(model=model)
+        llm = service_type(api_key=api_key, base_url=base_url, settings=settings)
+        llm._intake_chat_target = _IntakeChatTarget(
+            model=cast(str, settings.model),
+            base_url=base_url,
+            api_key=api_key,
+            disable_thinking=bool(settings.extra.get("extra_body")),
+        )
+        return llm
     if provider == "azure":
         return AzureLLMService(
             api_key=require_ev("AZURE_API_KEY"),
@@ -4242,7 +4686,7 @@ async def run_bot(
     Local WebSocket sessions opt into cancellation on disconnect because there
     is no peer left to consume queued output. Other transports keep draining.
     """
-    with ExitStack() as exit_stack:
+    async with AsyncExitStack() as exit_stack:
         exit_stack.enter_context(call_logging_context(call_id))
 
         if caller_phone_number:
@@ -4272,6 +4716,9 @@ async def run_bot(
         spanish_tts_voice = get_deepgram_tts_voices(Language.ES)
 
         llm = _build_conversational_llm()
+        classifier = await exit_stack.enter_async_context(
+            open_development_classifier(llm)
+        )
 
         english_tts = DeepgramFluxTTSService(
             api_key=deepgram_api_key,
@@ -4381,6 +4828,11 @@ async def run_bot(
         flow_manager._flow_context_ready_event = flow_context_ready_event
         cast(Any, llm)._flow_context_ready_event = flow_context_ready_event
 
+        if classifier is not None:
+            flow_manager._node_dependencies = NodeDependencies(
+                IntakeValidator(classifier), sms_service
+            )
+            flow_manager.state["_case_classifier_development"] = True
         flow_manager.state["call_id"] = call_id
         flow_manager.state["phone"] = caller_phone_number
         flow_manager.state["_user_turn_started_count"] = 0
@@ -4397,7 +4849,7 @@ async def run_bot(
             call_id=call_id, provider=llm_provider, model=llm_model
         )
         flow_manager._telemetry = telemetry
-        if isinstance(llm, PhoneLLMService):
+        if isinstance(llm, (PhoneLLMService, AllLLMService)):
             llm._telemetry = telemetry
         if guided_intake is not None:
             flow_manager.state[GUIDED_INTAKE_STATE_KEY] = guided_intake

@@ -14,6 +14,7 @@ from pipecat.flows import (
     FlowManager,
     NodeConfig,
 )
+from pipecat.flows.types import FlowArgs, FlowsFunctionSchema
 from pipecat.frames.frames import (
     ManuallySwitchServiceFrame,
     STTUpdateSettingsFrame,
@@ -43,6 +44,7 @@ from intake_bot.guided_income import (
     to_income_listing,
     unmark_no_income,
 )
+from intake_bot.models.classifier import ClassificationResponse
 from intake_bot.models.intake_flow_result import (
     AddressResult,
     AdversePartiesResult,
@@ -71,8 +73,10 @@ from intake_bot.models.validator import (
     CallerName,
     CallerNames,
     HouseholdIncome,
+    HouseholdMember,
     HouseholdMembers,
     IncomeDetail,
+    NameTypeValue,
     PhoneTypeCaller,
 )
 from intake_bot.nodes.utils import (
@@ -83,7 +87,7 @@ from intake_bot.nodes.utils import (
     status_helper,
 )
 from intake_bot.nodes.validator import IntakeValidator
-from intake_bot.people import PeopleRegistry, PersonRecord
+from intake_bot.people import PeopleRegistry, PersonRecord, household_income_key
 from intake_bot.services.dialpad import (
     REFERRAL,
     SMS,
@@ -250,6 +254,16 @@ def _normalize_known_household_members(
     for member in known_members:
         if not isinstance(member, dict):
             return None, "Each known household member must be an object."
+        if member.get("name_status") is not None:
+            try:
+                unnamed = HouseholdMember.model_validate(member)
+            except ValidationError:
+                return (
+                    None,
+                    "An unnamed member needs an explicit unknown/declined name status, stable member_id and relationship, not a placeholder name.",
+                )
+            normalized.append(unnamed.model_dump(exclude_none=True, mode="json"))
+            continue
         name = member.get("name")
         if not isinstance(name, str) or not name.strip():
             return None, "Each known household member must include a name."
@@ -321,6 +335,19 @@ def _people_registry(flow_manager: FlowManager) -> PeopleRegistry:
 
 def _store_people_registry(flow_manager: FlowManager, registry: PeopleRegistry) -> None:
     flow_manager.state[PeopleRegistry.STATE_KEY] = registry.to_state()
+    unresolved = [
+        {
+            "member_id": record.id,
+            "name_status": record.name_status,
+            "relationship": record.relationship,
+        }
+        for record in registry.household_member_records()
+        if record.name_status is not None
+    ]
+    if unresolved:
+        flow_manager.state["household_identity_review"] = unresolved
+    else:
+        flow_manager.state.pop("household_identity_review", None)
 
 
 def _register_household_roster(
@@ -334,6 +361,8 @@ def _register_household_roster(
             relationship=member.get("relationship"),
             is_caller=member.get("is_caller") is True,
             adverse_party_name=member.get("adverse_party_name"),
+            member_id=member.get("member_id"),
+            name_status=member.get("name_status"),
         )
     registry.register_household_member(
         name=_caller_full_name(flow_manager) or "Caller",
@@ -1090,11 +1119,82 @@ def node_record_date_of_birth() -> NodeConfig:
 
 
 def node_record_names() -> NodeConfig:
-    return _build_step_node("record_names", [record_names])
+    async def record(args: FlowArgs, flow_manager: FlowManager):
+        return await record_names(flow_manager, args["names"])
+
+    return _build_step_node(
+        "record_names",
+        [
+            FlowsFunctionSchema(
+                name="record_names",
+                description="Record only additional names, or an empty list if none.",
+                required=["names"],
+                properties={
+                    "names": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "first": {"type": "string"},
+                                "middle": {"type": "string"},
+                                "last": {"type": "string"},
+                                "suffix": {"type": "string"},
+                                "type": {
+                                    "type": "string",
+                                    "enum": [value.value for value in NameTypeValue],
+                                },
+                            },
+                            "required": ["first", "last", "type"],
+                            "additionalProperties": False,
+                        },
+                    }
+                },
+                handler=record,
+            )
+        ],
+    )
 
 
 def node_record_address() -> NodeConfig:
-    return _build_step_node("record_address", [record_address])
+    required = ["street", "city", "state", "zip", "county"]
+
+    async def record(args: FlowArgs, flow_manager: FlowManager):
+        return await record_address(
+            flow_manager,
+            **{field: args.get(field, "") for field in required},
+            street_2=args.get("street_2"),
+        )
+
+    async def skip(args: FlowArgs, flow_manager: FlowManager):
+        return await skip_mailing_address(flow_manager, args.get("reason"))
+
+    return _build_step_node(
+        "record_address",
+        [
+            FlowsFunctionSchema(
+                name="record_address",
+                description="Save the full mailing address after the caller confirms it.",
+                properties={
+                    **{field: {"type": "string"} for field in required},
+                    "street_2": {
+                        "type": "string",
+                        "description": "Apartment, suite, or unit, if supplied.",
+                    },
+                },
+                required=required,
+                handler=record,
+            ),
+            FlowsFunctionSchema(
+                name="skip_mailing_address",
+                description="Only if the caller explicitly declines or says they have no mailing address.",
+                properties={
+                    "reason": {"type": "string", "enum": ["declined", "no_address"]}
+                },
+                required=["reason"],
+                handler=skip,
+            ),
+        ],
+    )
 
 
 def node_case_type_ineligible() -> NodeConfig:
@@ -1109,10 +1209,37 @@ def node_service_area_unresolved() -> NodeConfig:
     return _build_step_node("service_area_unresolved", [send_general_referral_and_end])
 
 
-def node_complete_intake(language: str = "English") -> NodeConfig:
+def node_complete_intake(
+    language: str = "English", *, requires_review: bool = False
+) -> NodeConfig:
     return _build_static_tts_node(
-        prompts.get_spoken_prompt("complete_intake_thanks", language),
+        prompts.get_spoken_prompt(
+            "complete_intake_review" if requires_review else "complete_intake_thanks",
+            language,
+        ),
         post_actions=[{"type": "end_conversation"}],
+    )
+
+
+def _intake_completion_node(flow_manager: FlowManager) -> NodeConfig:
+    case_type = flow_manager.state.get("case_type")
+    if flow_manager.state.get("_case_classifier_development") or (
+        isinstance(case_type, dict) and case_type.get("requires_review")
+    ):
+        return _build_static_tts_node(
+            prompts.get_spoken_prompt(
+                "complete_intake_case_review", _caller_language(flow_manager)
+            ),
+            post_actions=[{"type": "end_conversation"}],
+        )
+    requires_review = bool(
+        flow_manager.state.get("household_identity_review")
+        or flow_manager.state.get("income", {}).get("requires_review")
+    )
+    return NodeConfig(
+        node_complete_intake(
+            _caller_language(flow_manager), requires_review=requires_review
+        )
     )
 
 
@@ -1815,6 +1942,10 @@ async def record_case_type(
         case_description=case_description, language=language
     )
 
+    if not isinstance(case_response, ClassificationResponse):
+        raise TypeError(
+            "The Gemma case-type tool must use the bounded case-type interview"
+        )
     if case_response.follow_up_questions:
         follow_up_questions = [
             f"""Question: {item.question}"""
@@ -2273,6 +2404,24 @@ async def record_household_members(
                 None,
             )
 
+    registry = _people_registry(flow_manager)
+    for member in validated_members.root:
+        if member.member_id is not None:
+            record = registry.record_by_id(member.member_id)
+            if (
+                record is None
+                or record.name_status != member.name_status
+                or record.is_caller != member.is_caller
+                or (
+                    member.name
+                    and _normalize_person_name(record.display_name)
+                    != _normalize_person_name(member.name)
+                )
+            ):
+                return IntakeFlowResult(
+                    status=Status.ERROR,
+                    error="Use the stable identity and name status already recorded for each household member; do not invent or replace member IDs.",
+                ), None
     dv_matches = _dv_excluded_matches(
         flow_manager, [member.name for member in validated_members.root]
     )
@@ -2291,6 +2440,8 @@ async def record_household_members(
             relationship=member.relationship,
             is_caller=member.is_caller,
             adverse_party_name=member.adverse_party_name,
+            member_id=member.member_id,
+            name_status=member.name_status,
         )
     _store_people_registry(flow_manager, registry)
     return (
@@ -2304,6 +2455,7 @@ async def record_income(
     flow_manager: FlowManager,
     income: dict[str, dict[str, object]],
     essential_expenses: str = "",
+    unprovided_details: list[dict[str, str]] | None = None,
 ) -> tuple[IntakeFlowResult | None, NodeConfig | None]:
     try:
         normalized_member_list = _normalize_member_list_income(income)
@@ -2330,7 +2482,7 @@ async def record_income(
         )
         if members:
             expected_names = {
-                _normalize_person_name(member["name"])
+                _normalize_person_name(household_income_key(member))
                 for member in members
                 if isinstance(member, dict) and isinstance(member.get("name"), str)
             }
@@ -2393,15 +2545,21 @@ async def record_income(
         )
         return result, None
 
+    requires_review = any(
+        "Income Not Provided" in member.root
+        for member in income_validated.root.values()
+    )
     result = IncomeResult(
         status=Status.SUCCESS,
-        is_eligible=is_eligible,
+        is_eligible=None if requires_review else is_eligible,
+        requires_review=True if requires_review else None,
+        unprovided_details=unprovided_details if requires_review else None,
         monthly_amount=income_monthly,
         listing=income_validated,
         household_size=household_size,
         essential_expenses=essential_expenses or None,
     )
-    if is_eligible:
+    if is_eligible or requires_review:
         next_node = NodeConfig(
             node_assets_presence(_assets_presence_question())
             if guided_intake_enabled(flow_manager)
@@ -2475,9 +2633,7 @@ def _household_identity(
     registry = _people_registry(flow_manager)
     records = registry.household_member_records()
     if records:
-        return [
-            (record.id, record.display_name, record.is_caller) for record in records
-        ]
+        return [(record.id, record.income_key, record.is_caller) for record in records]
     return [
         (member["name"], member["name"], member.get("is_caller") is True)
         for member in (
@@ -3405,26 +3561,24 @@ async def record_address(
     zip: str = "",
     county: str = "",
 ) -> tuple[IntakeFlowResult | None, NodeConfig | None]:
-    if not any([street, city, state, zip, county]):
-        result = AddressResult(status=Status.SUCCESS, address=None)
-        next_node = NodeConfig(node_complete_intake(_caller_language(flow_manager)))
-        return result, next_node
-
     try:
-        normalized_state = {"virginia": "VA"}.get(
-            state.strip().casefold(), state.strip()
-        )
-        normalized_county = county.strip()
-        normalized_county = re.sub(
-            r"^(?:and\s+)?(?:the\s+)?county\s+as\s+",
-            "",
-            normalized_county,
-            flags=re.IGNORECASE,
-        )
-        if normalized_county.casefold().startswith("in "):
-            normalized_county = normalized_county[3:].strip()
-        if normalized_county.casefold().endswith(" county"):
-            normalized_county = normalized_county[:-7].strip()
+        normalized_state = state
+        if isinstance(state, str):
+            normalized_state = {"virginia": "VA"}.get(
+                state.strip().casefold(), state.strip()
+            )
+        normalized_county = county
+        if isinstance(county, str):
+            normalized_county = re.sub(
+                r"^(?:and\s+)?(?:the\s+)?county\s+as\s+",
+                "",
+                county.strip(),
+                flags=re.IGNORECASE,
+            )
+            if normalized_county.casefold().startswith("in "):
+                normalized_county = normalized_county[3:].strip()
+            if normalized_county.casefold().endswith(" county"):
+                normalized_county = normalized_county[:-7].strip()
         address_validated = Address.model_validate(
             {
                 "street": street,
@@ -3445,8 +3599,22 @@ async def record_address(
         return result, None
 
     result = AddressResult(status=Status.SUCCESS, address=address_validated)
-    next_node = NodeConfig(node_complete_intake(_caller_language(flow_manager)))
+    next_node = _intake_completion_node(flow_manager)
     return result, next_node
+
+
+@convert_and_log_result("address")
+async def skip_mailing_address(
+    flow_manager: FlowManager, reason: str | None
+) -> tuple[IntakeFlowResult, NodeConfig | None]:
+    if reason not in ("declined", "no_address"):
+        return IntakeFlowResult(
+            status=Status.ERROR,
+            error="Skip the mailing address only if the caller declined or has no address.",
+        ), None
+    return AddressResult(status=Status.SUCCESS, address=None), _intake_completion_node(
+        flow_manager
+    )
 
 
 ######################################################################

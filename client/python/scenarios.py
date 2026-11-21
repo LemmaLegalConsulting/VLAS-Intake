@@ -63,6 +63,9 @@ def build_caller_system_prompt(
             "- Respond with only the caller's next spoken reply.\n"
             "- Never repeat the assistant's question as your reply; answer it "
             "using the scenario facts.\n"
+            "- If the assistant only acknowledges, thanks you, or says it will "
+            "save/record something and does not ask a question, reply with a "
+            'brief "Okay." Do not ask the next intake question yourself.\n'
             "- If the scenario gives an exact response instruction for a "
             "question, follow that instruction exactly, even when the "
             "assistant's wording invites a shorter answer.\n"

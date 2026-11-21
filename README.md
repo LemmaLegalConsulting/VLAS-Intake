@@ -190,6 +190,205 @@ Local oMLX / PhoneLLM notes:
 - After the caller chooses Spanish, the bot narrows Flux STT language hints to Spanish and switches TTS to Aura 2 for the remainder of the call.
 - The classifier remains on Azure and defaults to `AZURE_LLM_MODEL` unless you set model-specific deployment overrides.
 
+### All-LLM intake and local text evaluation
+
+`CONVERSATIONAL_LLM_MODE=all_llm` selects model-owned conversation instead of
+PhoneLLM's deterministic question/extraction gate. With
+`CONVERSATIONAL_LLM_PROVIDER=openai-compatible` and `GUIDED_INTAKE_ENABLED=false`,
+it uses compact prompts and incremental, typed income, household, party, and asset
+recording tools. The model interprets answers and chooses questions and tools;
+handlers retain ordinary validation, persistence, and eligibility calculations.
+The initial bilingual language-selection announcement remains fixed infrastructure.
+
+A household member whose name is unknown or declined keeps a stable identity and
+remains in household counts and the income interview; no personal name is invented.
+Unresolved identity is flagged for review. Unknown/declined finances are not zero
+income: the recorded total is known income only, income eligibility remains
+undetermined, and the unresolved information is included in an `Intake Review`
+LegalServer note. The final message distinguishes this from completed intake.
+See [the household identity decision](docs/adr/0001-unnamed-household-members.md).
+
+Recording a whole member's explicitly unknown/declined finances also completes
+that member's coverage, without a separate model finish call. An unavailable
+amount for one source does not complete the source list. Withholding a name does
+not imply withholding finances. Gemma still interprets the caller and selects
+the recording operation; no caller-text extraction or forced question is used.
+
+Unavailable-information reasons replace the prior reason for the same member and
+source scope. Marking a source amount unavailable removes its superseded amount,
+not other sources. If a caller explicitly replaces whole-member unavailable
+finances with complete information, the model records the sources and uses
+`finish_income_member(finances_now_complete=true, no_income=false)` to resolve
+that status. One supplied amount alone does not clear a refusal, and unresolved
+source amounts cannot be cleared by this flag. The updated summary still requires
+confirmation.
+
+Separate jobs in the same income category use optional caller-provided
+`source_label` values on the existing income operations. Updates, retries,
+unavailable amounts, and removal target that source, not every job in its category.
+An operation without a label is rejected when several sources could match.
+The confirmed downstream listing combines same-period amounts by category;
+mixed periods use exact annual amounts before the existing monthly conversion.
+Gemma still identifies the sources; no caller-text extraction is added.
+
+During an active income interview, a caller's household correction can use
+`review_household(correction=...)`. The model edits an isolated household draft
+using the existing household tools and asks for the corrected roster/counts to be
+confirmed. Only successful household confirmation publishes those changes.
+Income is then reconciled by stable person ID: removed members' facts are dropped,
+unchanged members' facts are retained, and new members still need financial
+coverage. Any stale income assessment is invalidated, and the updated income
+summary requires a separate confirmation. Volunteered income facts are retained
+for Gemma to reuse; unknown names/finances and exclusions keep their existing rules.
+
+Income amount corrections replace the source atomically and require confirmation;
+a vague amount correction cannot remove the source. All-LLM responses are held
+until stream completion so empty, truncated, or malformed output is not spoken as
+a valid answer. Structural/transient failures get one additional inference attempt
+without changing caller facts or repairing semantic arguments. Exhaustion produces
+a language-correct technical response and an explicit text-turn error. Withheld
+partial model text is retained separately as `uncommitted_assistant_text`, not as
+caller-heard transcript. Buffering trades early-token TTS latency for validated
+output; production voice latency has not been evaluated by these text tests.
+
+#### Development Gemma 4 case classifier
+
+`INTAKE_CASE_CLASSIFIER=gemma4-dev` opts into the app-owned label-only case-type
+interview in either conversational mode. The default (`legacy`) is unchanged.
+Use synthetic callers only. The classifier uses the effective OpenAI-compatible
+Gemma 4 model, endpoint, and credentials (including `--bot-model` in the text
+client), but a separate nonstreaming client and clean context. For Bedrock
+Mantle, configure the regional `/openai/v1` endpoint. `--stub-case-type` still
+bypasses classification for text scenarios that do not score it.
+
+Only a deferral can trigger a question. The app speaks it verbatim and makes at
+most one follow-up classification per issue. Unresolved issues, provider failures,
+and potential scope exclusions stay uncoded and marked for review. No Gemma
+case-type outcome triggers an automatic denial. Development mode blocks **all**
+LegalServer submission; an offline `Incomplete Intake` payload is not a staffed
+review queue. No production configuration should opt in. Activation still
+requires a verified tenant review workflow, independent validation, voice and
+load testing (including interruption/privacy checks), and explicit approval.
+
+Run the offline classifier and scripted bilingual dispatch checks with:
+
+```sh
+uv run pytest -q tests/test_gemma_classifier.py tests/test_gemma_case_type_flow.py
+```
+
+#### Caller policy for Gemma 4 intake tests
+
+Use **fixed, question-checked caller replies** for debugging Gemma 4 as the intake
+bot and for pass/fail regression tests. Answer only an expected question, allow
+harmless rewording and explicit optional follow-ups, and fail on an unexpected
+question rather than advancing the script or inventing an answer. Check the saved
+intake state, not just whether the conversation ended. For full-call tests that
+exclude the legal-category decision, stub it and omit it from scoring.
+
+Use **`openai.gpt-oss-20b` as the only automated caller model** for exploratory
+or dynamic tests. Keep the caller separate from the Gemma bot and select the
+caller model explicitly (`--caller-model openai.gpt-oss-20b`); don't rely on a
+provider default or substitute another caller model. On Mantle, use `/v1` for
+GPT-OSS and `/openai/v1` for Gemma; the text client's `local` caller normally
+shares the bot's endpoint, so use a separate caller client for this setup. Treat
+these runs as exploratory, not as regression gates. Keep traces with caller
+information local.
+
+For fixed-reply checkpoints, keep credentials in an external env file, not in
+commands or reports. Set `OPENAI_COMPATIBLE_BASE_URL`,
+`OPENAI_COMPATIBLE_MODEL`, and the API key alongside the mode/provider flags.
+Set `OPENAI_COMPATIBLE_DISABLE_THINKING=false` for Mantle so the runner omits the
+oMLX-specific thinking hint. These checkpoints make no classifier or caller-model
+requests:
+
+```sh
+INTAKE_BOT_ENV_FILE=<external-local-env> uv run python scripts/evaluate_all_llm_checkpoints.py \
+  --repeats 3 --output logs/intake-checkpoints/results.json
+uv run python scripts/summarize_all_llm_run.py logs/intake-eval
+```
+
+The summary writes `analysis-summary.json`, preserving the original results.
+Checkpoint definitions are in `client/python/intake_checkpoints.yml`. Focused
+refusal/privacy cases and controls are in `client/python/income_refusal_checkpoints.yml`;
+run the same evaluator with `--fixtures client/python/income_refusal_checkpoints.yml`.
+Financial-information changes, partial-disclosure controls, and bilingual edge
+cases are in `client/python/income_edge_checkpoints.yml`:
+
+```sh
+INTAKE_BOT_ENV_FILE=<external-local-env> uv run python scripts/evaluate_all_llm_checkpoints.py \
+  --fixtures client/python/income_edge_checkpoints.yml --repeats 2 \
+  --output logs/intake-edges/results.json
+```
+
+Further multi-job and longer correction/refusal-chain probes are in
+`client/python/income_followup_checkpoints.yml`, using the same runner. This
+includes the original household-addition/removal regression callers; their
+historical failures remain in the
+[follow-up report](docs/reports/gemma4-income-followups-2026-11-15.md).
+Further household/income corrections, privacy, zero income, and Spanish probes
+are in `client/python/household_income_checkpoints.yml`, also using the same runner.
+See the [household-correction report](docs/reports/gemma4-household-income-corrections-2026-11-15.md)
+for current results, controlled comparisons, and limits.
+Offline source-isolation and household-correction regressions are in
+`tests/test_all_llm_multiple_jobs.py` and `tests/test_all_llm_household_corrections.py`.
+
+The evaluator recursively compares expected object fields, including objects
+inside lists; list lengths and order must still match. This is expected-subset
+comparison, not full state equality. It also rejects stop-node arrival with unused
+required caller steps; only explicitly optional steps may be skipped.
+The same runner serves all catalogs,
+while offline HTTP/Flow/text transition regressions live in
+`tests/test_all_llm_income_transitions.py`. See the
+[income edge-case investigation](docs/reports/gemma4-income-edge-cases-2026-11-15.md)
+for failures, controlled follow-ups, and limits.
+See the [refusal-recovery investigation](docs/reports/gemma4-refusal-recovery-2026-11-15.md)
+for comparisons, validation results, and limits.
+An optional fixture clarification can be skipped, but an unexpected question fails rather
+than receiving an invented answer. Static all-LLM prompts live in
+`src/intake_bot/data/all_llm_prompts.yml`; phase-specific instructions and tool
+schemas live in `all_llm_flow.py`, `all_llm_household.py`, and
+`all_llm_household_review.py`. Measured results and
+remaining limitations are recorded in
+[`docs/reports/gemma4-all-llm-flow-improvement-2026-11-14.md`](docs/reports/gemma4-all-llm-flow-improvement-2026-11-14.md);
+this opt-in mode is not a production-readiness claim.
+
+### Comparing Gemma 4 on Cloudflare and Bedrock Mantle
+
+From `intake-bot/`, use a short-term Bedrock API key issued for `us-east-1`
+(`AWS_BEARER_TOKEN_BEDROCK`) and Workers AI credentials (`CLOUDFLARE_ACCOUNT_ID`
+and `CLOUDFLARE_API_TOKEN`). Export them before launching the runner or use the
+local `.env`; do not pass credentials on the command line.
+
+```sh
+uv run --no-sync python -m scripts.benchmark_mantle_gemma --region us-east-1 \
+  --smoke --output logs/mantle_gemma_us_east_1_smoke.json
+uv run --no-sync python -m scripts.benchmark_mantle_gemma --region us-east-1 \
+  --runs 3 --output logs/mantle_gemma_us_east_1_eval.json
+```
+
+If you configured AWS using its OpenAI SDK getting-started instructions, add
+`--aws-openai-env` to use `OPENAI_API_KEY`, `OPENAI_PROJECT_ID`, and
+`OPENAI_BASE_URL`. Pass the region from that URL explicitly with `--region`.
+The runner uses Gemma's `/openai/v1` prefix even if the getting-started URL for
+GPT-OSS ends in `/v1`.
+
+The smoke run makes 12 requests; the full run makes 234 across Cloudflare,
+Mantle `default`, and Mantle `priority`. Add `--dry-run` to preview the matrix
+without credentials or requests. All arms use matched synthetic English and
+Spanish intake cases, shuffled within each case/repetition. Reasoning uses each
+provider's defaults, which may differ. No production prompts or tools are used.
+
+The JSON report and JSONL journal include TTFT (first text or tool delta),
+first text, total time, errors, exact tool-argument accuracy, and raw replies.
+Review clarification replies manually; the automatic check only tests abstention
+and nonempty text. Use paired latency savings on cases both AWS tiers pass,
+per-arm p50/p95 and pass/error rates, and returned tier metadata. Missing tier
+metadata does not confirm that Priority was applied. Compare reported token
+usage (including cached tokens where available) against current
+[Bedrock rates](https://aws.amazon.com/bedrock/pricing/) or actual billed charges
+before deciding whether the premium is worth it. The smoke run is a compatibility
+check, not a reliable tail-latency estimate.
+
 ### Measuring PhoneLLM API latency
 
 Run the streaming benchmark from the repository root (replace `<ACCOUNT_ID>`):

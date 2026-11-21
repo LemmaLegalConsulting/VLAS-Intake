@@ -1,10 +1,11 @@
+import os
 from pathlib import Path
 
 from dotenv import load_dotenv
 
 from intake_bot.utils.ev import get_ev
 
-load_dotenv(override=True)
+load_dotenv(os.getenv("INTAKE_BOT_ENV_FILE") or None, override=True)
 
 
 DEBUG = get_ev("LOG_LEVEL") == "DEBUG"

@@ -2159,6 +2159,58 @@ class TestOrchestration:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.asyncio
+async def test_persistence_keeps_unresolved_household_and_income_review_without_rejecting_as_over_income(
+    monkeypatch,
+):
+    session = _FakeClientSession(
+        {
+            "GET": _FakeResponse(200, {"data": []}),
+            "POST": _FakeResponse(201, {"data": {"matter_uuid": "m-review"}}),
+        }
+    )
+    monkeypatch.setattr(aiohttp, "ClientSession", lambda **kwargs: session)
+    result = await save_intake_legalserver(
+        {
+            "call_id": "review-call",
+            "names": {"names": [{"first": "Avery", "last": "Example"}]},
+            "address": {"address": None},
+            "household_composition": {"number_of_adults": 2, "number_of_children": 0},
+            "household_identity_review": [
+                {
+                    "member_id": "person-2",
+                    "name_status": "declined",
+                    "relationship": "adult",
+                }
+            ],
+            "income": {
+                "is_eligible": None,
+                "requires_review": True,
+                "monthly_amount": 1200,
+                "listing": {},
+            },
+        }
+    )
+    assert result.overall == LegalServerOverall.COMPLETE
+    matter = next(
+        call["kwargs"]["json"]
+        for call in session.calls
+        if call["method"] == "POST" and call["url"].endswith("/matters")
+    )
+    assert matter.get("rejected") is not True
+    assert "income_eligible" not in matter
+    assert matter["number_of_adults"] == 2
+    notes = [
+        call["kwargs"]["json"]
+        for call in session.calls
+        if call["method"] == "POST" and call["url"].endswith("/notes")
+    ]
+    review = next(note for note in notes if note["subject"] == "Intake Review")
+    assert "name declined" in review["body"]
+    assert "Income eligibility requires review" in review["body"]
+    assert "known income only" in review["body"]
+
+
 class TestNoCallId:
     @pytest.mark.asyncio
     async def test_no_call_id_fails(self, monkeypatch):

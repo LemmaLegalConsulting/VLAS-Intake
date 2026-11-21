@@ -2205,8 +2205,7 @@ async def test_record_income_invalid(flow_manager):
 
 @pytest.mark.asyncio
 async def test_record_income_zero_fanout_collapses(flow_manager, patch_validator):
-    """When the LLM enumerates all income categories at $0, the Pydantic
-    validator should collapse them into a single 'No Household Income' entry."""
+    """Known zero amounts collapse; an unavailable amount is a different report."""
     patch_validator.check_income = AsyncMock(return_value=(True, 0, 1))
     flow_manager.state["household_composition"] = {
         "number_of_adults": 1,
@@ -2233,7 +2232,6 @@ async def test_record_income_zero_fanout_collapses(flow_manager, patch_validator
             "Food Stamps": {"amount": 0, "period": "Monthly"},
             "Veterans Benefits": {"amount": 0, "period": "Monthly"},
             "Trust/Dividends/Annuity": {"amount": 0, "period": "Monthly"},
-            "Income Not Provided": {"amount": 0, "period": "Monthly"},
             "Other": {"amount": 0, "period": "Monthly"},
         }
     }
@@ -3091,17 +3089,14 @@ async def test_record_date_of_birth_empty(flow_manager, patch_validator):
 
 
 @pytest.mark.asyncio
-async def test_record_address_empty(flow_manager, prompt_loader):
+async def test_record_address_empty(flow_manager):
     result, next_node = await record_address(
         flow_manager, street="", city="", state="", zip="", street_2="", county=""
     )
 
-    assert result["status"] == Status.SUCCESS
-    assert result.get("address") is None
-    assert next_node is not None
-    assert next_node["pre_actions"][0]["text"] == prompt_loader.get_spoken_prompt(
-        "complete_intake_thanks", "English"
-    )
+    assert result["status"] == Status.ERROR
+    assert "address" not in flow_manager.state
+    assert next_node is None
 
 
 @pytest.mark.asyncio

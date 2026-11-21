@@ -240,6 +240,9 @@ def cases() -> list[Case]:
                 "Never infer citizenship from an unrelated answer. Use canonical English "
                 "enum values in tools regardless of conversation language. Caller: Victoria "
                 "Lynn Rodriguez; son: Michael; daughter: Sophie. Use full confirmed names. "
+                "When the caller describes their own wages or job, use the caller's "
+                "confirmed full name as the income recipient. If it is unclear whose "
+                "income it is, ask who receives it. "
                 "For income receivers, include everyone who receives income and set "
                 "no_one_receives accordingly; use an empty list when nobody receives income."
             )

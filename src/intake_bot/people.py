@@ -21,6 +21,15 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, TypeAdapter
 
 PersonKind = Literal["individual", "organization"]
+NameStatus = Literal["unknown", "declined"]
+
+
+def household_income_key(member: dict[str, Any]) -> str:
+    """Legacy financial-listing key, never a fabricated personal name."""
+    if member.get("name_status") in ("unknown", "declined"):
+        return f"Unnamed household member ({member['member_id']})"
+    return member["name"]
+
 
 ROLE_CALLER = "caller"
 ROLE_HOUSEHOLD_MEMBER = "household_member"
@@ -55,6 +64,7 @@ class PersonRecord(BaseModel):
     id: str
     kind: PersonKind = "individual"
     full_name: str = ""
+    name_status: NameStatus | None = None
     first: str | None = None
     middle: str | None = None
     last: str | None = None
@@ -71,6 +81,16 @@ class PersonRecord(BaseModel):
     @property
     def display_name(self) -> str:
         return self.organization_name or self.full_name
+
+    @property
+    def income_key(self) -> str:
+        return household_income_key(
+            {
+                "name": self.display_name,
+                "name_status": self.name_status,
+                "member_id": self.id,
+            }
+        )
 
     @property
     def normalized_name(self) -> str:
@@ -123,6 +143,11 @@ class PeopleRegistry:
 
     def records(self) -> list[PersonRecord]:
         return list(self._records)
+
+    def record_by_id(self, member_id: str) -> PersonRecord | None:
+        return next(
+            (record for record in self._records if record.id == member_id), None
+        )
 
     def caller_record(self) -> PersonRecord | None:
         return next((record for record in self._records if record.is_caller), None)
@@ -243,7 +268,41 @@ class PeopleRegistry:
         *,
         is_caller: bool = False,
         adverse_party_name: str | None = None,
+        member_id: str | None = None,
+        name_status: NameStatus | None = None,
     ) -> PersonRecord:
+        if member_id is not None and self.record_by_id(member_id) is None:
+            raise ValueError(
+                "member_id must identify an existing person; never silently replace an unknown ID."
+            )
+        if name_status is None and not name.strip():
+            raise ValueError(
+                "An unnamed member needs an explicit unknown or declined name status."
+            )
+        if name_status is not None:
+            if name_status not in ("unknown", "declined"):
+                raise ValueError("Use an unknown or declined name status.")
+            if name.strip() or is_caller or adverse_party_name:
+                raise ValueError(
+                    "An unnamed household identity cannot supply a name or adverse-party link or be the caller."
+                )
+            member = self.record_by_id(member_id) if member_id else None
+            if member is not None and (member.full_name or member.is_caller):
+                raise ValueError("Cannot replace a named identity with an unnamed one.")
+            if member is None:
+                member = PersonRecord(id=self._new_id(), name_status=name_status)
+                self._records.append(member)
+            member.name_status = name_status
+            member.relationship = relationship
+            member.add_role(ROLE_HOUSEHOLD_MEMBER)
+            return member
+        identified = self.record_by_id(member_id) if member_id else None
+        if identified is not None and not identified.is_caller:
+            identified.full_name = name.strip()
+            identified.name_status = None
+            identified.relationship = relationship or identified.relationship
+            identified.add_role(ROLE_HOUSEHOLD_MEMBER)
+            return identified
         caller = self.caller_record()
         normalized_name = normalize_person_name(name)
         matches_caller = caller is not None and (
@@ -393,6 +452,8 @@ class PeopleRegistry:
                 "name": record.display_name,
                 "is_caller": record.is_caller,
             }
+            if record.name_status is not None:
+                member.update(member_id=record.id, name_status=record.name_status)
             if record.relationship:
                 member["relationship"] = record.relationship
             linked_adverse = next(

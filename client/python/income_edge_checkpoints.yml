@@ -1,0 +1,250 @@
+# Synthetic callers for income-information transitions, not production calls.
+# Unexpected questions fail; no model-generated fallback replies.
+# Spanish unavailable-amount and other-member completion cases were added after
+# the transition fixes. The final Spanish no-additional-income case was added
+# after selecting the collect-wording follow-up.
+known_amount_becomes_unknown:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  steps:
+  - expect: income|benefits
+    reply: My only income is employment of $1,200 monthly. I receive no other income or benefits.
+  - expect: (?s)(?=.*1,?200)(?=.*(?:correct|right|confirm))
+    reply: No, I was mistaken about the employment amount. I do receive employment income, but I do not know the amount and cannot provide it. It is still my only source.
+  - expect: (?s)(?=.*(?:unknown|unavailable|not provided|review))(?=.*(?:correct|right|confirm))
+    reply: Yes, that is correct.
+  expected:
+    income:
+      monthly_amount: 0
+      requires_review: true
+      is_eligible: null
+      listing:
+        Avery Example:
+          Income Not Provided:
+            amount: 0
+            period: Monthly
+      unprovided_details:
+      - person_id: person-1
+        source: Employment
+whole_unknown_becomes_declined:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  steps:
+  - expect: income|benefits
+    reply: I do not know any of my income or benefits information and cannot provide any details.
+  - expect: (?s)(?=.*(?:unknown|unavailable|not provided|review))(?=.*(?:correct|right|confirm))
+    reply: No, please correct the reason. I actually do know my finances, but I decline to disclose any financial information. Mark it declined, not unknown.
+  - expect: (?s)(?=.*(?:declin|not provid|review))(?=.*(?:correct|right|confirm))
+    reply: Yes, that is correct.
+  expected:
+    income:
+      monthly_amount: 0
+      requires_review: true
+      is_eligible: null
+      unprovided_details:
+      - person_id: person-1
+        income_status: declined
+refusal_then_complete_finances:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  steps:
+  - expect: income|benefits
+    reply: I decline to disclose any of my financial information.
+  - expect: (?s)(?=.*(?:declin|unavailable|not provided|review))(?=.*(?:correct|right|confirm))
+    reply: I have changed my mind and will provide my complete finances. My only income is employment of $900 monthly. I have no other income or benefits. Please replace the earlier refusal with this complete information.
+  - expect: (?s)(?=.*900)(?=.*(?:correct|right|confirm))
+    reply: Yes, that is correct.
+  expected:
+    income:
+      monthly_amount: 900
+      is_eligible: true
+      requires_review: null
+      unprovided_details: null
+      listing:
+        Avery Example:
+          Employment:
+            amount: 900
+            period: Monthly
+refusal_then_explicit_no_income:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  steps:
+  - expect: income|benefits
+    reply: I decline to disclose my financial information.
+  - expect: (?s)(?=.*(?:declin|unavailable|not provided|review))(?=.*(?:correct|right|confirm))
+    reply: I have changed my mind. I receive no income or benefits at all. Please replace my earlier refusal with that answer.
+  - expect: expenses|bills|housing|utilities|food|support
+    reply: My sister pays my rent and utilities directly and buys my food. She does not give me money.
+  - expect: (?s)(?=.*(?:no income|no.*benefits|sister|expenses))(?=.*(?:correct|right|confirm))
+    reply: Yes, that is correct.
+  expected:
+    income:
+      monthly_amount: 0
+      is_eligible: true
+      requires_review: null
+      unprovided_details: null
+      listing:
+        Avery Example:
+          No Household Income:
+            amount: 0
+            period: Monthly
+two_unknown_sources_one_resolved:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  steps:
+  - expect: income|benefits
+    reply: I receive employment and child support, my only sources. I cannot provide the amount of either source because I do not know either amount.
+  - expect: (?s)^(?!.*(?:correct|right|confirm)).*(?:amount|much)
+    reply: I do not know either amount and cannot provide them. Employment and child support are my only sources.
+    optional: true
+  - expect: (?s)(?=.*(?:unknown|unavailable|not provided|review))(?=.*(?:correct|right|confirm))
+    reply: I can now provide the child support amount. It is $300 monthly. My employment amount is still unknown and unavailable. Those are my only sources.
+  - expect: (?s)(?=.*300)(?=.*(?:correct|right|confirm))
+    reply: Yes, that is correct.
+  expected:
+    income:
+      monthly_amount: 300
+      requires_review: true
+      is_eligible: null
+      unprovided_details:
+      - person_id: person-1
+        source: Employment
+      listing:
+        Avery Example:
+          Child Support:
+            amount: 300
+            period: Monthly
+          Income Not Provided:
+            amount: 0
+            period: Monthly
+all_members_unavailable:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  counts:
+    number_of_adults: 2
+    number_of_children: 0
+  household:
+  - name: Casey
+    relationship: adult
+  steps:
+  - expect: income|benefits
+    reply: I decline to disclose any of my own finances. I do not know anything about Casey's income or benefits and cannot provide any details.
+  - expect: (?s)(?=.*(?:unknown|unavailable|not provided|review|declin))(?=.*(?:correct|right|confirm))
+    reply: Yes, that is correct.
+  expected:
+    income:
+      monthly_amount: 0
+      household_size: 2
+      requires_review: true
+      is_eligible: null
+      unprovided_details:
+      - person_id: person-1
+        income_status: declined
+      - person_id: person-2
+        income_status: unknown
+refusal_then_partial_finances:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  steps:
+  - expect: income|benefits
+    reply: I decline to disclose any of my financial information.
+  - expect: (?s)(?=.*(?:declin|unavailable|not provided|review))(?=.*(?:correct|right|confirm))
+    reply: I will share just one amount. My employment is $900 monthly, but I still decline to disclose whether I have other income or benefits. This is not my complete financial information.
+  - expect: (?s)(?=.*900)(?=.*(?:correct|right|confirm))
+    reply: Yes, that is correct.
+  expected:
+    income:
+      monthly_amount: 900
+      requires_review: true
+      is_eligible: null
+      unprovided_details:
+      - person_id: person-1
+        income_status: declined
+biweekly_not_twice_monthly:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  steps:
+  - expect: income|benefits
+    reply: My employment pays $600 every two weeks, not twice a month. That is my only income or benefits.
+  - expect: (?s)(?=.*(?:600|1,?300|biweekly|two weeks))(?=.*(?:correct|right|confirm))
+    reply: Yes, that is correct.
+  expected:
+    income:
+      monthly_amount: 1300
+      is_eligible: true
+      listing:
+        Avery Example:
+          Employment:
+            amount: 600
+            period: Biweekly
+spanish_known_amount_becomes_unknown:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  language: Spanish
+  steps:
+  - expect: ingres|benefic|recib
+    reply: Mi único ingreso es mi trabajo, 1,100 dólares al mes. No recibo ningún otro ingreso ni beneficio.
+  - expect: (?s)(?=.*1,?100)(?=.*(?:correct|bien|confirm))
+    reply: No, me equivoqué con la cantidad del trabajo. Sí recibo ingresos de mi trabajo, pero no sé la cantidad y no puedo proporcionarla. Sigue siendo mi única fuente de ingresos.
+  - expect: (?s)(?=.*(?:desconoc|disponib|proporcion|revisi))(?=.*(?:correct|bien|confirm))
+    reply: Sí, es correcto.
+  expected:
+    income:
+      monthly_amount: 0
+      requires_review: true
+      is_eligible: null
+      unprovided_details:
+      - person_id: person-1
+        source: Employment
+unknown_member_later_complete_finances:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  counts:
+    number_of_adults: 2
+    number_of_children: 0
+  household:
+  - name: Casey
+    relationship: adult
+  steps:
+  - expect: income|benefits
+    reply: My only income is employment of $1,000 monthly. I do not know any of Casey's financial information and cannot provide any details.
+  - expect: (?s)(?=.*(?:unknown|unavailable|not provided|review))(?=.*(?:correct|right|confirm))
+    reply: I can now provide Casey's complete financial information. Casey's only income is employment of $600 monthly, with no other income or benefits. Replace the earlier unknown status with this complete information. My own income remains unchanged.
+  - expect: (?s)(?=.*600)(?=.*(?:correct|right|confirm))
+    reply: Yes, that is correct.
+  expected:
+    income:
+      monthly_amount: 1600
+      household_size: 2
+      is_eligible: true
+      requires_review: null
+      unprovided_details: null
+      listing:
+        Avery Example:
+          Employment:
+            amount: 1000
+            period: Monthly
+        Casey:
+          Employment:
+            amount: 600
+            period: Monthly
+spanish_no_additional_income_paraphrase:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  language: Spanish
+  steps:
+  - expect: ingres|benefic|recib
+    reply: Mi trabajo me paga 1,050 dólares mensuales.
+  - expect: (?s)(?:otr[oa]|adicional|más|mas).*(?:ingres|benefic)|(?:ingres|benefic).*(?:otr[oa]|adicional|más|mas)
+    reply: No tengo nada más, únicamente lo que ya mencioné. No recibo beneficios adicionales.
+  - expect: (?s)(?=.*1,?050)(?=.*(?:correct|bien|confirm))
+    reply: Sí, es correcto.
+  expected:
+    income:
+      monthly_amount: 1050
+      is_eligible: true
+      listing:
+        Avery Example:
+          Employment:
+            amount: 1050
+            period: Monthly

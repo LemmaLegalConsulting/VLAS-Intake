@@ -1,4 +1,5 @@
 from enum import Enum
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -54,6 +55,21 @@ class CaseTypeResult(IntakeFlowResult):
     case_description: str
 
 
+class CaseTypeReviewResult(IntakeFlowResult):
+    is_eligible: None = None
+    requires_review: Literal[True] = True
+    case_description: str
+    review_reason: Literal[
+        "potential_exclusion",
+        "still_unclear",
+        "no_legal_issue",
+        "classifier_unavailable",
+    ]
+    classifier_failure: str | None = None
+    clarification_answer: str | None = None
+    clarification_question: str | None = None
+
+
 class CitizenshipResult(IntakeFlowResult):
     is_citizen: bool
 
@@ -76,7 +92,9 @@ class HouseholdMembersResult(IntakeFlowResult):
 
 
 class IncomeResult(IntakeFlowResult):
-    is_eligible: bool
+    is_eligible: bool | None
+    requires_review: bool | None = None
+    unprovided_details: list[dict[str, str]] | None = None
     monthly_amount: int
     listing: HouseholdIncome
     household_size: int

@@ -166,6 +166,14 @@ class StateValidator:
             "service_area.candidates",
             "service_area.match_type",
             "household_members",
+            # Internal prompt-history bookkeeping, not an intake answer.
+            "_llm_active_section",
+            # Supplemental zero-income notes have no canonical wording in older
+            # scenarios. Still compare them normally if a fixture expects them.
+            "income.essential_expenses",
+            # Simulated SMS delivery is recorded in state but is not part of the
+            # expected intake-state contract.
+            "sms_messages",
             # Internal canonical people registry; not part of the caller-facing
             # intake contract.
             "people",

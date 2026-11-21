@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import copy
 import json
 import os
+import re
 import sys
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
@@ -14,7 +16,7 @@ from pathlib import Path
 from typing import Any, Protocol, cast
 
 from dotenv import load_dotenv
-from openai import AsyncAzureOpenAI
+from openai import AsyncAzureOpenAI, AsyncOpenAI
 from openai.types.chat import ChatCompletionMessageParam
 
 CLIENT_PYTHON_DIR = Path(__file__).resolve().parent
@@ -25,7 +27,8 @@ sys.path.insert(0, str(CLIENT_PYTHON_DIR))
 from scenarios import SCRIPTS_FILE, build_caller_system_prompt, load_scripts
 from test_manager import TestRunner
 
-from intake_bot.bot import _build_conversational_llm
+from intake_bot.bot import _build_conversational_llm, open_development_classifier
+from intake_bot.models.classifier import ClassificationResponse
 from intake_bot.nodes.nodes import NodeDependencies
 from intake_bot.nodes.validator import IntakeValidator
 from intake_bot.services.dialpad import SMS
@@ -49,13 +52,44 @@ class Caller(Protocol):
     async def reply(self, assistant_text: Sequence[str]) -> str: ...
 
 
-class AzureCaller:
-    """Generate the automated caller's next text reply with Azure OpenAI."""
+class FixtureCaller:
+    """Fixed replies with question assertions; never invents a caller fallback."""
+
+    def __init__(self, steps: Sequence[dict[str, Any]]):
+        self.steps = list(steps)
+        self.index = 0
+
+    async def reply(self, assistant_text: Sequence[str]) -> str:
+        content = "\n".join(assistant_text)
+        candidate = self.index
+        while candidate < len(self.steps):
+            step = self.steps[candidate]
+            if re.search(step["expect"], content, re.IGNORECASE):
+                self.index = candidate + 1
+                return step["reply"]
+            if not step.get("optional", False):
+                raise RuntimeError(
+                    f"Bot question did not match fixture step {candidate + 1}: {step['expect']}"
+                )
+            candidate += 1
+        raise RuntimeError("Caller fixture exhausted before the checkpoint completed")
+
+    def assert_complete(self) -> None:
+        """Reject reaching the stop node before required caller replies were used."""
+        for index in range(self.index, len(self.steps)):
+            if not self.steps[index].get("optional", False):
+                raise RuntimeError(
+                    f"Checkpoint completed before required fixture step {index + 1}"
+                )
+
+
+class AutomatedCaller:
+    """Generate the automated caller's next text reply with a chat model."""
 
     def __init__(
         self,
         *,
-        client: AsyncAzureOpenAI,
+        client: Any,
         model: str,
         system_prompt: str,
     ):
@@ -102,6 +136,11 @@ class AzureCaller:
         if not content:
             raise RuntimeError("The intake bot produced no text for the caller")
 
+        if os.getenv("TEXT_CLIENT_CALLER_DEBUG") == "1":
+            print(
+                f"CALLER_DEBUG_BOT messages={len(self.messages)} content={content!r}",
+                flush=True,
+            )
         self.messages.append(
             cast(ChatCompletionMessageParam, {"role": "assistant", "content": content})
         )
@@ -113,10 +152,16 @@ class AzureCaller:
             )
             reply = (response.choices[0].message.content or "").strip()
             if not reply:
-                raise RuntimeError("The Azure caller model returned an empty reply")
-            if not self._is_assistant_echo(
-                reply, content
-            ) and not self._is_bot_like_reply(reply):
+                raise RuntimeError("The caller model returned an empty reply")
+            echo = self._is_assistant_echo(reply, content)
+            bot_like = self._is_bot_like_reply(reply)
+            if os.getenv("TEXT_CLIENT_CALLER_DEBUG") == "1":
+                print(
+                    f"CALLER_DEBUG attempt={attempt + 1} echo={echo} "
+                    f"bot_like={bot_like} reply={reply!r}",
+                    flush=True,
+                )
+            if not echo and not bot_like:
                 self.messages.append(
                     cast(ChatCompletionMessageParam, {"role": "user", "content": reply})
                 )
@@ -139,7 +184,56 @@ class AzureCaller:
                     )
                 )
 
-        raise RuntimeError("The Azure caller model did not produce a caller reply")
+        raise RuntimeError("The caller model did not produce a caller reply")
+
+
+class AzureCaller(AutomatedCaller):
+    """Generate the automated caller's next text reply with Azure OpenAI."""
+
+    def __init__(
+        self,
+        *,
+        client: AsyncAzureOpenAI,
+        model: str,
+        system_prompt: str,
+    ):
+        super().__init__(client=client, model=model, system_prompt=system_prompt)
+
+
+class OpenAICompatibleCaller(AutomatedCaller):
+    """Generate caller replies from a local OpenAI-compatible server."""
+
+    def __init__(
+        self,
+        *,
+        client: AsyncOpenAI,
+        model: str,
+        system_prompt: str,
+    ):
+        super().__init__(client=client, model=model, system_prompt=system_prompt)
+
+
+class StubCaseTypeClassifier:
+    """Accept every case description and return the scenario's expected code.
+
+    This is an evaluation-only shim for environments where the Azure classifier
+    is unavailable. The category result is excluded from scored state validation.
+    """
+
+    def __init__(self, legal_problem_code: str):
+        self.legal_problem_code = legal_problem_code
+        self.calls = 0
+
+    async def classify(
+        self, *, problem_description: str, language: str = "English"
+    ) -> ClassificationResponse:
+        self.calls += 1
+        return ClassificationResponse(
+            legal_problem_code=self.legal_problem_code,
+            confidence=1.0,
+            is_eligible=True,
+            follow_up_questions=[],
+        )
 
 
 @dataclass
@@ -162,6 +256,18 @@ class TextScenarioResult:
     turn_count: int
     state: dict[str, Any]
     assistant_transcript: tuple[str, ...]
+    uncommitted_assistant_text: str = ""
+
+
+class TextScenarioError(RuntimeError):
+    """An evaluation failure with the last observable conversation attached."""
+
+    def __init__(
+        self, stage: str, partial_result: TextScenarioResult, cause: Exception
+    ):
+        super().__init__(f"{stage}: {type(cause).__name__}: {cause}")
+        self.stage = stage
+        self.partial_result = partial_result
 
 
 async def run_text_scenario(
@@ -174,8 +280,9 @@ async def run_text_scenario(
     node_dependencies: NodeDependencies | None = None,
     max_turns: int = DEFAULT_MAX_TURNS,
     session_factory: Callable[..., TextSession] = TextSession,
+    event_sink: Callable[[dict[str, Any]], None] | None = None,
 ) -> TextScenarioResult:
-    """Run one scripts.yml scenario through the real text intake pipeline."""
+    """Run one scenario, retaining partial evidence even when a turn fails."""
     if max_turns < 1:
         raise ValueError("max_turns must be at least 1")
 
@@ -187,25 +294,79 @@ async def run_text_scenario(
         caller_phone_number=caller_phone_number,
         flush_timeout_secs=DEFAULT_TEXT_FLUSH_TIMEOUT_SECS,
     ) as session:
-        turn: TextTurnResult = await session.start()
         turn_count = 0
-        while True:
-            transcript.extend(turn.assistant_text)
-            if session.finished:
-                break
-            caller_text = await caller.reply(turn.assistant_text)
-            if not caller_text.strip():
-                raise RuntimeError("The caller model returned an empty reply")
-            turn = await session.send_user_turn(caller_text)
-            turn_count += 1
-
-            if session.finished:
+        turn = TextTurnResult("", (), {}, None)
+        stage = "bot"
+        try:
+            turn = await session.start()
+            while True:
                 transcript.extend(turn.assistant_text)
-                break
-            if turn_count >= max_turns:
-                raise RuntimeError(
-                    f"Scenario '{script_name}' exceeded max_turns={max_turns}"
+                if event_sink:
+                    event_sink(
+                        {
+                            "event": "bot_turn",
+                            "call_id": call_id,
+                            "turn": turn_count,
+                            "node": getattr(turn, "current_node", None),
+                            "assistant_text": turn.assistant_text,
+                            "state": turn.state,
+                        }
+                    )
+                if response_error := getattr(turn, "error", None):
+                    stage = "bot"
+                    raise RuntimeError(response_error)
+                if session.finished:
+                    break
+                if turn_count >= max_turns:
+                    stage = "turn_limit"
+                    raise RuntimeError(
+                        f"Scenario '{script_name}' exceeded max_turns={max_turns}"
+                    )
+                stage = (
+                    "bot"
+                    if not any(t.strip() for t in turn.assistant_text)
+                    else "caller"
                 )
+                if stage == "bot":
+                    raise RuntimeError("The intake bot produced no text for the caller")
+                caller_text = await caller.reply(turn.assistant_text)
+                if not caller_text.strip():
+                    raise RuntimeError("The caller model returned an empty reply")
+                if event_sink:
+                    event_sink(
+                        {
+                            "event": "caller_turn",
+                            "call_id": call_id,
+                            "turn": turn_count,
+                            "text": caller_text,
+                        }
+                    )
+                stage = "bot"
+                turn_count += 1
+                turn = await session.send_user_turn(caller_text)
+        except Exception as exc:
+            # The latest committed state can be newer than the last completed turn.
+            manager = getattr(session, "flow_manager", None)
+            state = copy.deepcopy(manager.state if manager is not None else turn.state)
+            emitted = tuple(getattr(session, "assistant_transcript", transcript))
+            uncommitted = getattr(session, "uncommitted_assistant_text", "")
+            partial = TextScenarioResult(
+                script_name, call_id, turn_count, state, emitted, uncommitted
+            )
+            if event_sink:
+                event_sink(
+                    {
+                        "event": "failure",
+                        "call_id": call_id,
+                        "stage": stage,
+                        "error": str(exc),
+                        "assistant_transcript": emitted,
+                        "uncommitted_assistant_text": uncommitted,
+                        "state": state,
+                        "turn": turn_count,
+                    }
+                )
+            raise TextScenarioError(stage, partial, exc) from exc
 
     return TextScenarioResult(
         script_name=script_name,
@@ -316,6 +477,34 @@ def _build_azure_client() -> AsyncAzureOpenAI:
     )
 
 
+def _build_local_client() -> AsyncOpenAI:
+    base_url = os.getenv("OPENAI_COMPATIBLE_BASE_URL") or os.getenv(
+        "OMLX_BASE_URL", "http://127.0.0.1:8000/v1"
+    )
+    api_key = (
+        os.getenv("OPENAI_COMPATIBLE_API_KEY")
+        or os.getenv("OMLX_API_KEY")
+        or "sk-no-key-required"
+    )
+    return AsyncOpenAI(api_key=api_key, base_url=base_url)
+
+
+def _expected_case_code(script_config: dict[str, Any]) -> str:
+    expected_state = script_config.get("expected_state")
+    case_type = (
+        expected_state.get("case_type") if isinstance(expected_state, dict) else None
+    )
+    code = case_type.get("legal_problem_code") if isinstance(case_type, dict) else None
+    return str(code) if code else ""
+
+
+def _scored_state(state: dict[str, Any], *, stub_case_type: bool) -> dict[str, Any]:
+    scored = copy.deepcopy(state)
+    if stub_case_type:
+        scored.pop("case_type", None)
+    return scored
+
+
 def _write_state_snapshot(
     state_file: Path, call_id: str, state: dict[str, Any]
 ) -> None:
@@ -346,9 +535,27 @@ def build_parser() -> argparse.ArgumentParser:
         help="Chat with the intake bot using responses entered at the console",
     )
     parser.add_argument(
+        "--caller-provider",
+        choices=("azure", "local"),
+        default="azure",
+        help="Automated caller provider (default: azure)",
+    )
+    parser.add_argument(
         "--caller-model",
         default=None,
-        help=f"Azure caller deployment (default: {DEFAULT_CALLER_MODEL})",
+        help=(
+            "Automated caller model. Azure defaults to "
+            f"{DEFAULT_CALLER_MODEL}; local defaults to the configured "
+            "OpenAI-compatible model."
+        ),
+    )
+    parser.add_argument(
+        "--stub-case-type",
+        action="store_true",
+        help=(
+            "Accept every case description using the script's expected legal "
+            "problem code; exclude case_type from scored validation."
+        ),
     )
     parser.add_argument(
         "--bot-model",
@@ -368,7 +575,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--scripts-file",
-        type=Path,
+        type=lambda value: Path(value).resolve(),
         default=SCRIPTS_FILE,
         help="Path to scripts.yml",
     )
@@ -417,30 +624,63 @@ async def _run_one_from_cli(
     if not isinstance(script_config, dict):
         raise TypeError(f"Script '{script_name}' has invalid format")
 
-    caller_model = args.caller_model or os.getenv(
-        "AZURE_CALLER_MODEL", DEFAULT_CALLER_MODEL
-    )
-    azure_client = _build_azure_client()
-    caller = AzureCaller(
-        client=azure_client,
-        model=caller_model,
-        system_prompt=build_caller_system_prompt(script_name, scripts, text_mode=True),
-    )
+    caller_prompt = build_caller_system_prompt(script_name, scripts, text_mode=True)
+    if args.caller_provider == "local":
+        caller_model = (
+            args.caller_model
+            or os.getenv("OPENAI_COMPATIBLE_MODEL")
+            or os.getenv("OMLX_MODEL", "gemma-4-26b-a4b-it-8bit")
+        )
+        caller = OpenAICompatibleCaller(
+            client=_build_local_client(),
+            model=caller_model,
+            system_prompt=caller_prompt,
+        )
+    else:
+        caller_model = args.caller_model or os.getenv(
+            "AZURE_CALLER_MODEL", DEFAULT_CALLER_MODEL
+        )
+        caller = AzureCaller(
+            client=_build_azure_client(),
+            model=caller_model,
+            system_prompt=caller_prompt,
+        )
     bot_llm = _build_text_bot_llm(args.bot_model)
-    node_dependencies = NodeDependencies(
-        validator=IntakeValidator(),
-        sms_service=cast(SMS, RecordingSMS()),
+    classifier = (
+        StubCaseTypeClassifier(_expected_case_code(script_config))
+        if args.stub_case_type
+        else None
     )
     call_id = _new_call_id(script_name)
-    result = await run_text_scenario(
-        script_name,
-        bot_llm=bot_llm,
-        caller=caller,
-        call_id=call_id,
-        caller_phone_number=_scenario_phone_number(script_config, args.phone),
-        node_dependencies=node_dependencies,
-        max_turns=args.max_turns,
-    )
+    turns_file = args.results_file.with_suffix(".turns.jsonl")
+    turns_file.parent.mkdir(parents=True, exist_ok=True)
+
+    def save_event(event: dict[str, Any]) -> None:
+        with turns_file.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(event, ensure_ascii=True) + "\n")
+
+    try:
+        async with open_development_classifier(
+            bot_llm, stubbed=args.stub_case_type
+        ) as gemma_classifier:
+            result = await run_text_scenario(
+                script_name,
+                bot_llm=bot_llm,
+                caller=caller,
+                call_id=call_id,
+                caller_phone_number=_scenario_phone_number(script_config, args.phone),
+                node_dependencies=NodeDependencies(
+                    validator=IntakeValidator(
+                        gemma_classifier or cast(Any, classifier)
+                    ),
+                    sms_service=cast(SMS, RecordingSMS()),
+                ),
+                max_turns=args.max_turns,
+                event_sink=save_event,
+            )
+    except TextScenarioError as exc:
+        _write_state_snapshot(args.state_file, call_id, exc.partial_result.state)
+        raise
     _write_state_snapshot(args.state_file, call_id, result.state)
 
     if args.no_validate:
@@ -452,14 +692,18 @@ async def _run_one_from_cli(
         flow_manager_state_file=args.state_file,
         scripts_file=args.scripts_file,
     )
+    expected_state = script_config.get("expected_state")
+    if args.stub_case_type and isinstance(expected_state, dict):
+        expected_state = _scored_state(expected_state, stub_case_type=True)
     passed, mismatches = await test_runner.validate_state(
         call_id=call_id,
         script_name=script_name,
-        actual_state=result.state,
-        expected_state=script_config.get("expected_state"),
+        actual_state=_scored_state(result.state, stub_case_type=args.stub_case_type),
+        expected_state=expected_state,
     )
     status = "PASS" if passed else "FAIL"
-    print(f"{status} {script_name} ({result.turn_count} turns)")
+    category_note = " [case_type stubbed, not scored]" if args.stub_case_type else ""
+    print(f"{status} {script_name} ({result.turn_count} turns){category_note}")
     for mismatch in mismatches[:5]:
         print(f"  {mismatch.get('path', 'root')}: {mismatch.get('issue', 'unknown')}")
     return passed
@@ -467,24 +711,24 @@ async def _run_one_from_cli(
 
 async def _run_interactive_from_cli(args: argparse.Namespace) -> bool:
     bot_llm = _build_text_bot_llm(args.bot_model)
-    node_dependencies = NodeDependencies(
-        validator=IntakeValidator(),
-        sms_service=cast(SMS, RecordingSMS()),
-    )
     call_id = f"text-interactive-{uuid.uuid4().hex[:10]}"
-    result = await run_interactive_session(
-        bot_llm=bot_llm,
-        call_id=call_id,
-        caller_phone_number=args.phone,
-        node_dependencies=node_dependencies,
-    )
+    async with open_development_classifier(bot_llm) as classifier:
+        result = await run_interactive_session(
+            bot_llm=bot_llm,
+            call_id=call_id,
+            caller_phone_number=args.phone,
+            node_dependencies=NodeDependencies(
+                validator=IntakeValidator(classifier),
+                sms_service=cast(SMS, RecordingSMS()),
+            ),
+        )
     _write_state_snapshot(args.state_file, call_id, result.state)
     print(f"State saved to {args.state_file} under call id {call_id}")
     return True
 
 
 async def _run(args: argparse.Namespace) -> int:
-    load_dotenv(override=True)
+    load_dotenv(os.getenv("INTAKE_BOT_ENV_FILE") or None, override=True)
     if args.scenario_attempts < 1:
         raise ValueError("--scenario-attempts must be at least 1")
     if args.interactive:

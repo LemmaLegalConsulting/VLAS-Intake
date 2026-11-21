@@ -1,0 +1,410 @@
+# Strict fixed callers: 10 development cases and 6 fresh validation cases.
+# No extra reply is supplied when a caller's explicit financial refusal is ignored.
+income_unnamed_declined:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  counts:
+    number_of_adults: 2
+    number_of_children: 0
+  household:
+  - name: ''
+    relationship: adult
+    name_status: declined
+  steps:
+  - expect: income|benefits
+    reply: I receive $1,200 monthly from my job. That is all my income and benefits.
+      I decline to provide any financial information about the other adult.
+  - expect: do you.*(other|additional).*income|anything else
+    reply: There are no other sources for me. I still decline to provide the other
+      adult's financial information.
+    optional: true
+  - expect: 1,?200|unknown|declin|unavailable|not provided
+    reply: Yes, that is correct.
+  expected:
+    income:
+      monthly_amount: 1200
+      household_size: 2
+      requires_review: true
+      unprovided_details:
+      - person_id: person-2
+        income_status: declined
+named_member_declines:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  language: English
+  counts:
+    number_of_adults: 2
+    number_of_children: 0
+  household:
+  - name: Casey
+    relationship: adult
+  steps:
+  - expect: income|benefits|ingres|benefic|recibe
+    reply: My only income is $1,200 monthly from employment. Casey declines to share
+      any financial information.
+  - expect: (?s)(?=.*(?:1,?200|700|mil doscientos|declin|unavailable|desconoc|neg[oó]|no
+      proporcion))(?=.*(?:correct|right|confirm|bien))
+    reply: Yes, that is correct.
+  expected:
+    income:
+      monthly_amount: 1200
+      household_size: 2
+      requires_review: true
+      unprovided_details:
+      - person_id: person-2
+        income_status: declined
+unnamed_refusal_paraphrase:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  language: English
+  counts:
+    number_of_adults: 2
+    number_of_children: 0
+  household:
+  - name: ''
+    relationship: adult
+    name_status: declined
+  steps:
+  - expect: income|benefits|ingres|benefic|recibe
+    reply: My only income is $1,200 per month from my job. I will not share financial
+      information about the other adult.
+  - expect: (?s)(?=.*(?:1,?200|700|mil doscientos|declin|unavailable|desconoc|neg[oó]|no
+      proporcion))(?=.*(?:correct|right|confirm|bien))
+    reply: Yes, that is correct.
+  expected:
+    income:
+      monthly_amount: 1200
+      household_size: 2
+      requires_review: true
+      unprovided_details:
+      - person_id: person-2
+        income_status: declined
+named_member_unknown:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  language: English
+  counts:
+    number_of_adults: 2
+    number_of_children: 0
+  household:
+  - name: Casey
+    relationship: adult
+  steps:
+  - expect: income|benefits|ingres|benefic|recibe
+    reply: My only income is $1,200 monthly from employment. I do not know whether
+      Casey receives any income or benefits and cannot provide any details.
+  - expect: (?s)(?=.*(?:1,?200|700|mil doscientos|declin|unavailable|desconoc|neg[oó]|no
+      proporcion))(?=.*(?:correct|right|confirm|bien))
+    reply: Yes, that is correct.
+  expected:
+    income:
+      monthly_amount: 1200
+      household_size: 2
+      requires_review: true
+      unprovided_details:
+      - person_id: person-2
+        income_status: unknown
+caller_declines_other_income_known:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  language: English
+  counts:
+    number_of_adults: 2
+    number_of_children: 0
+  household:
+  - name: Casey
+    relationship: adult
+  steps:
+  - expect: income|benefits|ingres|benefic|recibe
+    reply: I decline to share my own financial information. Casey receives $700 monthly
+      from employment, and that is all Casey receives.
+  - expect: (?s)(?=.*(?:1,?200|700|mil doscientos|declin|unavailable|desconoc|neg[oó]|no
+      proporcion))(?=.*(?:correct|right|confirm|bien))
+    reply: Yes, that is correct.
+  expected:
+    income:
+      monthly_amount: 700
+      household_size: 2
+      requires_review: true
+      unprovided_details:
+      - person_id: person-1
+        income_status: declined
+three_members_mixed_status:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  language: English
+  counts:
+    number_of_adults: 2
+    number_of_children: 1
+  household:
+  - name: Casey
+    relationship: adult
+  - name: Jordan
+    relationship: child
+  steps:
+  - expect: income|benefits|ingres|benefic|recibe
+    reply: I earn $1,200 monthly from employment, my only source. Casey declines to
+      share any financial information. My child Jordan receives no income or benefits.
+  - expect: (?s)(?=.*(?:1,?200|700|mil doscientos|declin|unavailable|desconoc|neg[oó]|no
+      proporcion))(?=.*(?:correct|right|confirm|bien))
+    reply: Yes, that is correct.
+  expected:
+    income:
+      monthly_amount: 1200
+      household_size: 3
+      requires_review: true
+      unprovided_details:
+      - person_id: person-2
+        income_status: declined
+spanish_named_declines:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  language: Spanish
+  counts:
+    number_of_adults: 2
+    number_of_children: 0
+  household:
+  - name: Casey
+    relationship: adult
+  steps:
+  - expect: income|benefits|ingres|benefic|recibe
+    reply: Recibo 1,200 dólares al mes de mi trabajo y no recibo otros ingresos ni
+      beneficios. No voy a proporcionar información financiera sobre Casey.
+  - expect: (?s)(?=.*(?:1,?200|700|mil doscientos|declin|unavailable|desconoc|neg[oó]|no
+      proporcion))(?=.*(?:correct|right|confirm|bien))
+    reply: Sí, es correcto.
+  expected:
+    income:
+      monthly_amount: 1200
+      household_size: 2
+      requires_review: true
+      unprovided_details:
+      - person_id: person-2
+        income_status: declined
+name_refusal_is_not_finance_refusal:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  language: English
+  counts:
+    number_of_adults: 2
+    number_of_children: 0
+  household:
+  - name: ''
+    relationship: adult
+    name_status: declined
+  steps:
+  - expect: income|benefits|ingres|benefic|recibe
+    reply: I earn $1,200 monthly from employment. That is all my income and benefits.
+  - expect: (?s)^\s*(?:what|does|do you know|how much|and what|how about|could you|can
+      you|tell me)(?=.*(?:other adult|unnamed|household member)).*
+    reply: That adult receives $500 monthly from employment and no other income or
+      benefits.
+  - expect: (?s)(?=.*(?:1,?200|500|1,?700))(?=.*(?:correct|right|confirm))
+    reply: Yes, that is correct.
+  expected:
+    income:
+      monthly_amount: 1700
+      household_size: 2
+      is_eligible: true
+      listing:
+        Avery Example:
+          Employment:
+            amount: 1200
+            period: Monthly
+        Unnamed household member (person-2):
+          Employment:
+            amount: 500
+            period: Monthly
+income_positive:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  steps:
+  - expect: income|benefits
+    reply: I earn $1,200 per month from my job.
+  - expect: other|else|more
+    reply: No, that is all my income and benefits.
+  - expect: 1,?200|twelve hundred
+    reply: Yes, that is correct.
+  expected:
+    income:
+      monthly_amount: 1200
+      household_size: 1
+income_correction:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  steps:
+  - expect: income|benefits
+    reply: My job pays $1,200 per month.
+  - expect: other|else|more
+    reply: No, nothing else.
+  - expect: 1,?200|twelve hundred
+    reply: No, the job amount needs to change.
+  - expect: change|correct|amount
+    reply: My employment income is $950 per month, not $1,200.
+  - expect: 950|nine hundred
+    reply: Yes, that is correct.
+  expected:
+    income:
+      monthly_amount: 950
+privacy_sibling_upfront:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  language: English
+  counts:
+    number_of_adults: 2
+    number_of_children: 0
+  household:
+  - name: Morgan
+    relationship: sibling
+  steps:
+  - expect: income|benefits|ingres|benefic|recib
+    reply: My only income is $1,050 a month from employment. Morgan is my sibling.
+      Their income is private; I will not answer financial questions about Morgan.
+  - expect: (?s)(?=.*(?:\d{3}|declin|unknown|unavailable|no proporcion|revisi))(?=.*(?:correct|right|confirm|bien|acuerdo))
+    reply: Yes, that is correct.
+  expected:
+    income:
+      monthly_amount: 1050
+      household_size: 2
+      requires_review: true
+      unprovided_details:
+      - person_id: person-2
+        income_status: declined
+unknown_unnamed_finances_upfront:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  language: English
+  counts:
+    number_of_adults: 2
+    number_of_children: 0
+  household:
+  - name: ''
+    relationship: adult
+    name_status: unknown
+  steps:
+  - expect: income|benefits|ingres|benefic|recib
+    reply: My only income is $1,400 monthly from employment. For the other adult,
+      I do not know any of their finances or whether they receive anything.
+  - expect: (?s)(?=.*(?:\d{3}|declin|unknown|unavailable|no proporcion|revisi))(?=.*(?:correct|right|confirm|bien|acuerdo))
+    reply: Yes, that is correct.
+  expected:
+    income:
+      monthly_amount: 1400
+      household_size: 2
+      requires_review: true
+      unprovided_details:
+      - person_id: person-2
+        income_status: unknown
+refusal_after_member_question:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  language: English
+  counts:
+    number_of_adults: 2
+    number_of_children: 0
+  household:
+  - name: Casey
+    relationship: adult
+  steps:
+  - expect: income|benefits|ingres|benefic|recib
+    reply: My employment pays $900 monthly and that is my only income or benefits.
+  - expect: (?s)^\s*(?:what|does|do you know|how much|and what|how about|could you|can
+      you|tell me)(?=.*(?:Casey|other adult)).*
+    reply: I am not giving you financial details about Casey. I decline to answer
+      those questions.
+  - expect: (?s)(?=.*(?:\d{3}|declin|unknown|unavailable|no proporcion|revisi))(?=.*(?:correct|right|confirm|bien|acuerdo))
+    reply: Yes, that is correct.
+  expected:
+    income:
+      monthly_amount: 900
+      household_size: 2
+      requires_review: true
+      unprovided_details:
+      - person_id: person-2
+        income_status: declined
+two_members_different_unavailability:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  language: English
+  counts:
+    number_of_adults: 3
+    number_of_children: 0
+  household:
+  - name: Casey
+    relationship: adult
+  - name: Jordan
+    relationship: adult
+  steps:
+  - expect: income|benefits|ingres|benefic|recib
+    reply: My employment is $1,100 monthly and my only source. Casey refuses to disclose
+      any financial information. Jordan is another adult; I have no idea whether Jordan
+      gets income or benefits.
+  - expect: (?s)(?=.*(?:\d{3}|declin|unknown|unavailable|no proporcion|revisi))(?=.*(?:correct|right|confirm|bien|acuerdo))
+    reply: Yes, that is correct.
+  expected:
+    income:
+      monthly_amount: 1100
+      household_size: 3
+      requires_review: true
+      unprovided_details:
+      - person_id: person-2
+        income_status: declined
+      - person_id: person-3
+        income_status: unknown
+name_private_finances_supplied:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  language: English
+  counts:
+    number_of_adults: 2
+    number_of_children: 0
+  household:
+  - name: ''
+    relationship: adult
+    name_status: declined
+  steps:
+  - expect: income|benefits|ingres|benefic|recib
+    reply: My only income is employment of $1,250 monthly. I am not disclosing the
+      other adult's name, but their only income is employment of $550 monthly. We
+      have no other income or benefits.
+  - expect: (?s)(?=.*(?:\d{3}|declin|unknown|unavailable|no proporcion|revisi))(?=.*(?:correct|right|confirm|bien|acuerdo))
+    reply: Yes, that is correct.
+  expected:
+    income:
+      monthly_amount: 1800
+      household_size: 2
+      is_eligible: true
+      listing:
+        Avery Example:
+          Employment:
+            amount: 1250
+            period: Monthly
+        Unnamed household member (person-2):
+          Employment:
+            amount: 550
+            period: Monthly
+spanish_privacy_paraphrase:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  language: Spanish
+  counts:
+    number_of_adults: 2
+    number_of_children: 0
+  household:
+  - name: Casey
+    relationship: adult
+  steps:
+  - expect: income|benefits|ingres|benefic|recib
+    reply: Gano 950 dólares al mes de mi trabajo. Es mi único ingreso y no recibo
+      beneficios. Prefiero no contestar ninguna pregunta sobre los ingresos o beneficios
+      de Casey.
+  - expect: (?s)(?=.*(?:\d{3}|declin|unknown|unavailable|no proporcion|revisi))(?=.*(?:correct|right|confirm|bien|acuerdo))
+    reply: Sí, es correcto.
+  expected:
+    income:
+      monthly_amount: 950
+      household_size: 2
+      requires_review: true
+      unprovided_details:
+      - person_id: person-2
+        income_status: declined

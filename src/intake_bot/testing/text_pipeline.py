@@ -37,6 +37,7 @@ from pipecat.utils.text.base_text_aggregator import TextType
 from pipecat.workers.runner import WorkerRunner
 
 from intake_bot.bot import (
+    AllLLMService,
     PhoneLLMService,
     StateContextFlowManager,
     build_context_aggregator,
@@ -47,6 +48,7 @@ from intake_bot.nodes.nodes import (
     end_conversation,
     node_start,
 )
+from intake_bot.telemetry import TelemetryRecorder
 from intake_bot.utils.node_prompts import NodePrompts
 
 
@@ -160,6 +162,12 @@ class TextOutputAdapter(FrameProcessor):
         self._announced_text_counts: dict[str, int] = {}
         self.finished = False
         self._llm_response_text: list[str] | None = None
+        self.responses_in_progress = 0
+
+    @property
+    def transcript(self) -> tuple[str, ...]:
+        partial = "".join(self._llm_response_text or [])
+        return tuple(self.outputs) + ((partial,) if partial else ())
 
     def record_spoken_text(self, text: str) -> None:
         if not text:
@@ -177,6 +185,7 @@ class TextOutputAdapter(FrameProcessor):
             return
 
         if isinstance(frame, LLMFullResponseStartFrame):
+            self.responses_in_progress += 1
             self._llm_response_text = []
             await self.push_frame(frame, direction)
             return
@@ -188,6 +197,7 @@ class TextOutputAdapter(FrameProcessor):
             return
 
         if isinstance(frame, LLMFullResponseEndFrame):
+            self.responses_in_progress = max(0, self.responses_in_progress - 1)
             if self._llm_response_text:
                 response = "".join(self._llm_response_text)
                 if response.strip():
@@ -240,6 +250,7 @@ class TextTurnResult:
     assistant_text: tuple[str, ...]
     state: dict[str, Any]
     current_node: str | None
+    error: str | None = None
 
 
 class _TextFlowManager(StateContextFlowManager):
@@ -286,6 +297,7 @@ class TextSession:
         self._flush_timeout_secs = flush_timeout_secs
         self._started = False
         self._finished = False
+        self._response_error: str | None = None
         self._closed = False
         self._runner_task: asyncio.Task | None = None
         self._assistant_response = asyncio.Event()
@@ -324,6 +336,12 @@ class TextSession:
         flow_context_ready_event.set()
         self.flow_manager._flow_context_ready_event = flow_context_ready_event
         cast(Any, self.llm)._flow_context_ready_event = flow_context_ready_event
+        recorder = TelemetryRecorder(
+            call_id=call_id, provider="text", model=str(llm._settings.model)
+        )
+        self.flow_manager._telemetry = recorder
+        if isinstance(llm, (AllLLMService, PhoneLLMService)):
+            llm._telemetry = recorder
         if isinstance(self.llm, PhoneLLMService):
             self.flow_manager._llm_prompt_profile = "phone_llm"
             self.flow_manager._phone_llm_role_message = NodePrompts().get(
@@ -347,6 +365,10 @@ class TextSession:
         async def _on_pipeline_finished(worker, frame):
             self._finished = True
 
+        @self.worker.event_handler("on_pipeline_error")
+        async def _on_pipeline_error(worker, frame):
+            self._response_error = frame.error
+
         @self.context_aggregator.assistant().event_handler("on_assistant_turn_stopped")
         async def _on_assistant_turn_stopped(aggregator, message):
             self._assistant_response.set()
@@ -354,6 +376,18 @@ class TextSession:
         @self.llm.event_handler("on_function_calls_started")
         async def _on_function_calls_started(service, function_calls):
             self._function_call_started.set()
+
+    @property
+    def assistant_transcript(self) -> tuple[str, ...]:
+        """All emitted text, including an unfinished streamed response."""
+        return self.output.transcript
+
+    @property
+    def uncommitted_assistant_text(self) -> str:
+        """Diagnostic model text withheld from the caller until stream validation."""
+        return getattr(self.llm, "uncommitted_response_text", "") or getattr(
+            self.llm, "rejected_response_text", ""
+        )
 
     @property
     def finished(self) -> bool:
@@ -395,6 +429,7 @@ class TextSession:
             assistant_text=tuple(self.output.outputs),
             state=copy.deepcopy(self.flow_manager.state),
             current_node=self.flow_manager.current_node,
+            error=self._response_error,
         )
 
     async def send_user_turn(self, text: str) -> TextTurnResult:
@@ -402,6 +437,9 @@ class TextSession:
             raise RuntimeError("TextSession must be started and open")
 
         output_start = len(self.output.outputs)
+        if isinstance(self.llm, AllLLMService):
+            self.llm.reset_response_diagnostics()
+        self._response_error = None
         self._assistant_response.clear()
         self._function_call_started.clear()
         self._node_set_event.clear()
@@ -421,23 +459,17 @@ class TextSession:
         await asyncio.wait_for(
             self._assistant_response.wait(), timeout=self._flush_timeout_secs
         )
-        if self._function_call_started.is_set():
-            try:
-                await asyncio.wait_for(
-                    self._node_set_event.wait(), timeout=self._flush_timeout_secs
-                )
-            except TimeoutError:
-                pass
         await self._flush()
         return TextTurnResult(
             user_text=text,
             assistant_text=tuple(self.output.outputs[output_start:]),
             state=copy.deepcopy(self.flow_manager.state),
             current_node=self.flow_manager.current_node,
+            error=self._response_error,
         )
 
     async def _flush(self) -> None:
-        previous_signature: tuple[str | None, int, bool, bool, bool, bool] | None = None
+        previous_signature: tuple | None = None
         stable_polls = 0
         max_polls = max(20, int(self._flush_timeout_secs / 0.01))
         for _ in range(max_polls):
@@ -456,8 +488,9 @@ class TextSession:
                 self.context_aggregator.assistant().has_function_calls_in_progress,
                 bool(getattr(self.llm, "_function_call_tasks", {})),
                 bool(getattr(self.flow_manager, "_pending_transition", None)),
+                self.output.responses_in_progress > 0,
             )
-            if signature == previous_signature:
+            if signature == previous_signature and not any(signature[3:]):
                 stable_polls += 1
                 if stable_polls >= 2:
                     return

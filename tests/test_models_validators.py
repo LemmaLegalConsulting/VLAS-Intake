@@ -328,7 +328,7 @@ def test_exhaustive_zero_listing_still_collapses_to_no_household_income():
             "Jane": {
                 "No Household Income": {"amount": 0, "period": "Monthly"},
                 "Employment": {"amount": 0, "period": "Monthly"},
-                "Income Not Provided": {"amount": 0, "period": "Monthly"},
+                "Child Support": {"amount": 0, "period": "Monthly"},
             }
         }
     )

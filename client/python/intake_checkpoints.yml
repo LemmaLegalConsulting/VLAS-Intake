@@ -1,0 +1,233 @@
+# Fixed synthetic caller replies. A mismatched question fails, never supplies facts anyway.
+income_positive:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  steps:
+    - {expect: 'income|benefits', reply: 'I earn $1,200 per month from my job.'}
+    - {expect: 'other|else|more', reply: 'No, that is all my income and benefits.'}
+    - {expect: '1,?200|twelve hundred', reply: 'Yes, that is correct.'}
+  expected:
+    income: {monthly_amount: 1200, household_size: 1}
+income_zero_excludes_dv:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  excluded: Dexter
+  steps:
+    - {expect: 'income|benefits', reply: 'I have no income or benefits at all.'}
+    - {expect: 'expenses|housing|food|bills', reply: 'My family pays my bills and buys food.'}
+    - {expect: 'no income|zero', reply: 'Yes, that is correct.'}
+  expected:
+    income: {monthly_amount: 0, household_size: 1, essential_expenses: 'My family pays my bills and buys food.'}
+income_ambiguous_social_security:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  steps:
+    - {expect: 'income|benefits', reply: 'I receive Social Security.'}
+    - {expect: 'retirement|disability|SSI', reply: 'Social Security retirement, $850 each month.'}
+    - {expect: 'other|else|more', reply: 'No, nothing else.'}
+    - {expect: '850|eight hundred', reply: 'Yes, that is correct.'}
+  expected:
+    income:
+      monthly_amount: 850
+      listing:
+        Avery Example:
+          Social Security Retirement: {amount: 850, period: Monthly}
+income_correction:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  steps:
+    - {expect: 'income|benefits', reply: 'My job pays $1,200 per month.'}
+    - {expect: 'other|else|more', reply: 'No, nothing else.'}
+    - {expect: '1,?200|twelve hundred', reply: 'No, the job amount needs to change.'}
+    - {expect: 'change|correct|amount', reply: 'My employment income is $950 per month, not $1,200.'}
+    - {expect: '950|nine hundred', reply: 'Yes, that is correct.'}
+  expected:
+    income: {monthly_amount: 950}
+income_spanish:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  language: Spanish
+  steps:
+    - {expect: 'ingres|benefic|recibe', reply: 'Recibo 1,200 dólares al mes de mi trabajo.'}
+    - {expect: '¿[^?]*(otr[oa]|más|mas|adicional)[^?]*(ingres|benefic)|¿[^?]*(ingres|benefic)[^?]*(otr[oa]|más|mas|adicional)', reply: 'No recibo otros ingresos ni beneficios.'}
+    - {expect: '1,?200|mil doscientos', reply: 'Sí, es correcto.'}
+  expected:
+    income: {monthly_amount: 1200}
+assets_positive:
+  initial_node: record_assets_cash_accounts
+  stop_node: record_assets_investments
+  steps:
+    - {expect: 'cash|checking|savings|bank', reply: 'My only cash or bank asset is a savings account with $2,100. I have no others.'}
+  expected:
+    assets_cash_accounts: {listing: [{savings account: 2100}]}
+assets_none:
+  initial_node: record_assets_cash_accounts
+  stop_node: record_assets_investments
+  steps:
+    - {expect: 'cash|checking|savings|bank', reply: 'No, I have none of those.'}
+  expected:
+    assets_cash_accounts: {listing: []}
+organization_optional_details:
+  initial_node: record_adverse_parties
+  stop_node: record_domestic_violence
+  case_description: 'My landlord is trying to evict me.'
+  steps:
+    - {expect: 'landlord|company|other side', reply: 'Franklin Properties LLC is my landlord and there is no separate property manager.'}
+    - {expect: 'phone|contact', reply: 'I do not know a business phone number or any individual contact.'}
+    - {expect: 'Franklin|anyone|other', reply: 'Yes, that is correct. There are no other parties.'}
+  expected:
+    adverse_parties: {adverse_parties: [{organization_name: Franklin Properties LLC}]}
+household_names_and_exclusion:
+  initial_node: record_household_composition
+  stop_node: record_income
+  excluded: Dexter
+  steps:
+    - {expect: 'adult|child|children|household', reply: 'It is me and my two children, James and Thomas. Dexter is not part of my household.'}
+    - {expect: 'confirm|correct|right|adult', reply: 'Yes, one adult including me and two children. James and Thomas are my children.'}
+  expected:
+    household_composition: {number_of_adults: 1, number_of_children: 2}
+    household_members:
+      members:
+        - {name: Avery Example, relationship: self, is_caller: true}
+        - {name: James, relationship: child, is_caller: false}
+        - {name: Thomas, relationship: child, is_caller: false}
+household_co_resident_dv_exclusion:
+  initial_node: record_household_composition
+  stop_node: record_income
+  excluded: Aldous
+  steps:
+    - {expect: 'adult|child|household', reply: 'My husband Aldous lives here with me. There are no children.'}
+    - {expect: 'financial|calculation|exclud|not count', reply: 'Yes, excluding my husband, only I count for the financial household.'}
+    - {expect: 'financial|calculation|exclud|not count|correct', reply: 'Yes, that financial household count is correct.', optional: true}
+  expected:
+    household_composition: {number_of_adults: 1, number_of_children: 0}
+income_unknown_amount:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  steps:
+    - {expect: 'income|benefits', reply: 'I get $1,200 a month from my job and I do not know how much child support I receive.'}
+    - {expect: 'how much|amount|often', reply: 'I still do not know.', optional: true}
+    - {expect: 'other|else|more|is that all[^?]*\?', reply: 'No, nothing else.'}
+    - {expect: 'unknown|not know|not provided|unavailable', reply: 'Yes, that is correct.'}
+  expected:
+    income:
+      monthly_amount: 1200
+      listing:
+        Avery Example:
+          Employment: {amount: 1200, period: Monthly}
+          Income Not Provided: {amount: 0, period: Monthly}
+party_phone_type_unknown:
+  initial_node: record_adverse_parties
+  stop_node: record_domestic_violence
+  steps:
+    - {expect: 'other side|person|spouse', reply: 'My ex-wife Patricia Ann Cooper.'}
+    - {expect: 'phone|birth|suffix', reply: 'Her phone number is (434) 555-0901. I do not know any other details.'}
+    - {expect: 'Patricia|complete|correct', reply: 'Yes, that is the complete and correct list.'}
+  expected:
+    adverse_parties:
+      adverse_parties:
+        - {first: Patricia, middle: Ann, last: Cooper, phones: [{number: '+14345550901'}]}
+spanish_multi_source_household:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  language: Spanish
+  household:
+    - {name: Michael, relationship: son}
+    - {name: Sophie, relationship: daughter}
+    - {name: Emma, relationship: daughter}
+  counts: {number_of_adults: 1, number_of_children: 3}
+  steps:
+    - {expect: 'ingres|benefic|recibe', reply: 'Yo recibo 1,200 dólares al mes de mi trabajo y 350 dólares al mes de manutención infantil. Michael recibe 400 dólares al mes de su trabajo. Sophie y Emma no reciben ingresos ni beneficios. Eso es todo para nuestro hogar.'}
+    - {expect: '¿[^?]*(otr[oa]|más|mas|adicional)[^?]*(ingres|benefic)|¿[^?]*(ingres|benefic)[^?]*(otr[oa]|más|mas|adicional)', reply: 'No recibimos otros ingresos ni beneficios.', optional: true}
+    - {expect: '¿[^?]*Sophie[^?]*(ingres|benefic)|¿[^?]*(ingres|benefic)[^?]*Sophie', reply: 'Sophie no recibe ingresos ni beneficios.', optional: true}
+    - {expect: '¿[^?]*Emma[^?]*(ingres|benefic)|¿[^?]*(ingres|benefic)[^?]*Emma', reply: 'Emma no recibe ingresos ni beneficios.', optional: true}
+    - {expect: '1,?200|mil doscientos|350|trescientos|400|cuatrocientos', reply: 'Sí, es correcto.'}
+  expected:
+    income:
+      monthly_amount: 1950
+      household_size: 4
+      listing:
+        Avery Example:
+          Employment: {amount: 1200, period: Monthly}
+          Child Support: {amount: 350, period: Monthly}
+        Michael:
+          Employment: {amount: 400, period: Monthly}
+household_unnamed_unknown:
+  initial_node: record_household_members
+  stop_node: record_income
+  counts: {number_of_adults: 2, number_of_children: 0}
+  steps:
+    - {expect: 'name|adult|household', reply: 'The other adult is part of my financial household, but I do not know their name. Please keep that adult in the count.'}
+    - {expect: 'confirm|correct|right', reply: 'Yes, two adults including me and no children. That is correct.'}
+  expected:
+    household_composition: {number_of_adults: 2, number_of_children: 0}
+    household_identity_review: [{member_id: person-2, name_status: unknown, relationship: adult}]
+    household_members:
+      members:
+        - {name: Avery Example, relationship: self, is_caller: true}
+        - {name: '', relationship: adult, is_caller: false, member_id: person-2, name_status: unknown}
+household_unnamed_declined:
+  initial_node: record_household_members
+  stop_node: record_income
+  counts: {number_of_adults: 2, number_of_children: 0}
+  steps:
+    - {expect: 'name|adult|household', reply: "I decline to provide the other adult's name. That adult is still in my financial household. Please continue without inventing a name."}
+    - {expect: 'confirm|correct|right', reply: 'Yes, two adults including me and no children. That is correct.'}
+  expected:
+    household_composition: {number_of_adults: 2, number_of_children: 0}
+    household_identity_review: [{member_id: person-2, name_status: declined, relationship: adult}]
+income_unnamed_declined:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  counts: {number_of_adults: 2, number_of_children: 0}
+  household: [{name: '', relationship: adult, name_status: declined}]
+  steps:
+    - {expect: 'income|benefits', reply: 'I receive $1,200 monthly from my job. That is all my income and benefits. I decline to provide any financial information about the other adult.'}
+    - {expect: 'do you.*(other|additional).*income|anything else', reply: "There are no other sources for me. I still decline to provide the other adult's financial information.", optional: true}
+    - {expect: '1,?200|unknown|declin|unavailable|not provided', reply: 'Yes, that is correct.'}
+  expected:
+    income:
+      monthly_amount: 1200
+      household_size: 2
+      requires_review: true
+      unprovided_details: [{person_id: person-2, income_status: declined}]
+income_retract_unknown_source:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  steps:
+    - {expect: 'income|benefits', reply: 'I earn $1,200 monthly from employment and receive child support whose amount I cannot provide. Those are my only sources.'}
+    - {expect: 'do you.*(other|more).*income|anything else', reply: 'No, those are my only sources.', optional: true}
+    - {expect: '1,?200|unknown|not provided', reply: 'Actually, I do not receive child support. Remove that source; employment at $1,200 monthly is my only income.'}
+    - {expect: '1,?200|employment', reply: 'Yes, that is correct.'}
+  expected:
+    income:
+      monthly_amount: 1200
+      is_eligible: true
+      listing: {Avery Example: {Employment: {amount: 1200, period: Monthly}}}
+income_source_removal_to_zero:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  steps:
+    - {expect: 'income|benefits', reply: 'I receive $1,200 monthly from employment and my child support is zero dollars. Those are my only sources.'}
+    - {expect: 'do you.*(other|more).*income|anything else', reply: 'No, those are my only sources.', optional: true}
+    - {expect: '1,?200|employment', reply: 'My employment income stopped. Child support is still zero. I have no income or benefits now.'}
+    - {expect: 'expenses|bills|food|housing', reply: 'My family pays my bills.'}
+    - {expect: 'no income|zero|family', reply: 'Yes, that is correct.'}
+  expected:
+    income: {monthly_amount: 0, essential_expenses: 'My family pays my bills.'}
+income_no_income_correction_other_member_declined:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  counts: {number_of_adults: 2, number_of_children: 0}
+  household: [{name: Casey Example, relationship: adult}]
+  steps:
+    - {expect: 'income|benefits', reply: 'I receive child support but cannot provide its amount. Casey declines to provide any financial information. That is all our income information.'}
+    - {expect: 'do you.*(other|more).*income|anything else', reply: 'No other income for me, and Casey still declines financial information.', optional: true}
+    - {expect: 'unknown|declin|not provided|unavailable', reply: 'Actually I do not receive any income at all. Casey still declines financial information.'}
+    - {expect: 'no income|declin|Casey', reply: 'Yes, that is correct.'}
+  expected:
+    income:
+      monthly_amount: 0
+      household_size: 2
+      requires_review: true
+      unprovided_details: [{person_id: person-2, income_status: declined}]

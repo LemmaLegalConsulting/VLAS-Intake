@@ -1,3 +1,7 @@
+## Gemma 4 intake testing
+
+Before running or adding regression, full-call, or exploratory Gemma 4 intake tests, follow the [caller policy](README.md#caller-policy-for-gemma-4-intake-tests).
+
 ## Agent skills
 
 ### Issue tracker

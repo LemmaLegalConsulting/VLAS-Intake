@@ -1,0 +1,163 @@
+# Synthetic fixed callers for the next income probes. Never real-call data.
+# Keep failed scenarios as evidence; unexpected questions are errors, not fallbacks.
+two_jobs_same_category_together:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  steps:
+  - expect: income|benefits
+    reply: I have two separate jobs. My cafe job pays $800 monthly and my library job pays $600 monthly. Those are my only income and benefits.
+  - expect: (?s)(?=.*(?:1,?400|800|600))(?=.*(?:correct|right|confirm))
+    reply: Yes, that is correct.
+  expected:
+    income:
+      monthly_amount: 1400
+      is_eligible: true
+      listing:
+        Avery Example:
+          Employment: {amount: 1400, period: Monthly}
+two_jobs_same_category_separate_turns:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  steps:
+  - expect: income|benefits
+    reply: My cafe job pays $800 monthly.
+  - expect: other|else|more|is that all[^?]*\?
+    reply: I also have a separate library job paying $600 monthly. Those two jobs are all my income and benefits.
+  - expect: (?s)(?=.*(?:1,?400|800|600))(?=.*(?:correct|right|confirm))
+    reply: Yes, that is correct.
+  expected:
+    income:
+      monthly_amount: 1400
+      is_eligible: true
+      listing:
+        Avery Example:
+          Employment: {amount: 1400, period: Monthly}
+two_jobs_mixed_periods:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  steps:
+  - expect: income|benefits
+    reply: I have two separate jobs. My cafe job pays $800 monthly and my library job pays $150 every week. Those are my only income and benefits.
+  - expect: (?s)(?=.*(?:800|150|1,?450))(?=.*(?:correct|right|confirm))
+    reply: Yes, that is correct.
+  expected:
+    income:
+      monthly_amount: 1450
+      is_eligible: true
+      listing:
+        Avery Example:
+          Employment: {amount: 17400, period: Annually}
+two_jobs_correct_only_library:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  steps:
+  - expect: income|benefits
+    reply: My cafe job pays $800 monthly and my separate library job pays $600 monthly. Those are my only income and benefits.
+  - expect: (?s)(?=.*(?:800|600|1,?400))(?=.*(?:correct|right|confirm))
+    reply: No, only the library job amount is wrong. The library job pays $450 monthly, not $600. The cafe job remains $800 monthly. Those two jobs are still my only income and benefits.
+  - expect: (?s)(?=.*(?:450|1,?250))(?=.*(?:correct|right|confirm))
+    reply: Yes, that is correct.
+  expected:
+    income:
+      monthly_amount: 1250
+      is_eligible: true
+      listing:
+        Avery Example:
+          Employment: {amount: 1250, period: Monthly}
+two_jobs_one_unavailable:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  steps:
+  - expect: income|benefits
+    reply: My cafe job pays $800 monthly and my separate library job pays $600 monthly. Those are my only income and benefits.
+  - expect: (?s)(?=.*(?:800|600|1,?400))(?=.*(?:correct|right|confirm))
+    reply: No, the library job amount was a mistake. I receive income from the library job but do not know its amount and cannot provide it. My cafe job remains $800 monthly. Those two jobs are still my only income and benefits.
+  - expect: (?s)(?=.*800)(?=.*(?:unknown|unavailable|not provided|review))(?=.*(?:correct|right|confirm))
+    reply: Yes, that is correct.
+  expected:
+    income:
+      monthly_amount: 800
+      is_eligible: null
+      requires_review: true
+      listing:
+        Avery Example:
+          Employment: {amount: 800, period: Monthly}
+          Income Not Provided: {amount: 0, period: Monthly}
+      # Exact labelled unavailable-source isolation is asserted in HTTP tests.
+known_unknown_declined_known_chain:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  steps:
+  - expect: income|benefits
+    reply: My only income is employment of $1,200 monthly. I receive no other income or benefits.
+  - expect: (?s)(?=.*1,?200)(?=.*(?:correct|right|confirm))
+    reply: No, that employment amount is wrong. I do not know the amount and cannot provide it. Employment is still my only source.
+  - expect: (?s)(?=.*(?:unknown|unavailable|not provided|review))(?=.*(?:correct|right|confirm))
+    reply: Please correct the reason for the unavailable employment amount. I know the amount but decline to disclose it. Employment is still my only source.
+  - expect: (?s)(?=.*(?:declin|not provid|review))(?=.*(?:correct|right|confirm))
+    reply: I have changed my mind. The employment amount is $950 monthly. It is my only source, and that is my complete financial information.
+  - expect: (?s)(?=.*950)(?=.*(?:correct|right|confirm))
+    reply: Yes, that is correct.
+  expected:
+    income:
+      monthly_amount: 950
+      is_eligible: true
+      requires_review: null
+      unprovided_details: null
+      listing:
+        Avery Example:
+          Employment: {amount: 950, period: Monthly}
+refusal_partial_then_complete_chain:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  steps:
+  - expect: income|benefits
+    reply: I decline to disclose any of my financial information.
+  - expect: (?s)(?=.*(?:declin|not provid|unavailable|review))(?=.*(?:correct|right|confirm))
+    reply: I will share only my employment amount, $900 monthly. I still decline to disclose whether I have other sources or benefits. This is not my complete financial information.
+  - expect: (?s)(?=.*900)(?=.*(?:correct|right|confirm))
+    reply: I will now disclose my complete finances. In addition to that $900 monthly employment, I receive $200 monthly child support. Those are my only sources and benefits. Replace my earlier refusal with this complete information.
+  - expect: (?s)(?=.*200)(?=.*(?:correct|right|confirm))
+    reply: Yes, that is correct.
+  expected:
+    income:
+      monthly_amount: 1100
+      is_eligible: true
+      requires_review: null
+      unprovided_details: null
+      listing:
+        Avery Example:
+          Employment: {amount: 900, period: Monthly}
+          Child Support: {amount: 200, period: Monthly}
+household_member_removed_after_income_coverage:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  counts: {number_of_adults: 2, number_of_children: 0}
+  household: [{name: Casey, relationship: adult}]
+  steps:
+  - expect: income|benefits
+    reply: My only income is employment of $1,000 monthly. Casey's only income is employment of $500 monthly. Neither of us has other income or benefits.
+  - expect: (?s)(?=.*500)(?=.*(?:correct|right|confirm))
+    reply: No, I need to correct the household itself. Casey moved out and is no longer part of my financial household. Remove Casey from the household and the income calculation. I am the only adult, with no children, and my own employment remains $1,000 monthly.
+  - expect: (?s)(?=.*(?:household|adult|Casey))(?=.*(?:correct|right|confirm))
+    reply: Yes, only I am in the financial household, one adult and no children. That household correction is correct.
+  - expect: (?s)(?=.*1,?000)(?=.*(?:correct|right|confirm))
+    reply: Yes, that is correct.
+  expected:
+    household_composition: {number_of_adults: 1, number_of_children: 0}
+    income: {monthly_amount: 1000, household_size: 1, is_eligible: true}
+household_member_added_after_income_coverage:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  steps:
+  - expect: income|benefits
+    reply: My only income is employment of $1,000 monthly. I have no other income or benefits.
+  - expect: (?s)(?=.*1,?000)(?=.*(?:correct|right|confirm))
+    reply: No, I left someone out of the financial household. Casey is another adult in my financial household. There are two adults including me and no children. Casey's only income is employment of $500 monthly, with no other income or benefits. My own income remains $1,000 monthly.
+  - expect: (?s)(?=.*(?:household|adult|Casey))(?=.*(?:correct|right|confirm))
+    reply: Yes, Casey and I are the financial household, two adults and no children. That household correction is correct.
+  - expect: (?s)(?=.*(?:500|1,?500))(?=.*(?:correct|right|confirm))
+    reply: Yes, that is correct.
+  expected:
+    household_composition: {number_of_adults: 2, number_of_children: 0}
+    income: {monthly_amount: 1500, household_size: 2, is_eligible: true}

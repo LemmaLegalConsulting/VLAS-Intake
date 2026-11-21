@@ -166,8 +166,11 @@ async def run_case(
     case: Case,
     max_tokens: int,
     timeout: float = 60,
+    *,
+    request: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    request = request_for(variant, case, max_tokens)
+    if request is None:
+        request = request_for(variant, case, max_tokens)
     row: dict[str, Any] = {
         "variant": variant.name,
         "model": variant.model_id,
@@ -190,6 +193,8 @@ async def run_case(
         "prompt_tokens": None,
         "completion_tokens": None,
         "reasoning_tokens": None,
+        "cached_prompt_tokens": None,
+        "reported_service_tier": None,
         "tool_calls": [],
         "text": "",
     }
@@ -205,7 +210,14 @@ async def run_case(
                 elapsed = round((time.perf_counter() - started) * 1000, 1)
                 if row["first_chunk_ms"] is None:
                     row["first_chunk_ms"] = elapsed
+                tier = getattr(chunk, "service_tier", None)
+                if tier:
+                    row["reported_service_tier"] = tier
                 if chunk.usage:
+                    prompt_details = getattr(chunk.usage, "prompt_tokens_details", None)
+                    row["cached_prompt_tokens"] = getattr(
+                        prompt_details, "cached_tokens", None
+                    )
                     row["prompt_tokens"] = chunk.usage.prompt_tokens
                     row["completion_tokens"] = chunk.usage.completion_tokens
                     details = getattr(chunk.usage, "completion_tokens_details", None)

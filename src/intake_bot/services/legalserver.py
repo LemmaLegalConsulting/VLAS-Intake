@@ -1018,6 +1018,39 @@ async def _save_note(
     )
 
 
+def _intake_review_text(state: dict[str, Any]) -> str:
+    lines = []
+    members = state.get("household_identity_review", [])
+    for member in members if isinstance(members, list) else []:
+        if isinstance(member, dict) and member.get("name_status") in (
+            "unknown",
+            "declined",
+        ):
+            lines.append(
+                f"Household identity requires review: {member.get('relationship', 'household member')} ({member.get('member_id', 'unidentified')}), name {member['name_status']}."
+            )
+    income = state.get("income")
+    if isinstance(income, dict) and income.get("requires_review"):
+        lines.append(
+            "Income eligibility requires review: financial information is unknown or declined; the recorded monthly amount is known income only, not a complete household total."
+        )
+    case_type = state.get("case_type")
+    if isinstance(case_type, dict) and case_type.get("requires_review"):
+        lines.append(
+            f"Case type requires review: {case_type.get('review_reason', 'unresolved')}."
+        )
+        if case_type.get("clarification_question") and case_type.get(
+            "clarification_answer"
+        ):
+            lines.extend(
+                [
+                    f"Question asked: {case_type['clarification_question']}",
+                    f"Caller answer: {case_type['clarification_answer']}",
+                ]
+            )
+    return "\n".join(lines)
+
+
 async def _save_case_description_note(
     session: aiohttp.ClientSession,
     matter_uuid: str,
@@ -1139,6 +1172,16 @@ async def _save_rejection_note(
 
 
 async def save_intake_legalserver(state: dict) -> LegalServerPersistenceResult:
+    case_type = state.get("case_type")
+    if state.get("_case_classifier_development") or (
+        isinstance(case_type, dict) and case_type.get("requires_review")
+    ):
+        # Do not submit until the VLAS tenant and a staffed review disposition
+        # have been verified. A development call is not a live intake.
+        return LegalServerPersistenceResult(
+            overall=LegalServerOverall.SKIPPED,
+            message="Case classifier development/review hold; no matter submitted",
+        )
     if ev_is_true("LEGALSERVER_TESTING_DISABLE_CONNECTION"):
         logger.debug("LegalServer connection disabled")
         return LegalServerPersistenceResult(
@@ -1208,6 +1251,25 @@ async def save_intake_legalserver(state: dict) -> LegalServerPersistenceResult:
                         state["case_type"],
                         overall_deadline,
                         cache,
+                    )
+                )
+            if review_text := _intake_review_text(state):
+                ops.append(
+                    await _save_note(
+                        session,
+                        matter_uuid,
+                        overall_deadline,
+                        NotePayload(
+                            subject="Intake Review",
+                            body=review_text,
+                            note_type={"lookup_value_name": "General Notes"},
+                        ),
+                        OperationKind.INTAKE_REVIEW,
+                        "intake review",
+                        review_text,
+                        cache,
+                        ("subject", "note_type", "active"),
+                        update_on_conflict=True,
                     )
                 )
             if "assets" in state:
@@ -1321,6 +1383,7 @@ def _collect_fallback_content(
     case_desc = ""
     assets_line = ""
     rejection_line = ""
+    review_line = ""
     for r in ops:
         if r.outcome in (OperationOutcome.SUCCESS, OperationOutcome.SKIPPED):
             continue
@@ -1332,6 +1395,8 @@ def _collect_fallback_content(
             ap_lines.append(r._fallback_content)
         elif r.kind == OperationKind.CASE_DESCRIPTION and r._fallback_content:
             case_desc = r._fallback_content
+        elif r.kind == OperationKind.INTAKE_REVIEW and r._fallback_content:
+            review_line = r._fallback_content
         elif r.kind == OperationKind.ASSETS and r._fallback_content:
             assets_line = r._fallback_content
         elif r.kind == OperationKind.REJECTION_REASON and r._fallback_content:
@@ -1350,6 +1415,8 @@ def _collect_fallback_content(
             if assets_line.startswith("Assets:")
             else f"Assets: {assets_line}"
         )
+    if review_line:
+        parts.append(f"Intake review: {review_line}")
     if rejection_line:
         parts.append(f"Rejection reason: {rejection_line}")
     elif rejection_reason_name and not any(
@@ -1388,8 +1455,9 @@ def _build_matter_payload(state: dict[str, Any]) -> dict[str, Any] | None:
         if phone_number and phone_type:
             payload[f"""{phone_type}_phone"""] = phone_number
 
-    if isinstance(state.get("case_type"), dict):
-        legal_problem_code = state["case_type"].get("legal_problem_code")
+    case_type = state.get("case_type")
+    if isinstance(case_type, dict) and not case_type.get("requires_review"):
+        legal_problem_code = case_type.get("legal_problem_code")
         if isinstance(legal_problem_code, str):
             normalized_code = legal_problem_code.strip()
             if normalized_code and not normalized_code.startswith("00"):
@@ -1467,15 +1535,16 @@ def _build_matter_payload(state: dict[str, Any]) -> dict[str, Any] | None:
 
     if (
         not rejection_reason_name
-        and isinstance(state.get("case_type"), dict)
-        and not state["case_type"].get("is_eligible", True)
+        and isinstance(case_type, dict)
+        and not case_type.get("requires_review")
+        and case_type.get("is_eligible") is False
     ):
         rejection_reason_name = "Not LSC-Permissible"
 
     if (
         not rejection_reason_name
         and isinstance(state.get("income"), dict)
-        and not state["income"].get("is_eligible", True)
+        and state["income"].get("is_eligible") is False
     ):
         rejection_reason_name = "Over Income"
 

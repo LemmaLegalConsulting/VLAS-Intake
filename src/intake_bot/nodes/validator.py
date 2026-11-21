@@ -16,6 +16,11 @@ from intake_bot.models.validator import (
     OtherPropertyAssets,
 )
 from intake_bot.services.classifier import Classifier
+from intake_bot.services.gemma_classifier import (
+    ClarificationExchange,
+    Classification,
+    GemmaCaseClassifier,
+)
 from intake_bot.services.phonenumber import phone_number_is_valid
 from intake_bot.services.poverty import poverty_scale_income_qualifies
 from intake_bot.services.reference_data import ReferenceDataLoader
@@ -67,9 +72,9 @@ class IntakeValidator:
 
     ASSET_EXEMPT_SINGLE_WORDS, ASSET_EXEMPT_PHRASES = _load_asset_exemptions()
 
-    def __init__(self):
+    def __init__(self, classifier: Classifier | GemmaCaseClassifier | None = None):
         self.reference_data = ReferenceDataLoader()
-        self.classifier = Classifier()
+        self.classifier = classifier if classifier is not None else Classifier()
 
     @classmethod
     def assets_validate(
@@ -318,17 +323,15 @@ class IntakeValidator:
         return self.reference_data.resolve_service_area(location)
 
     async def check_case_type(
-        self, case_description: str, language: str = "English"
-    ) -> ClassificationResponse:
-        """
-        Check if the caller's legal problem is a type of case that we can handle.
-
-        Uses the local Classifier to classify the legal problem. Returns a dict with:
-        - legal_problem_code: Full code string (e.g., "63 Private Landlord/Tenant")
-        - confidence: 0-1 score
-        - is_eligible: bool (False if code starts with "00")
-        - follow_up_questions: Optional questions if confidence is below threshold
-        """
+        self,
+        case_description: str,
+        language: str = "English",
+        *,
+        exchange: ClarificationExchange | None = None,
+    ) -> ClassificationResponse | Classification:
+        """Classify the issue through the configured classifier, never by fallback."""
+        if isinstance(self.classifier, GemmaCaseClassifier):
+            return await self.classifier.classify(case_description, language, exchange)
         return await self.classifier.classify(
             problem_description=case_description, language=language
         )

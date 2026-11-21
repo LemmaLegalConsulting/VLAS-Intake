@@ -3,7 +3,7 @@ import re
 
 from dotenv import load_dotenv
 
-load_dotenv(override=True)
+load_dotenv(os.getenv("INTAKE_BOT_ENV_FILE") or None, override=True)
 
 
 def require_ev(key: str) -> str:

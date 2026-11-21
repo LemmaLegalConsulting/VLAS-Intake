@@ -32,6 +32,7 @@ class OperationKind(str, Enum):
     ALIAS = "alias"
     ADVERSE_PARTY = "adverse_party"
     CASE_DESCRIPTION = "case_description"
+    INTAKE_REVIEW = "intake_review"
     ASSETS = "assets"
     REJECTION_REASON = "rejection_reason"
     FALLBACK_NOTE = "fallback_note"

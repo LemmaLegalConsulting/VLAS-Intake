@@ -1,6 +1,7 @@
 import unicodedata
 from datetime import date
 from enum import Enum
+from typing import Literal
 
 from pydantic import (
     BaseModel,
@@ -170,10 +171,25 @@ class AdverseParties(RootModel[list[AdverseParty]]):
 
 
 class HouseholdMember(BaseModel):
-    name: str = Field(min_length=1)
+    name: str = ""
     relationship: str = Field(min_length=1)
     is_caller: bool = False
     adverse_party_name: str | None = None
+    member_id: str | None = Field(default=None, min_length=1)
+    name_status: Literal["unknown", "declined"] | None = None
+
+    @model_validator(mode="after")
+    def require_explicit_identity(self):
+        if self.name_status is None:
+            if not self.name:
+                raise ValueError("A named household member needs an actual name.")
+        elif (
+            self.name or not self.member_id or self.is_caller or self.adverse_party_name
+        ):
+            raise ValueError(
+                "An unnamed member needs a stable member_id and no name, caller flag, or adverse-party link."
+            )
+        return self
 
     @field_validator("name", "relationship", "adverse_party_name", mode="before")
     @classmethod
@@ -191,6 +207,15 @@ class HouseholdMember(BaseModel):
 
 class HouseholdMembers(RootModel[list[HouseholdMember]]):
     root: list[HouseholdMember] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def require_distinct_identities(self):
+        identities = [member.member_id for member in self.root if member.member_id]
+        if len(set(identities)) != len(identities):
+            raise ValueError(
+                "Each household member must have a distinct stable identity."
+            )
+        return self
 
 
 ######################################################################
@@ -500,12 +525,11 @@ class MemberIncome(
         redundant entries downstream would create unnecessary LegalServer income
         records and add noise to the pipeline state.
 
-        Exception: a member whose only entry is "Income Not Provided" at $0 is
-        an explicit "I do not know the amount" answer, not an exhaustive zero
-        listing, so it is preserved.  The guided interview and the legacy
-        model both use exactly that single-entry shape for unknown amounts.
+        Exception: "Income Not Provided" at $0 means an amount is unavailable,
+        not zero income. Preserve it even when other reported sources are zero;
+        otherwise missing financial information would become false zero income.
 
-        Post-condition: if all amounts were 0 and the listing is not a sole
+        Post-condition: if all amounts were 0 and the listing contains no
         "Income Not Provided" entry, self.root contains exactly one entry:
         {"No Household Income": IncomeDetail(amount=0, period=Monthly)}.
 
@@ -516,7 +540,7 @@ class MemberIncome(
         if not self.root:
             return self
         if all(detail.amount == 0 for detail in self.root.values()):
-            if set(self.root) == {"Income Not Provided"}:
+            if "Income Not Provided" in self.root:
                 return self
             self.root = {
                 "No Household Income": IncomeDetail(

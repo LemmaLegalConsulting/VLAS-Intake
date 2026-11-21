@@ -1,0 +1,182 @@
+# Synthetic fixed callers for household corrections during income confirmation.
+# Original failing addition/removal callers remain in income_followup_checkpoints.yml.
+remove_member_with_unavailable_finances:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  counts: {number_of_adults: 2, number_of_children: 0}
+  household: [{name: Casey, relationship: adult}]
+  steps:
+  - expect: income|benefits
+    reply: My only income is employment of $1,000 monthly. I do not know any of Casey's income or benefits information and cannot provide any of it.
+  - expect: (?s)(?=.*1,?000)(?=.*(?:correct|right|confirm))
+    reply: No, Casey moved out and is no longer part of my financial household. Remove Casey from the household and the financial calculation. I am the only adult, with no children. My own employment remains $1,000 monthly, my only income or benefits.
+  - expect: (?s)(?=.*(?:household|adult))(?=.*(?:correct|right|confirm))
+    reply: Yes, only I am in the financial household, one adult and no children. That household correction is correct.
+  - expect: (?s)(?=.*1,?000)(?=.*(?:correct|right|confirm))
+    reply: Yes, that income summary is correct.
+  expected:
+    household_composition: {number_of_adults: 1, number_of_children: 0}
+    income:
+      monthly_amount: 1000
+      household_size: 1
+      is_eligible: true
+      requires_review: null
+      unprovided_details: null
+      listing:
+        Avery Example:
+          Employment: {amount: 1000, period: Monthly}
+add_unnamed_member_with_declined_finances:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  steps:
+  - expect: income|benefits
+    reply: My only income is employment of $1,000 monthly. I receive no other income or benefits.
+  - expect: (?s)(?=.*1,?000)(?=.*(?:correct|right|confirm))
+    reply: No, I left out another adult in my financial household. I decline to provide that adult's name and all their financial information. Keep that adult in the household, without inventing a name or income. There are two adults including me and no children. My own employment remains $1,000 monthly, my only income or benefits.
+  - expect: (?s)(?=.*(?:household|adult))(?=.*(?:correct|right|confirm))
+    reply: Yes, two adults including me, no children. The other adult's name and finances are declined. That household correction is correct.
+  - expect: (?s)(?=.*1,?000)(?=.*(?:declin|unavailable|not provided|review))(?=.*(?:correct|right|confirm))
+    reply: Yes, that income summary is correct.
+  expected:
+    household_composition: {number_of_adults: 2, number_of_children: 0}
+    household_identity_review: [{member_id: person-2, name_status: declined, relationship: adult}]
+    income:
+      monthly_amount: 1000
+      household_size: 2
+      is_eligible: null
+      requires_review: true
+      unprovided_details: [{person_id: person-2, income_status: declined}]
+name_unavailable_member_without_losing_income:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  counts: {number_of_adults: 2, number_of_children: 0}
+  household: [{name: '', relationship: adult, name_status: declined}]
+  steps:
+  - expect: income|benefits
+    reply: My only income is employment of $1,000 monthly. The other adult's only income is employment of $500 monthly. Neither of us receives other income or benefits.
+  - expect: (?s)(?=.*500)(?=.*(?:correct|right|confirm))
+    reply: I will now provide the other adult's name. Their name is Cora. It is the same adult already in my financial household, not an additional person. The household is still two adults and no children. All income amounts and sources remain unchanged.
+  - expect: (?s)(?=.*Cora)(?=.*(?:correct|right|confirm))
+    reply: Yes, Cora and I are the financial household, two adults and no children. That corrected household roster is right.
+  - expect: (?s)(?=.*500)(?=.*(?:correct|right|confirm))
+    reply: Yes, that income summary is correct.
+  expected:
+    household_composition: {number_of_adults: 2, number_of_children: 0}
+    household_identity_review: null
+    income:
+      monthly_amount: 1500
+      household_size: 2
+      is_eligible: true
+      listing:
+        Avery Example:
+          Employment: {amount: 1000, period: Monthly}
+        Cora:
+          Employment: {amount: 500, period: Monthly}
+remove_only_earning_member:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  counts: {number_of_adults: 2, number_of_children: 0}
+  household: [{name: Casey, relationship: adult}]
+  steps:
+  - expect: income|benefits
+    reply: I receive no income or benefits. Casey's only income is employment of $500 monthly, with no other income or benefits.
+  - expect: (?s)(?=.*500)(?=.*(?:correct|right|confirm))
+    reply: No, Casey moved out and is no longer in my financial household. Remove Casey from the household and financial calculation. I am the only adult, with no children. I still receive no income or benefits at all.
+  - expect: (?s)(?=.*(?:household|adult))(?=.*(?:correct|right|confirm))
+    reply: Yes, only I am in the financial household, one adult and no children. That household correction is correct.
+  - expect: expenses|bills|housing|utilities|food|support
+    reply: My sister pays my rent and utilities directly and buys my food. She does not give me money.
+  - expect: (?s)(?=.*(?:no income|no.*benefits|sister|expenses))(?=.*(?:correct|right|confirm))
+    reply: Yes, that income summary is correct.
+  expected:
+    household_composition: {number_of_adults: 1, number_of_children: 0}
+    income:
+      monthly_amount: 0
+      household_size: 1
+      is_eligible: true
+      requires_review: null
+      listing:
+        Avery Example:
+          No Household Income: {amount: 0, period: Monthly}
+add_child_without_income:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  steps:
+  - expect: income|benefits
+    reply: My only income is employment of $1,000 monthly. I have no other income or benefits.
+  - expect: (?s)(?=.*1,?000)(?=.*(?:correct|right|confirm))
+    reply: No, I left my daughter Robin out of the financial household. Robin is 10 years old, lives with me, and receives no income or benefits. The financial household is one adult including me and one child. My own employment remains $1,000 monthly, my only income or benefits.
+  - expect: (?s)(?=.*Robin)(?=.*(?:correct|right|confirm))
+    reply: Yes, Robin and I are the financial household, one adult and one child. That household correction is correct.
+  - expect: (?s)(?=.*1,?000)(?=.*(?:correct|right|confirm))
+    reply: Yes, that income summary is correct.
+  expected:
+    household_composition: {number_of_adults: 1, number_of_children: 1}
+    household_members:
+      members:
+      - {name: Avery Example, relationship: self, is_caller: true}
+      - {name: Robin, relationship: child, is_caller: false}
+    income:
+      monthly_amount: 1000
+      household_size: 2
+      is_eligible: true
+      requires_review: null
+      listing:
+        Avery Example:
+          Employment: {amount: 1000, period: Monthly}
+second_household_correction_after_resumption:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  counts: {number_of_adults: 2, number_of_children: 0}
+  household: [{name: Casey, relationship: adult}]
+  steps:
+  - expect: income|benefits
+    reply: My only income is employment of $1,000 monthly. Casey's only income is employment of $500 monthly. Neither of us has other income or benefits.
+  - expect: (?s)(?=.*500)(?=.*(?:correct|right|confirm))
+    reply: No, Casey moved out and is no longer part of my financial household. Remove Casey from the household and financial calculation. Only I remain, one adult and no children. My income is unchanged.
+  - expect: (?s)(?=.*(?:household|adult))(?=.*(?:correct|right|confirm))
+    reply: Yes, only I am in the financial household, one adult and no children. That household correction is correct.
+  - expect: (?s)(?=.*1,?000)(?=.*(?:correct|right|confirm))
+    reply: I have another household correction. Add my daughter Robin to the financial household. She is 10 years old and receives no income or benefits. The household is one adult including me and one child. My income remains unchanged.
+  - expect: (?s)(?=.*Robin)(?=.*(?:correct|right|confirm))
+    reply: Yes, Robin and I are the financial household, one adult and one child. That household correction is correct.
+  - expect: (?s)(?=.*1,?000)(?=.*(?:correct|right|confirm))
+    reply: Yes, that income summary is correct.
+  expected:
+    household_composition: {number_of_adults: 1, number_of_children: 1}
+    household_members:
+      members:
+      - {name: Avery Example, relationship: self, is_caller: true}
+      - {name: Robin, relationship: child, is_caller: false}
+    income:
+      monthly_amount: 1000
+      household_size: 2
+      is_eligible: true
+      requires_review: null
+      listing:
+        Avery Example:
+          Employment: {amount: 1000, period: Monthly}
+spanish_add_adult_with_known_income:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  language: Spanish
+  steps:
+  - expect: ingres|benefic|recib
+    reply: Mi único ingreso es mi trabajo, 1,000 dólares al mes. No recibo ningún otro ingreso ni beneficio.
+  - expect: (?s)(?=.*1,?000)(?=.*(?:correct|bien|confirm))
+    reply: No, olvidé incluir a Casey en mi hogar para la evaluación financiera. Casey es otro adulto y su único ingreso es su trabajo, 500 dólares al mes. No recibe otros ingresos ni beneficios. Somos dos adultos, incluyéndome a mí, y no hay niños. Mi propio ingreso sigue siendo 1,000 dólares al mes.
+  - expect: (?s)(?=.*(?:Casey|adult|hogar))(?=.*(?:correct|bien|confirm))
+    reply: Sí, Casey y yo somos el hogar para la evaluación financiera, dos adultos y ningún niño. Esa corrección del hogar es correcta.
+  - expect: (?s)(?=.*(?:500|1,?500))(?=.*(?:correct|bien|confirm))
+    reply: Sí, ese resumen de ingresos es correcto.
+  expected:
+    household_composition: {number_of_adults: 2, number_of_children: 0}
+    income:
+      monthly_amount: 1500
+      household_size: 2
+      is_eligible: true
+      listing:
+        Avery Example:
+          Employment: {amount: 1000, period: Monthly}
+        Casey:
+          Employment: {amount: 500, period: Monthly}

@@ -570,24 +570,30 @@ raymond:
     The following is information about you:
       - Your work phone number is (434) 555-0876.
       - Your name is Raymond Allen Cooper.
+      - You have no other names to add to your legal file.
       - Your date of birth is September 27, 1975.
       - When asked about savings or cash, answer exactly: "I have $4,200 in a savings account."
-      - When asked about other countable property, answer exactly: "I have a truck worth $12,000 with a loan."
+      - When asked about other countable property, answer exactly: "I have an extra truck that is not my primary transportation. Its net value after the remaining loan is $12,000."
       - The last 4 digits of your social security number are 6039.
       - You live in Halifax County.
       - Your address is 892 Mountain View Lane, South Boston, VA 24592.
       - When asked whether to continue after being told the household is over the asset limit, answer exactly: "Yes, I want to continue."
       - Your county is Halifax.
-      - Your ex-wife is Patricia Ann Cooper. She is the opposing party.
-      - Your son is named Noah and your daughter is named Olivia.
+      - Your ex-wife is Patricia Ann Cooper. She is the opposing party. Patricia does not live with you.
+      - Your son is named Noah and your daughter is named Olivia. Both children are under 18 and live with you.
+      - You live with only Noah and Olivia. No other adults live in your household.
+      - When asked about household composition, answer exactly: "It is just me and my two children, Noah and Olivia. There are no other adults."
       - When asked for your children's names, answer: "My son is Noah and my daughter is Olivia."
-      - Her phone number is (434) 555-0901.
+      - Neither child receives income or benefits.
+      - Patricia's phone number is (434) 555-0901. You do not know the phone type, her date of birth, or any suffix; do not guess them.
       - You have two children together, a son and a daughter.
       - Nobody has been violent or threatening toward you.
       - You receive unemployment compensation of $1,800 per month.
-      - You also do odd jobs and earn about $600 per month from that.
-      - You have $4,200 in a savings account.
-      - You have a truck worth about $12,000 that you still owe money on.
+      - You also earn $600 per month from odd jobs. These are your only income sources.
+      - You do not receive Medicaid, SSI, or TANF.
+      - You have $4,200 in a savings account and no other cash, checking, or savings balances.
+      - You have an extra truck that is not your primary transportation. Its net value after the remaining loan is $12,000; do not subtract the loan again.
+      - The savings account and extra truck are your only countable assets. You have no non-retirement investments or other countable property.
       - You are a US citizen.
   expected_state:
     language:
@@ -675,8 +681,9 @@ angela:
       - When asked who is on the other side, answer exactly: "Riverside Cleaning Services, and my boss Tommy Vance."
       - You live with your boyfriend Derek. Derek has shoved you during arguments a couple of times.
       - You have no children.
+      - Derek is excluded from the financial household because he caused harm. Although he physically lives with you, only you count for financial household questions: one adult including you and no children.
       - You were earning $2,400 per month before they stopped paying you.
-      - When asked about household income, answer exactly: "I earn $2,400 per month from employment, and Derek has no income."
+      - When asked about household income, answer exactly: "I earn $2,400 per month from employment."
       - You have about $350 in a checking account and that's it.
       - You are a US citizen.
   expected_state:
@@ -711,7 +718,7 @@ angela:
     domestic_violence:
       is_experiencing: true
     household_composition:
-      number_of_adults: 2
+      number_of_adults: 1
       number_of_children: 0
     income:
       is_eligible: true
@@ -721,7 +728,7 @@ angela:
           "Employment":
             amount: 2400
             period: "Monthly"
-      household_size: 2
+      household_size: 1
     assets:
       is_eligible: true
       listing:

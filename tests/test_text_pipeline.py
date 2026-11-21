@@ -18,7 +18,7 @@ from pipecat.frames.frames import (
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.services.openai.llm import OpenAILLMService
 
-from intake_bot.bot import PhoneLLMService
+from intake_bot.bot import AllLLMService, PhoneLLMService
 from intake_bot.nodes.nodes import (
     NodeDependencies,
     node_income_source,
@@ -28,6 +28,7 @@ from intake_bot.nodes.nodes import (
     node_record_household_composition,
     node_record_language,
     node_record_name,
+    node_record_names,
     node_record_phone_number,
     node_record_phone_type,
     node_record_service_area,
@@ -52,6 +53,71 @@ from tests.fixtures.tool_stream import (
     tool,
     tool_response,
 )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "aliases",
+    [[], [{"first": "Avery", "last": "Sample", "type": "Maiden Name"}]],
+)
+async def test_alternate_name_tool_advertises_fields_and_advances_to_address(aliases):
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    opening = [
+        chunk({"content": "Have you used another name?"}),
+        chunk(finish_reason="stop"),
+    ]
+    recorded = [
+        chunk(
+            {
+                "tool_calls": [
+                    tool(
+                        0,
+                        id="alias",
+                        name="record_names",
+                        arguments=json.dumps({"names": aliases}),
+                    )
+                ]
+            }
+        ),
+        chunk(finish_reason="tool_calls"),
+    ]
+    address = [
+        chunk({"content": "What is your mailing address?"}),
+        chunk(finish_reason="stop"),
+    ]
+    async with replay_client(opening, recorded, address) as (api, requests):
+        llm._client = api
+        async with TextSession(llm=llm, initial_node=node_record_names()) as session:
+            await session.start()
+            turn = await session.send_user_turn(
+                "Avery Sample, my maiden name." if aliases else "No."
+            )
+
+    schema = next(
+        t["function"]["parameters"]
+        for t in requests[1]["tools"]
+        if t["function"]["name"] == "record_names"
+    )
+    assert schema["required"] == ["names"]
+    names = schema["properties"]["names"]
+    assert names["type"] == "array" and names.get("minItems", 0) == 0
+    item = names["items"]
+    assert item["type"] == "object" and item["additionalProperties"] is False
+    assert set(item["required"]) == {"first", "last", "type"}
+    assert set(item["properties"]) == {"first", "middle", "last", "suffix", "type"}
+    assert set(item["properties"]["type"]["enum"]) == {
+        "Former Name",
+        "Maiden Name",
+        "Nickname",
+        "Legal Name",
+        "Other",
+    }
+    assert turn.error is None
+    assert turn.current_node == "record_address"
+    assert [
+        {key: name[key] for key in ("first", "last", "type")}
+        for name in turn.state["names"]["names"]
+    ] == aliases
 
 
 @pytest.mark.asyncio
@@ -278,6 +344,169 @@ async def test_phone_llm_schema_or_unknown_tool_error_never_claims_saved_name(fa
     assert "Please give your first and last name." in "".join(turn.assistant_text)
 
 
+@pytest.mark.asyncio
+async def test_all_llm_batch_tool_calls_produce_one_continuation_after_both_results():
+    events = [
+        chunk(
+            {
+                "tool_calls": [
+                    tool(0, id="first", name="record_value", arguments='{"value":11}')
+                ]
+            }
+        ),
+        chunk(
+            {
+                "tool_calls": [
+                    tool(1, id="second", name="record_value", arguments='{"value":22}')
+                ]
+            }
+        ),
+        chunk(finish_reason="tool_calls"),
+    ]
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    turn, _, _, requests = await run_recording_turn(llm, events, followups=2)
+    assert turn.state["values"] == [11, 22]
+    assert turn.assistant_text == ("Values recorded.",)
+    assert len(requests) == 2
+    tool_results = [m for m in requests[1]["messages"] if m.get("role") == "tool"]
+    assert len(tool_results) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edge_value", [11, 22])
+async def test_all_llm_batch_transitions_once_after_every_sibling_result(edge_value):
+    next_node = {
+        "name": "after_batch",
+        "task_messages": [{"role": "user", "content": "Ask the next question."}],
+        "functions": [],
+    }
+
+    async def record_value(args, flow_manager):
+        flow_manager.state.setdefault("values", []).append(args["value"])
+        return {"status": "success"}, next_node if args["value"] == edge_value else None
+
+    initial = {
+        "name": "batch_values",
+        "respond_immediately": False,
+        "task_messages": [{"role": "user", "content": "Record the values."}],
+        "functions": [
+            FlowsFunctionSchema(
+                name="record_value",
+                description="Record a value.",
+                properties={"value": {"type": "integer"}},
+                required=["value"],
+                handler=record_value,
+            )
+        ],
+    }
+    events = [
+        chunk(
+            {
+                "tool_calls": [
+                    tool(0, id="first", name="record_value", arguments='{"value":11}')
+                ]
+            }
+        ),
+        chunk(
+            {
+                "tool_calls": [
+                    tool(1, id="second", name="record_value", arguments='{"value":22}')
+                ]
+            }
+        ),
+        chunk(finish_reason="tool_calls"),
+    ]
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    async with replay_client(
+        events, [chunk({"content": "What is next?"}), chunk(finish_reason="stop")]
+    ) as (api, requests):
+        llm._client = api
+        async with TextSession(
+            llm=llm, initial_node=initial, flush_timeout_secs=1
+        ) as session:
+            await session.start()
+            turn = await session.send_user_turn("Record 11 and 22.")
+    assert turn.state["values"] == [11, 22]
+    assert turn.current_node == "after_batch"
+    assert turn.assistant_text == ("What is next?",)
+    assert len(requests) == 2
+
+
+@pytest.mark.asyncio
+async def test_text_session_retains_uncommitted_stream_after_model_timeout_without_speaking_it():
+    class PartialStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield (
+                "data: " + json.dumps(chunk({"content": "Please tell me"})) + "\n\n"
+            ).encode()
+            await asyncio.Event().wait()
+
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    async with replay_client(PartialStream()) as (api, _):
+        llm._client = api
+        async with TextSession(
+            llm=llm, initial_node=node_record_name(), flush_timeout_secs=0.1
+        ) as session:
+            with pytest.raises(TimeoutError):
+                await session.start()
+            assert session.assistant_transcript == ()
+            assert session.uncommitted_assistant_text == "Please tell me"
+
+
+@pytest.mark.asyncio
+async def test_tool_continuation_without_transition_does_not_wait_for_transition_timeout():
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    started = asyncio.get_running_loop().time()
+    turn, _, _, _ = await run_recording_turn(
+        llm, tool_response(name="record_value", arguments={"value": 42})[1:]
+    )
+    assert turn.assistant_text == ("Values recorded.",)
+    assert asyncio.get_running_loop().time() - started < 0.7
+
+
+@pytest.mark.asyncio
+async def test_tool_only_turn_waits_for_slow_model_continuation():
+    class SlowTextStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            await asyncio.sleep(0.15)
+            for event in [
+                chunk({"content": "Values recorded."}),
+                chunk(finish_reason="stop"),
+            ]:
+                yield ("data: " + json.dumps(event) + "\n\n").encode()
+            yield b"data: [DONE]\n\n"
+
+    async def record_value(args, flow_manager):
+        flow_manager.state["value"] = args["value"]
+        return {"status": "success"}
+
+    node = {
+        "name": "record_values",
+        "respond_immediately": False,
+        "task_messages": [{"role": "system", "content": "Record the value."}],
+        "functions": [
+            FlowsFunctionSchema(
+                name="record_value",
+                description="Record a value.",
+                properties={"value": {"type": "integer"}},
+                required=["value"],
+                handler=record_value,
+            )
+        ],
+    }
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    events = tool_response(name="record_value", arguments={"value": 42})[1:]
+    async with replay_client(events, SlowTextStream()) as (api, _):
+        llm._client = api
+        async with TextSession(
+            llm=llm, initial_node=node, flush_timeout_secs=1
+        ) as session:
+            await session.start()
+            turn = await session.send_user_turn("42")
+    assert turn.assistant_text == ("Values recorded.",)
+    assert turn.state["value"] == 42
+
+
 class FakeValidator:
     async def check_service_area(self, *, location: str) -> dict[str, Any]:
         assert location == SERVICE_AREA_TURN
@@ -477,6 +706,117 @@ async def test_text_session_waits_for_delayed_function_transition():
         turn = await session.send_user_turn(SERVICE_AREA_TURN)
 
     assert turn.assistant_text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "args", "reply", "finished", "expected"),
+    [
+        (
+            "record_address",
+            {
+                "street": "245 Oak Ridge Road",
+                "city": "Amelia",
+                "state": "Virginia",
+                "zip": "23002",
+                "county": "Amelia County",
+            },
+            "Yes, that is correct.",
+            True,
+            {
+                "street": "245 Oak Ridge Road",
+                "city": "Amelia",
+                "state": "VA",
+                "zip": "23002",
+                "county": "Amelia",
+            },
+        ),
+        ("record_address", {"city": "Amelia", "county": "Amelia"}, "Yes.", False, None),
+        ("record_address", {}, "Yes.", False, None),
+        ("skip_mailing_address", {}, "Yes.", False, None),
+        (
+            "skip_mailing_address",
+            {"reason": "declined"},
+            "I decline to give it.",
+            True,
+            None,
+        ),
+        (
+            "skip_mailing_address",
+            {"reason": "no_address"},
+            "I do not have one.",
+            True,
+            None,
+        ),
+    ],
+)
+async def test_mailing_address_schema_and_completion(
+    name, args, reply, finished, expected
+):
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    opening = [
+        chunk({"content": "What is your mailing address?"}),
+        chunk(finish_reason="stop"),
+    ]
+    confirmation = [
+        chunk(
+            {
+                "content": "245 Oak Ridge Road, Amelia, Virginia 23002, Amelia County. Is that correct?"
+            }
+        ),
+        chunk(finish_reason="stop"),
+    ]
+    submission = [
+        chunk(
+            {"tool_calls": [tool(id="address", name=name, arguments=json.dumps(args))]}
+        ),
+        chunk(finish_reason="tool_calls"),
+    ]
+    repair = [
+        chunk({"content": "Could you clarify your address?"}),
+        chunk(finish_reason="stop"),
+    ]
+    confirms = name == "record_address" and bool(args)
+    responses = [
+        opening,
+        *([confirmation] if confirms else []),
+        submission,
+        *([] if finished else [repair]),
+    ]
+    async with replay_client(*responses) as (api, requests):
+        llm._client = api
+        async with TextSession(llm=llm, initial_node=node_record_address()) as session:
+            await session.start()
+            if confirms:
+                readback = await session.send_user_turn(
+                    "245 Oak Ridge Road, Amelia, Virginia 23002, Amelia County."
+                )
+                assert "address" not in readback.state
+            turn = await session.send_user_turn(reply)
+            assert session.finished == finished
+
+    tools = {
+        t["function"]["name"]: t["function"]["parameters"] for t in requests[1]["tools"]
+    }
+    assert set(tools["record_address"]["required"]) == {
+        "street",
+        "city",
+        "state",
+        "zip",
+        "county",
+    }
+    assert "street_2" in tools["record_address"]["properties"]
+    assert tools["skip_mailing_address"]["required"] == ["reason"]
+    assert set(tools["skip_mailing_address"]["properties"]["reason"]["enum"]) == {
+        "declined",
+        "no_address",
+    }
+    assert turn.error is None
+    if finished:
+        assert turn.state["address"].get("address") == expected
+    else:
+        assert "address" not in turn.state
+        assert turn.current_node == "record_address"
 
 
 @pytest.mark.asyncio

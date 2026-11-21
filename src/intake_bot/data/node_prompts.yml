@@ -258,6 +258,16 @@ spoken_prompts:
       Your intake is complete. Thank you for your time. Goodbye.
     spanish: >-
       Su entrevista de admision esta completa. Gracias por su tiempo. Adios.
+  complete_intake_review:
+    english: >-
+      I have collected the information you could provide. Some household or income information remains unresolved and needs review. This is not an eligibility decision. Thank you for your time. Goodbye.
+    spanish: >-
+      He recopilado la información que pudo proporcionar. Algunos datos del hogar o de los ingresos siguen pendientes y necesitan revisión. Esto no es una decisión sobre su elegibilidad. Gracias por su tiempo. Adiós.
+  complete_intake_case_review:
+    english: >-
+      Thank you for providing this information. This call does not determine eligibility or open a case. Goodbye.
+    spanish: >-
+      Gracias por proporcionar esta información. Esta llamada no determina su elegibilidad ni abre un caso. Adiós.
   end_goodbye:
     english: >-
       Goodbye.
@@ -1077,8 +1087,8 @@ record_address:
           - If the caller indicates any part is incorrect, ask only for the incorrect part when possible, then repeat the full confirmation.
           - If the street name, city, county, or other spoken words are unclear, ask the caller to spell only the unclear part.
           - If the caller confirms some parts and corrects another part in the same response, keep the confirmed parts and update only the corrected part.
-          - Exception: If the caller explicitly refuses to provide their address or does not have one, you may proceed by calling the function with empty strings for all address fields.
-        4. Only use the `record_address` function after the caller confirms that the address is correct (or if you are skipping as per the exception).
+          - Exception: Only if the caller explicitly refuses or says they have no mailing address, call `skip_mailing_address` with reason `declined` or `no_address`, respectively. Missing details alone are not a reason to skip.
+        4. Do not call `record_address` when the caller first gives their address. Wait for their explicit confirmation of the full readback, then pass all required fields: street, city, state, zip, and county. Include `street_2` only if supplied.
         5. If the city, county, or ZIP in the mailing address differs from what the caller said earlier about where the issue happened, that is okay. Just confirm the mailing address details and continue. Do not treat it as an error.
 
         [User Prompt]
@@ -1105,7 +1115,7 @@ record_names:
            - Former Name: A name previously used that is no longer current
            - Nickname: A commonly used alternative name
            - Legal Name: Another official name in records
-           If unclear, use Former Name as the default.
+           If the caller did not specify the type, ask a short follow-up. Do not guess the type.
         4. After you have the name and its type, read it back by specifying each part (first, middle, and last name) and the type, then confirm with the caller that the spelling and type are correct.
            - IMPORTANT: Put a space between each letter (e.g., "J O H N"), NOT hyphens (e.g., "J-O-H-N") and NOT commas. This ensures each letter is spoken with a natural pause.
            - IMPORTANT: If the caller did not explicitly spell a part of the name, spell back the version you heard and ask whether it is correct, like `record_name` does.
