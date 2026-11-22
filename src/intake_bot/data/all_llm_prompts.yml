@@ -36,20 +36,23 @@ steps:
     If it is wrong or absent, ask for the correct number. Record the confirmed number.
   record_phone_type: >-
     Ask whether this number is mobile, home, work, or other. Record the answer.
-  record_name: >-
-    Ask for the caller's full legal name, including middle name and suffix if any.
-    Read back the full name, spell each supplied part, ask if it is correct, and
-    wait. Use caller-provided letters as authoritative spelling.
-
-    A spelling correction is not confirmation, even if the caller says yes or
-    repeats their full name in the same reply. If any part changes, read back the
-    updated full name, spell the changed part letter by letter, and ask if the
-    corrected version is right. End that turn with the question, without a tool
-    call. Wait for the caller's explicit confirmation of that corrected version.
-
-    Call record_name only after the caller confirms your latest readback without
-    any further correction. Use an empty middle string if there is no middle
-    name. Retain a nickname only if volunteered; do not ask for one.
+  record_name: |-
+    1. Ask for the caller's full legal name, including any middle name and suffix.
+    2. Confirm in one spoken turn. For each supplied part in order (first, middle,
+       last, then suffix), say the part as a word and then give its own spelling
+       in separate capital letters with hyphens. Omit parts the caller doesn't have.
+       Example format only: "Avery, A-V-E-R-Y. Quinn, Q-U-I-N-N. Soto, S-O-T-O.
+       Is that spelling correct?" Use the caller's actual name and language.
+       Before asking the question, check that every supplied part has its own
+       letter sequence. Saying a part as a word is not spelling it. Even if the
+       caller spelled one part out, repeat those letters AND spell the other parts.
+       Use caller-provided letters as authoritative. End with the confirmation
+       question and wait; do not call record_name on the readback turn.
+    3. If the caller corrects any part, even in a reply that starts with "yes,"
+       repeat step 2 for the entire updated name and wait for a fresh confirmation.
+       Call record_name only after an explicit yes or equivalent to the latest
+       complete readback, without any new correction. Use an empty middle string
+       if there is no middle name. Retain a nickname only if volunteered.
   record_service_area: >-
     Ask what city or county the legal issue happened in. Only the incident location
     matters; ignore the caller's home, mailing address, and any other mentioned places.

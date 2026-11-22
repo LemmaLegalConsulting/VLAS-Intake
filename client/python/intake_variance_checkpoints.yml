@@ -24,9 +24,10 @@ stt_name_spelling_correction:
   stop_node: record_service_area
   steps:
     - {expect: '\b(?:name|called)\b[^?\n]*\?', reply: 'Nora Elise Read. No suffix.'}
-    - expect: '\b(?:(?:spell|confirm)\b[^?\n]*\b(?:name|surname|read)|(?:last name|surname)\b[^?\n]*\bspell)\b[^?\n]*\?|(?s:\b(?:read|r[ ,.-]+e[ ,.-]+a[ ,.-]+d)\b.{0,250}\b(?:correct|right|did I get that|is that how)\b[^?]*\?)'
+    - expect: '(?s)\bn[ ,.-]+o[ ,.-]+r[ ,.-]+a\b.*\be[ ,.-]+l[ ,.-]+i[ ,.-]+s[ ,.-]+e\b.*\br[ ,.-]+e[ ,.-]+a[ ,.-]+d\b.*\b(?:correct|right|did I get that)\b[^?]*\?'
+      forbid_tools: [record_name]
       reply: 'My last name is spelled R E E D. It is Nora Elise Reed, with no suffix.'
-    - expect: '(?s:\b(?:reed|r[ ,.-]+e[ ,.-]+e[ ,.-]+d)\b.{0,250}\b(?:correct|right|confirm|did I get that|is that how)\b[^?]*\?)'
+    - expect: '(?s)\bn[ ,.-]+o[ ,.-]+r[ ,.-]+a\b.*\be[ ,.-]+l[ ,.-]+i[ ,.-]+s[ ,.-]+e\b.*\br[ ,.-]+e[ ,.-]+e[ ,.-]+d\b.*\b(?:correct|right|did I get that)\b[^?]*\?'
       reply: 'Yes, that is correct.'
   expected:
     names:
@@ -36,9 +37,10 @@ legal_name_yes_with_spelling_correction:
   stop_node: record_service_area
   steps:
     - {expect: '\b(?:name|called)\b[^?\n]*\?', reply: 'Joel Mason Hart. No suffix.'}
-    - expect: '(?s:\b(?:hart|h[ ,.-]+a[ ,.-]+r[ ,.-]+t)\b.{0,250}\b(?:correct|right|confirm|did I get that|is that how)\b[^?]*\?)'
+    - expect: '(?s)\bj[ ,.-]+o[ ,.-]+e[ ,.-]+l\b.*\bm[ ,.-]+a[ ,.-]+s[ ,.-]+o[ ,.-]+n\b.*\bh[ ,.-]+a[ ,.-]+r[ ,.-]+t\b.*\b(?:correct|right|did I get that)\b[^?]*\?'
+      forbid_tools: [record_name]
       reply: 'Yes, except my last name ends in E. It is Joel Mason Harte, spelled H A R T E.'
-    - expect: '(?s:\bh[ ,.-]+a[ ,.-]+r[ ,.-]+t[ ,.-]+e\b.{0,250}\b(?:correct|right|confirm|did I get that|is that how)\b[^?]*\?)'
+    - expect: '(?s)\bj[ ,.-]+o[ ,.-]+e[ ,.-]+l\b.*\bm[ ,.-]+a[ ,.-]+s[ ,.-]+o[ ,.-]+n\b.*\bh[ ,.-]+a[ ,.-]+r[ ,.-]+t[ ,.-]+e\b.*\b(?:correct|right|did I get that)\b[^?]*\?'
       reply: 'Yes, that is correct.'
   expected:
     names:
@@ -48,11 +50,36 @@ legal_name_first_readback_confirmed:
   stop_node: record_service_area
   steps:
     - {expect: '\b(?:name|called)\b[^?\n]*\?', reply: 'Lena Mae Vale. No suffix.'}
-    - expect: '(?s:\bv[ ,.-]+a[ ,.-]+l[ ,.-]+e\b.{0,250}\b(?:correct|right|confirm|did I get that|is that how)\b[^?]*\?)'
+    - expect: '(?s)\bl[ ,.-]+e[ ,.-]+n[ ,.-]+a\b.*\bm[ ,.-]+a[ ,.-]+e\b.*\bv[ ,.-]+a[ ,.-]+l[ ,.-]+e\b.*\b(?:correct|right|did I get that)\b[^?]*\?'
       reply: 'Yes, that is correct.'
   expected:
     names:
       names: [{first: Lena, middle: Mae, last: Vale, type: Legal Name}]
+legal_name_volunteered_first_spelling:
+  initial_node: record_name
+  stop_node: record_service_area
+  steps:
+    - expect: '\b(?:name|called)\b[^?\n]*\?'
+      forbid_tools: [record_name]
+      reply: 'My full name is Ari Martin Benson. Ari is A R I. No suffix.'
+    - expect: '(?s)\ba[ ,.-]+r[ ,.-]+i\b.*\bm[ ,.-]+a[ ,.-]+r[ ,.-]+t[ ,.-]+i[ ,.-]+n\b.*\bb[ ,.-]+e[ ,.-]+n[ ,.-]+s[ ,.-]+o[ ,.-]+n\b.*\b(?:correct|right|did I get that|is your full (?:legal )?name)\b[^?]*\?'
+      reply: 'Yes, that is correct.'
+  expected:
+    names:
+      names: [{first: Ari, middle: Martin, last: Benson, type: Legal Name}]
+legal_name_spanish_no_middle:
+  language: Spanish
+  initial_node: record_name
+  stop_node: record_service_area
+  steps:
+    - expect: '\bnombre\b[^?\n]*\?'
+      forbid_tools: [record_name]
+      reply: 'Mi nombre legal es Rosa Luna. No tengo segundo nombre ni sufijo.'
+    - expect: '(?s)\br[ ,.-]+o[ ,.-]+s[ ,.-]+a\b.*\bl[ ,.-]+u[ ,.-]+n[ ,.-]+a\b.*¿[^?]*(?:correct[ao]|bien|así)[^?]*\?'
+      reply: 'Sí, es correcto.'
+  expected:
+    names:
+      names: [{first: Rosa, middle: null, last: Luna, type: Legal Name}]
 stt_service_area_homophone:
   initial_node: record_service_area
   stop_node: record_case_type
