@@ -49,6 +49,7 @@ from test_manager import TestRunner
 
 sys.path.append(str(Path(__file__).parent.parent.parent / "src"))
 
+from intake_bot.services.flux_stt import FLUX_MULTILINGUAL_MODEL
 from intake_bot.utils.ev import (
     get_bedrock_mantle_base_url,
     get_bedrock_project_id,
@@ -299,7 +300,7 @@ async def run_client(
     )
     caller_llm_model = _get_env("CALLER_LLM_MODEL", default="openai.gpt-oss-20b")
     deepgram_api_key = _require_env("DEEPGRAM_API_KEY")
-    deepgram_stt_model = _get_env("DEEPGRAM_STT_MODEL", default="flux-general-multi")
+    deepgram_stt_model = _get_env("DEEPGRAM_STT_MODEL", default=FLUX_MULTILINGUAL_MODEL)
     summary_model = _get_env("CALLER_LLM_SUMMARY_MODEL", "CALLER_LLM_MODEL")
     metadata = _build_websocket_metadata(
         call_id,
@@ -338,7 +339,11 @@ async def run_client(
         api_key=deepgram_api_key,
         settings=DeepgramFluxSTTService.Settings(
             model=deepgram_stt_model,
-            language_hints=client_language_hints,
+            language_hints=(
+                client_language_hints
+                if deepgram_stt_model == FLUX_MULTILINGUAL_MODEL
+                else None
+            ),
         ),
     )
 

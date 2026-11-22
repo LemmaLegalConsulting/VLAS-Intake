@@ -56,6 +56,7 @@ from intake_bot.nodes.nodes import (
 )
 from intake_bot.nodes.validator import IntakeValidator
 from intake_bot.services.dialpad import REFERRAL
+from intake_bot.services.flux_stt import IntakeFluxSTTService
 from intake_bot.utils.node_prompts import NodePrompts
 
 ACKNOWLEDGMENT_BY_LANGUAGE = {
@@ -354,12 +355,48 @@ async def test_record_language_english_switches_flux_stt_to_english_only_by_defa
     assert next_node.get("respond_immediately", True) is True
     transcript_handler.save_assistant_tts.assert_not_awaited()
 
+    stt = IntakeFluxSTTService(
+        api_key="test",
+        settings=IntakeFluxSTTService.Settings(
+            model="flux-general-multi", language_hints=[Language.EN, Language.ES]
+        ),
+    )
+    reconnect = AsyncMock()
+    send_configure = AsyncMock()
+    monkeypatch.setattr(stt, "_request_reconnect", reconnect)
+    monkeypatch.setattr(stt, "_transport_is_active", lambda: True)
+    monkeypatch.setattr(stt, "_transport_send_json", send_configure)
+
+    assert "language_hint=" in stt._build_query_string()
+    await stt._update_settings(queued.delta)
+
+    reconnect.assert_awaited_once()
+    send_configure.assert_not_awaited()
+    assert "model=flux-general-en" in stt._build_query_string()
+    assert "language_hint=" not in stt._build_query_string()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language", ["English", "Spanish"])
+async def test_record_language_omits_hints_when_flux_starts_in_english_only(
+    flow_manager, monkeypatch, language
+):
+    monkeypatch.setenv("DEEPGRAM_STT_MODEL", "flux-general-en")
+    monkeypatch.setenv("DEEPGRAM_STT_SWITCH_TO_ENGLISH_ONLY", "false")
+
+    result, next_node = await record_language(flow_manager, language)
+
+    assert result["status"] == Status.SUCCESS
+    assert next_node["name"] == "record_phone_number"
+    flow_manager.worker.queue_frame.assert_not_awaited()
+
 
 @pytest.mark.asyncio
 async def test_record_language_english_stays_multilingual_when_toggle_disabled(
     flow_manager, monkeypatch
 ):
     monkeypatch.setenv("DEEPGRAM_STT_SWITCH_TO_ENGLISH_ONLY", "false")
+    monkeypatch.setenv("DEEPGRAM_STT_MODEL", "flux-general-multi")
     flow_manager.state["phone"] = "+18665345243"
 
     result, next_node = await record_language(flow_manager, "English")
@@ -374,8 +411,9 @@ async def test_record_language_english_stays_multilingual_when_toggle_disabled(
 
 @pytest.mark.asyncio
 async def test_record_spanish_language_narrows_flux_stt_and_keeps_flux_tts(
-    flow_manager,
+    flow_manager, monkeypatch
 ):
+    monkeypatch.setenv("DEEPGRAM_STT_MODEL", "flux-general-multi")
     flow_manager.state["phone"] = "+18665345243"
 
     result, _ = await record_language(flow_manager, "Spanish")

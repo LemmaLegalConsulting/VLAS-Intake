@@ -45,7 +45,6 @@ from pipecat.processors.aggregators.llm_response_universal import (
 )
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.runner.types import DailyDialinRequest, RunnerArguments
-from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
 from pipecat.services.deepgram.flux.tts import DeepgramFluxTTSService
 from pipecat.services.llm_service import FunctionCallFromLLM, FunctionCallParams
 from pipecat.services.openai.llm import OpenAILLMService
@@ -90,6 +89,7 @@ from intake_bot.nodes.validator import IntakeValidator
 
 # PIPECAT_TOOL_STREAM_WORKAROUND TODO(remove): see the module's deletion checklist.
 from intake_bot.pipecat_tool_stream_workaround import UnsupportedToolStreamError
+from intake_bot.services.flux_stt import FLUX_MULTILINGUAL_MODEL, IntakeFluxSTTService
 from intake_bot.services.gemma_classifier import (
     GemmaCaseClassifier,
     OpenAIClassifierChat,
@@ -945,12 +945,17 @@ async def run_bot(
         flux_min_confidence = flux_settings["min_confidence"]
 
         deepgram_api_key = require_ev("DEEPGRAM_API_KEY")
-        stt = DeepgramFluxSTTService(
+        flux_model = get_ev("DEEPGRAM_STT_MODEL", FLUX_MULTILINGUAL_MODEL)
+        stt = IntakeFluxSTTService(
             api_key=deepgram_api_key,
             ttfs_p99_latency=float(get_ev("DEEPGRAM_STT_TTFS_P99_LATENCY", "0.35")),
-            settings=DeepgramFluxSTTService.Settings(
-                model=get_ev("DEEPGRAM_STT_MODEL", "flux-general-multi"),
-                language_hints=[Language.EN, Language.ES],
+            settings=IntakeFluxSTTService.Settings(
+                model=flux_model,
+                language_hints=(
+                    [Language.EN, Language.ES]
+                    if flux_model == FLUX_MULTILINGUAL_MODEL
+                    else None
+                ),
                 eager_eot_threshold=flux_eager_eot_threshold,
                 eot_threshold=flux_eot_threshold,
                 eot_timeout_ms=flux_eot_timeout_ms,

@@ -67,7 +67,7 @@ def _install_offline_bot(monkeypatch):
             self.cleaned = True
 
     for name in (
-        "DeepgramFluxSTTService",
+        "IntakeFluxSTTService",
         "DeepgramFluxTTSService",
     ):
         original = getattr(bot_module, name)

@@ -68,6 +68,7 @@ from intake_bot.services.dialpad import (
     SMS,
     ReferralContent,
 )
+from intake_bot.services.flux_stt import FLUX_MULTILINGUAL_MODEL
 from intake_bot.services.phonenumber import phone_number_is_valid
 from intake_bot.telemetry import get_telemetry
 from intake_bot.utils.ev import ev_is_true, get_deepgram_tts_voice, get_ev
@@ -1159,13 +1160,15 @@ async def record_language(
             model=get_ev("DEEPGRAM_STT_ENGLISH_MODEL", "flux-general-en"),
             language_hints=[],
         )
-    else:
+        await flow_manager.worker.queue_frame(STTUpdateSettingsFrame(delta=stt_delta))
+    elif (
+        get_ev("DEEPGRAM_STT_MODEL", FLUX_MULTILINGUAL_MODEL) == FLUX_MULTILINGUAL_MODEL
+    ):
         stt_language_hint = (
             Language.ES if canonical_language == "Spanish" else Language.EN
         )
         stt_delta = DeepgramFluxSTTService.Settings(language_hints=[stt_language_hint])
-
-    await flow_manager.worker.queue_frame(STTUpdateSettingsFrame(delta=stt_delta))
+        await flow_manager.worker.queue_frame(STTUpdateSettingsFrame(delta=stt_delta))
     flow_manager.state["tts_voice"] = get_deepgram_tts_voice()
 
     result = LanguageResult(status=Status.SUCCESS, language=canonical_language)
