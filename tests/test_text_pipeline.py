@@ -5,7 +5,7 @@ from typing import Any
 
 import httpx
 import pytest
-from pipecat.flows.types import FlowsFunctionSchema
+from pipecat.flows.types import FlowsFunctionSchema, NodeEntered
 from pipecat.processors.aggregators.llm_context import LLMContext
 
 from intake_bot.bot import AllLLMService
@@ -563,12 +563,22 @@ async def test_text_session_runs_flow_function_and_returns_next_prompt():
         initial_node=node_record_service_area(),
         call_id="text-test-1",
     ) as session:
+        entries = []
+
+        @session.flow_manager.event_handler("on_node_entered")
+        async def on_node_entered(manager, entered: NodeEntered):
+            entries.append((entered.node, entered.function))
+
         initial = await session.start()
         turn = await session.send_user_turn(SERVICE_AREA_TURN)
     assert initial.assistant_text == ("What city or county did this happen in?",)
     assert turn.state["service_area"] == SERVICE_AREA_EXPECTED_STATE
     assert turn.current_node == "record_case_type"
-    assert turn.assistant_text
+    assert entries == [
+        ("record_service_area", None),
+        ("record_case_type", "record_service_area"),
+    ]
+    assert len(turn.assistant_text) == 1
     assert "record_service_area" in llm.calls[0].tool_names
 
 

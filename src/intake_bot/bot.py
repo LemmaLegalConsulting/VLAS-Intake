@@ -259,7 +259,9 @@ class StateContextFlowManager(FlowManager):
 
         return grouped_transition
 
-    async def _set_node(self, node_id: str, node_config: NodeConfig) -> None:
+    async def _set_node(
+        self, node_id: str, node_config: NodeConfig, *, via: str | None = None
+    ) -> None:
         node_config = prepare_node(node_config, self.state)
         if isinstance(self._llm, AllLLMService):
             self._llm._intake_language = self.state.get("language", {}).get(
@@ -281,14 +283,14 @@ class StateContextFlowManager(FlowManager):
             list[ActionConfig] | None, node_config.get("post_context_actions")
         )
         if not post_context_actions:
-            await super()._set_node(node_id, node_config)
+            await super()._set_node(node_id, node_config, via=via)
             return
 
         for action in post_context_actions:
             self._register_action_from_config(action)
 
         context_node = {**node_config, "pre_actions": []}
-        await super()._set_node(node_id, cast(NodeConfig, context_node))
+        await super()._set_node(node_id, cast(NodeConfig, context_node), via=via)
         await self._execute_actions(pre_actions=post_context_actions)
 
     def _build_state_context_message(self) -> dict | None:

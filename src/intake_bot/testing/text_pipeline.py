@@ -262,8 +262,10 @@ class _TextFlowManager(StateContextFlowManager):
         self._node_set_event = node_set_event
         self._terminal_event = terminal_event
 
-    async def _set_node(self, node_id: str, node_config: NodeConfig) -> None:
-        await super()._set_node(node_id, node_config)
+    async def _set_node(
+        self, node_id: str, node_config: NodeConfig, *, via: str | None = None
+    ) -> None:
+        await super()._set_node(node_id, node_config, via=via)
         self._node_set_event.set()
         terminal_actions = [
             *node_config.get("pre_actions", []),

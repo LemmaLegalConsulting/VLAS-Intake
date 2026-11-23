@@ -228,8 +228,8 @@ async def test_state_context_actions_run_after_context_update(monkeypatch):
     flow_manager._state = {}
     flow_manager._llm = SimpleNamespace()
 
-    async def base_set_node(_self, _node_id, node_config):
-        events.append(("context", node_config["pre_actions"]))
+    async def base_set_node(_self, _node_id, node_config, *, via=None):
+        events.append(("context", node_config["pre_actions"], via))
 
     async def execute_actions(*, pre_actions=None, post_actions=None):
         events.append(("actions", pre_actions, post_actions))
@@ -243,7 +243,7 @@ async def test_state_context_actions_run_after_context_update(monkeypatch):
         {"pre_actions": [action], "post_context_actions": [action]}
     )
 
-    assert events == [("context", []), ("actions", [action], None)]
+    assert events == [("context", [], None), ("actions", [action], None)]
 
 
 def test_state_context_flow_manager_builds_all_llm_context_message():
