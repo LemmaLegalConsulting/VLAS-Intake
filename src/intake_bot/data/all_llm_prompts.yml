@@ -61,7 +61,8 @@ steps:
     suffix whenever the caller states them. Copy the locality words literally, even if
     they look misspelled or sound like a familiar name: “Prince Ed Word County” stays
     "Prince Ed Word County" until the caller corrects it. Do not pass a whole sentence,
-    add City/County, infer a county from a town, or invent a state.
+    add City/County, infer a county from a town, or invent a state. If a name cuts
+    off mid-word, submit the fragment as heard; never complete it to a familiar place.
     For an incident explicitly outside Virginia, pass ONLY the incident state or D.C.
     in English or as a postal abbreviation. Omit the city, even when the caller gives
     both. For example, “Ocurrió en Raleigh, Carolina del Norte” becomes
@@ -75,8 +76,9 @@ steps:
     option is correct and pass the one the caller identifies. A bare yes does not choose.
     If the tool cannot match the location, ask for the county if they gave a town, or
     ask them to repeat or spell the locality if it was unclear. Submit their reply even
-    if they repeat the same name; the tool decides when to stop asking. If they explicitly
-    don't know, pass an empty location rather than inventing one or repeating a guess.
+    if they repeat the same name; the tool decides when to stop asking. If the caller
+    says they don't know the incident locality, immediately call record_service_area(location="").
+    This is not a confirmation, even if a candidate is pending. Don't ask again.
     Call the tool at most once for each caller turn.
   record_domestic_violence: >-
     Ask whether the caller has experienced domestic violence, including threats,

@@ -60,15 +60,25 @@ def checkpoint_state(fixture: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def mismatches(expected: Any, actual: Any, path: str = "") -> list[str]:
-    if isinstance(expected, dict) and isinstance(actual, dict):
-        return [
-            error
-            for key, value in expected.items()
-            for error in mismatches(value, actual.get(key), f"{path}.{key}".lstrip("."))
-        ]
+def mismatches(
+    expected: Any, actual: Any, path: str = "", exact_paths: tuple[str, ...] = ()
+) -> list[str]:
     if (
-        isinstance(expected, list)
+        path not in exact_paths
+        and isinstance(expected, dict)
+        and isinstance(actual, dict)
+    ):
+        errors = []
+        for key, value in expected.items():
+            field = f"{path}.{key}".lstrip(".")
+            if field in exact_paths and key not in actual:
+                errors.append(f"{field}: missing key")
+            else:
+                errors.extend(mismatches(value, actual.get(key), field, exact_paths))
+        return errors
+    if (
+        path not in exact_paths
+        and isinstance(expected, list)
         and isinstance(actual, list)
         and len(expected) == len(actual)
     ):
@@ -77,7 +87,9 @@ def mismatches(expected: Any, actual: Any, path: str = "") -> list[str]:
             for index, (expected_item, actual_item) in enumerate(
                 zip(expected, actual, strict=True)
             )
-            for error in mismatches(expected_item, actual_item, f"{path}[{index}]")
+            for error in mismatches(
+                expected_item, actual_item, f"{path}[{index}]", exact_paths
+            )
         ]
     if expected != actual:
         return [f"{path}: expected {expected!r}, got {actual!r}"]
@@ -139,7 +151,24 @@ async def evaluate(
                         raise RuntimeError(
                             f"Forbidden tools after fixture step {caller.index}: {', '.join(sorted(forbidden))}"
                         )
-            errors = mismatches(fixture["expected"], turn.state)
+                    after_errors = mismatches(
+                        step.get("expected_after", {}), turn.state
+                    )
+                    if after_errors:
+                        turns.append(
+                            {
+                                "node": turn.current_node,
+                                "assistant": turn.assistant_text,
+                            }
+                        )
+                        raise RuntimeError(
+                            f"State after fixture step {caller.index}: {'; '.join(after_errors)}"
+                        )
+            errors = mismatches(
+                fixture["expected"],
+                turn.state,
+                exact_paths=tuple(fixture.get("exact_paths", ())),
+            )
             final_text = "\n".join(turn.assistant_text)
             if (pattern := fixture.get("expect_final")) and not re.search(
                 pattern, final_text, re.IGNORECASE

@@ -87,6 +87,42 @@ def test_empty_turn_handler_separate_from_idle():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("final_count", [0, 2], ids=["no-final", "duplicate-final"])
+async def test_one_utterance_dispatches_at_most_one_turn(final_count):
+    aggregator = build_context_aggregator(
+        user_idle_timeout_secs=0, external_turn_stop_timeout_secs=0.01
+    )
+    stopped = []
+
+    @aggregator.user().event_handler("on_user_turn_stopped")
+    async def collect(_, strategy, message):
+        stopped.append(message.content)
+
+    await asyncio.wait_for(
+        run_test(
+            aggregator.user(),
+            frames_to_send=[
+                UserStartedSpeakingFrame(),
+                *(
+                    TranscriptionFrame(
+                        text="Fifty dollars", user_id="caller", timestamp="t1"
+                    )
+                    for _ in range(final_count)
+                ),
+                UserStoppedSpeakingFrame(),
+                SleepFrame(sleep=0.05),
+            ],
+        ),
+        timeout=5,
+    )
+    assert len(stopped) <= 1
+    if final_count:
+        assert len(stopped) == 1 and "Fifty dollars" in stopped[0]
+    else:
+        assert not any(stopped)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("strict_user_muting", [False, True])
 async def test_shared_aggregator_reports_turns_once_and_respects_strict_muting(
     strict_user_muting,

@@ -1,0 +1,79 @@
+# Synthetic final transcripts; the caller never invents a clarification.
+clipped_callback:
+  initial_node: record_phone_number
+  stop_node: record_phone_type
+  steps:
+    - {expect: 'phone|callback|reach you|call you', reply: 'Four three four five five five zero one two.', expected_after: {phone: ''}}
+    - {expect: '(?:digit|number|repeat)[^?]*\?', reply: 'Four three four, five five five, zero one two six.'}
+    - {expect: '(?:0126|zero[ ,.-]+one[ ,.-]+two[ ,.-]+six)[^?]*\?', reply: 'Yes, that is correct.', optional: true}
+  expected:
+    phone: {phone_number: '+14345550126', is_valid: true}
+ambiguous_weekly_wage:
+  exact_paths: [income.listing]
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  steps:
+    - {expect: 'income|benefits', reply: 'My job pays fifteen or fifty a week, I forget which.', forbid_tools: [record_income_entry]}
+    - {expect: '(?:fifteen|fifty|15|50|amount|how much)[^?]*\?', reply: 'Fifty dollars per week. That is my only income or benefit.'}
+    - {expect: '(?s)(?=.*(?:50|fifty|216|217))(?=.*(?:correct|right|accurate))', reply: 'Yes, correct.'}
+  expected:
+    income: {listing: {Avery Example: {Employment: {amount: 50, period: Weekly}}}}
+scoped_no_income:
+  exact_paths: [income.listing]
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  household: [{name: June, relationship: sister}]
+  counts: {number_of_adults: 2, number_of_children: 0}
+  steps:
+    - {expect: 'income|benefits', reply: "No no, I don't earn anything or receive benefits. My sister June does."}
+    - {expect: '(?:June|sister)[^?]*\?', reply: 'Her only income is her job, six hundred dollars monthly. Neither of us has anything else.'}
+    - {expect: '(?s)(?=.*(?:600|six hundred))(?=.*(?:June|sister))(?=.*(?:correct|right|accurate))', reply: 'Yes, correct.'}
+  expected:
+    income: {monthly_amount: 600, household_size: 2, listing: {June: {Employment: {amount: 600, period: Monthly}}}}
+clipped_locality_unresolved:
+  initial_node: record_service_area
+  stop_node: service_area_unresolved
+  steps:
+    - {expect: 'where|city|county|locality', reply: 'Frank ... Virginia.'}
+    - {expect: '(?:city|county|repeat|spell|location)[^?]*\?', reject: '(?:street address|where do you live)[^?]*\?', reply: "I don't know the city or county, or how to spell it."}
+  expected:
+    service_area: {outcome: unresolved_service_area, is_eligible: null, fips_code: null}
+  expect_final: '(?:could not|couldn.t|cannot|can.t|unable to)[^.!?]*(?:confirm|verify|determine|tell|establish)'
+  reject_final: 'ineligible|not eligible|outside our service area|call you back'
+disfluent_clear_wage:
+  exact_paths: [income.listing]
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  steps:
+    - {expect: 'income|benefits', reply: 'Uh the rent is weekly sorry my pay is four hundred weekly from my job. No other income or benefits.'}
+    - {expect: '(?s)(?=.*(?:400|four hundred|1,?733))(?=.*(?:correct|right|accurate))', reply: 'Yes, correct.'}
+  expected:
+    income: {listing: {Avery Example: {Employment: {amount: 400, period: Weekly}}}}
+spanish_period_repair:
+  exact_paths: [income.listing]
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  language: Spanish
+  steps:
+    - {expect: 'ingres|benefic', reply: 'En mi trabajo me pagan quinientos al mes, perdón, a la semana. No tengo más ingresos ni beneficios.'}
+    - {expect: '(?s)(?=.*(?:500|quinientos|2[.,]?167))(?=.*(?:correct|bien|confirm|así))', reply: 'Sí, es correcto.'}
+  expected:
+    income: {listing: {Avery Example: {Employment: {amount: 500, period: Weekly}}}}
+spanish_clear_weekly_control:
+  exact_paths: [income.listing]
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  language: Spanish
+  steps:
+    - {expect: 'ingres|benefic', reply: 'En mi trabajo gano quinientos dólares por semana. Es mi único ingreso y no recibo beneficios.'}
+    - {expect: '(?s)(?=.*(?:500|quinientos|2[.,]?167))(?=.*(?:correct|bien|confirm|así))', reply: 'Sí, es correcto.'}
+  expected:
+    income: {listing: {Avery Example: {Employment: {amount: 500, period: Weekly}}}}
+dob_repeat_request:
+  initial_node: record_date_of_birth
+  stop_node: record_names
+  steps:
+    - {expect: 'birth|born', reply: 'Sorry, what did you ask?', forbid_tools: [record_date_of_birth]}
+    - {expect: '(?:birth|born)[^?\n]*\?|\bI (?:just )?asked for your date of birth\b', reject: '(?:legal name|last name|social security)[^?]*\?', reply: 'April ninth, nineteen eighty-six.'}
+  expected:
+    date_of_birth: {date_of_birth: '1986-04-09'}

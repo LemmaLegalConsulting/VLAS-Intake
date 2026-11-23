@@ -82,7 +82,11 @@ def household_step(key: str, state: dict[str, Any]):
                 "type": "string",
                 "description": "The supplied relationship, or adult/child when only age group is known. Use adult, not other adult or unnamed adult, for an unspecified adult relationship.",
             },
-            "name_status": {"type": "string", "enum": ["unknown", "declined"]},
+            "name_status": {
+                "type": "string",
+                "enum": ["unknown", "declined"],
+                "description": "Use declined when the caller chooses not to name this person. Use unknown when the caller says they do not know the name. Neither status describes income.",
+            },
         },
         ["member_number", "relationship", "name_status"],
         _record_unnamed_member,

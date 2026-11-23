@@ -33,6 +33,8 @@ uv run python scripts/evaluate_all_llm_checkpoints.py \
   --repeats 3 --output logs/intake-variance/results.json
 ```
 
+For clipped, disfluent, and self-corrected replies use `--fixtures client/python/noisy_input_checkpoints.yml` instead. A step's optional `reject` regex vetoes a matching question before replying (for example, a DOB repair that also asks for a last name). By default `expected` checks a subset of dictionary fields, treating missing optional fields like null. List a path from `expected` in top-level `exact_paths` to require that field to exist and match in full (for example, `income.listing` rejects an extra earner or income category).
+
 Use `--only stt_ssn_clipped_digit` to run just the clipped-digit case. These fixtures simulate the text the bot receives after transcription; they do not test audio or Deepgram accuracy. Repeats keep caller replies fixed so differences in bot behavior are visible.
 
 **Yes, a repeated question can get a different answer.** [`FixtureCaller`](text_client.py) reads `steps` in order. Each `expect` is a case-insensitive regex checked against the bot's turn. A match sends that step's fixed `reply` and advances, so two steps can match the same question. `stt_ssn_clipped_digit` gives three digits first and the corrected four only after a matching re-ask or clarification.
@@ -40,7 +42,7 @@ Use `--only stt_ssn_clipped_digit` to run just the clipped-digit case. These fix
 - Keep clarification **required** when information is missing or ambiguous. An unexpected question, or reaching the stop node without consuming a required step, fails the run.
 - Set `optional: true` only when both paths are valid. For example, `phone_number_spoken_digits` allows the bot to either record the spoken 10-digit number immediately or confirm it first; both paths must save the normalized number. Optional steps can be skipped, but the runner does not support arbitrary branching or loops.
 - Match likely paraphrases without accepting unrelated questions, and use `expected` to check the saved facts, not just whether the bot moved on.
-- Use `forbid_tools` on a step to reject named tool calls made in response to that step’s reply. Use `expect_final` and `reject_final` to check wording on the stop-node turn (for example, distinguish unresolved coverage from a denial).
+- Use `forbid_tools` on a step to reject named tool calls made in response to that step’s reply. Use `expected_after` to check state immediately after the reply, including when a rejected tool call is harmless but a successful write would be wrong. Use `expect_final` and `reject_final` to check wording on the stop-node turn (for example, distinguish unresolved coverage from a denial).
 
 ## WebSocket Audio Client (`client.py`)
 

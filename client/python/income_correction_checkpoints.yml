@@ -1,0 +1,66 @@
+# Boundary cases for resuming income collection and correcting an unavailable amount.
+added_adult_name_only_declined:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  steps:
+  - expect: income|benefits
+    reply: My only income is employment of $800 monthly. I receive no other income or benefits.
+  - expect: (?s)(?=.*800)(?=.*(?:correct|right|confirm))
+    reply: I forgot my adult sister. Two adults including me, no children. I decline to give her name. My own employment is unchanged.
+  - expect: (?s)(?=.*(?:sister|adult))(?=.*(?:correct|right|confirm))
+    reply: Yes, that household roster is correct.
+  - expect: (?s)(?=.*(?:sister|adult))(?=.*(?:income|benefits))
+    reply: My sister has no income or benefits at all.
+  - expect: (?s)(?=.*800)(?=.*(?:correct|right|confirm))
+    reply: Yes, that income summary is correct.
+  expected:
+    household_composition: {number_of_adults: 2, number_of_children: 0}
+    household_identity_review: [{member_id: person-2, name_status: declined}]
+    income: {monthly_amount: 800, household_size: 2, unprovided_details: null, listing: {Avery Example: {Employment: {amount: 800, period: Monthly}}}}
+  exact_paths: [income.listing]
+
+added_child_with_own_wages:
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  steps:
+  - expect: income|benefits
+    reply: My only income is employment of $800 monthly. I receive no other income or benefits.
+  - expect: (?s)(?=.*800)(?=.*(?:correct|right|confirm))
+    reply: I forgot my daughter Robin. She is sixteen and lives with me. Her only income or benefits are wages of $200 monthly from her part-time job. One adult including me and one child. My own wages are unchanged.
+  - expect: (?s)(?=.*Robin)(?=.*(?:correct|right|confirm))
+    reply: Yes, Robin and I are the financial household. That roster is correct.
+  - expect: (?s)(?=.*Robin)(?=.*200)(?=.*800)(?=.*(?:correct|right|confirm))
+    reply: Yes, that income summary is correct.
+  expected:
+    household_composition: {number_of_adults: 1, number_of_children: 1}
+    income:
+      monthly_amount: 1000
+      household_size: 2
+      unprovided_details: null
+      listing:
+        Avery Example: {Employment: {amount: 800, period: Monthly}}
+        Robin: {Employment: {amount: 200, period: Monthly}}
+  exact_paths: [income.listing]
+
+spanish_declines_job_amount_only:
+  language: Spanish
+  initial_node: record_income
+  stop_node: record_assets_receives_benefits
+  steps:
+  - expect: ingresos|beneficios
+    reply: Mis únicos ingresos son de mi empleo, 800 dólares al mes, y manutención infantil, 200 dólares al mes. No recibo otros ingresos ni beneficios.
+  - expect: (?s)(?=.*800)(?=.*200)(?=.*(?:correct|bien|confirm))
+    reply: No. Retire la cifra de mi empleo. Sigo trabajando y sé cuánto gano, pero prefiero no dar la cantidad. La manutención de 200 dólares al mes sigue igual.
+  - expect: (?s)(?=.*200)(?=.*(?:prefier|declin|no (?:proporcion|compart|revel|divulg)|negó))(?=.*(?:correct|bien|confirm))
+    reply: Sí, ese resumen es correcto.
+  expected:
+    income:
+      monthly_amount: 200
+      requires_review: true
+      is_eligible: null
+      listing:
+        Avery Example:
+          Child Support: {amount: 200, period: Monthly}
+          Income Not Provided: {amount: 0, period: Monthly}
+      unprovided_details: [{person_id: person-1, source: Employment, income_status: declined}]
+  exact_paths: [income.listing, income.unprovided_details]

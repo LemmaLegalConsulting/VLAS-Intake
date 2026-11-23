@@ -217,24 +217,29 @@ Checkpoint fixture catalogs in `client/python/`:
 - `income_refusal_checkpoints.yml`
 - `income_edge_checkpoints.yml`
 - `income_followup_checkpoints.yml`
+- `income_correction_checkpoints.yml` — household additions during income review and source-specific amount refusals in Spanish.
 - `household_income_checkpoints.yml`
 - [`intake_variance_checkpoints.yml`](client/python/intake_variance_checkpoints.yml) — alternate phrasing, simulated transcription errors, and clarification. See [how to run and write these fixtures](client/python/README.md#fixed-text-regression-checkpoints).
 
-### Bedrock Mantle tier benchmark (`default` vs. `priority`)
+### Bedrock Mantle tier benchmark (`default`, `priority`, and `flex`)
 
-Compare streamed `google.gemma-4-26b-a4b` latency, TTFT, pass rate, and token usage between Bedrock Mantle `default` and `priority` service tiers using matched synthetic EN/ES intake cases:
+Compare streamed `google.gemma-4-26b-a4b` latency, TTFT, pass rate, and token usage across Bedrock Mantle `default`, `priority`, and `flex` service tiers using matched synthetic EN/ES intake cases. The report includes paired latency comparisons of `priority` and `flex` against `default`.
 
 ```bash
 # Dry-run plan preview (no credentials or network)
 uv run python -m scripts.benchmark_mantle_gemma --region us-east-2 --smoke --dry-run
 
-# Smoke check (8 requests)
+# Smoke check (12 requests)
 uv run python -m scripts.benchmark_mantle_gemma --region us-east-2 \
   --smoke --output logs/mantle_gemma_smoke.json
 
-# Full evaluation (156 requests across 2 tiers x 26 cases x 3 runs)
+# Full evaluation (234 requests across 3 tiers x 26 cases x 3 runs)
 uv run python -m scripts.benchmark_mantle_gemma --region us-east-2 \
   --runs 3 --output logs/mantle_gemma_eval.json
+
+# Flex only (78 requests)
+uv run python -m scripts.benchmark_mantle_gemma --region us-east-2 \
+  --tier flex --runs 3 --output logs/mantle_gemma_flex.json
 ```
 
 ## Debugging & Observability

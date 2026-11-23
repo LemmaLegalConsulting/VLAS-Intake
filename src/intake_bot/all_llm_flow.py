@@ -414,7 +414,7 @@ def _income_step(state: dict[str, Any]):
     )
     unknown = _tool(
         "record_unknown_income",
-        "Record explicitly unknown or declined financial information. Supply source for a reported source with unavailable amount, or income_status when this person's income itself is unknown/declined. Never a zero-income report or an invented source. Recording a whole member's unknown or declined finances also completes their coverage; no separate finish call is needed. A single source with unknown amount does not finish the source list.",
+        "Record explicitly unknown or declined financial information. Supply source for a reported source with unavailable amount. When its amount is refused, include BOTH source and income_status=declined. Omit source only for whole-person unavailable finances. Never a zero-income report or an invented source. Recording a whole member's unknown or declined finances also completes their coverage; no separate finish call is needed. A single source with unknown amount does not finish the source list.",
         {
             "member_id": identity,
             "source": {
@@ -426,7 +426,7 @@ def _income_step(state: dict[str, Any]):
             "income_status": {
                 "type": "string",
                 "enum": ["unknown", "declined"],
-                "description": "For an explicit inability or refusal to provide this member's finances. Do not infer from silence.",
+                "description": "A refusal to share a known amount ('prefiero no dar la cantidad') requires declined alongside the reported source. Without a source, unknown or declined applies to this member's finances as a whole. Never infer it from name_status.",
             },
         },
         ["member_id"],
@@ -439,16 +439,16 @@ def _income_step(state: dict[str, Any]):
             (
                 "Summarize every entry in income_draft naturally, using 'you' for the caller and names for others. "
                 "Distinct jobs in one category remain separate entries identified by source_label; copy that label for corrections or unavailable amounts. Never overwrite another job or combine amounts yourself. "
-                "Include members with no income. For Income Not Provided or unknown_sources, say which information is unknown or declined, never that it is zero dollars. "
+                "Include members with no income. For Income Not Provided or unknown_sources, say which information is unknown or declined, never that it is zero dollars. For an explicit refusal, say the amount was declined. In Spanish distinguish 'cantidad desconocida' from 'prefiere no proporcionar la cantidad'. "
                 "When any income is unavailable, the total is known income only and eligibility requires review, not approval. Unknown identities are also flagged, not a promised handoff. "
                 "Ask whether the summary is correct and wait. "
                 "If the caller changes an amount, call correct_income_entry with the corrected value, then confirm the updated summary. Never remove the source first. "
                 "If the caller only says the amount is wrong, call confirm_income_summary(confirmed=false) and ask for the missing corrected amount; retain the old draft until that amount is provided. "
-                "If they explicitly cannot or decline to provide a source's corrected amount, call record_unknown_income with that source to replace its old amount with unavailable information, never zero. Do not ask again after an explicit inability or refusal. "
+                "If they explicitly cannot or decline to provide a source's corrected amount, call record_unknown_income with that source to replace its old amount with unavailable information, never zero. For a refused amount, including a change from unknown to declined, copy the draft entry's member_id and source, include income_status=declined, and omit source_label if the entry has none. The caller still has income. Do not ask again after an explicit inability or refusal. "
                 "If the caller says a source should be removed, call confirm_income_summary(confirmed=false) and reuse that correction in the correction step. "
                 "Use finish_income_member(no_income=true) only for an explicit correction to no income. "
                 "If the caller explicitly replaces earlier whole-member unknown/declined finances with complete financial information, record all supplied sources then call finish_income_member(no_income=false, finances_now_complete=true). One new amount alone does not resolve withheld finances. "
-                "Never say a correction was saved without calling a recording tool. "
+                "If the caller adds a new source but still withholds other finances, call record_income_entry now, keep the existing refusal, then summarize the updated draft. Do not ask them to confirm the new source before recording it. "
                 "If a correction is vague, ask only for missing details or call confirm_income_summary(confirmed=false). "
                 "Call confirm_income_summary(confirmed=true) only for an unqualified confirmation of the current draft."
             ),
@@ -485,7 +485,7 @@ def _income_step(state: dict[str, Any]):
                 "Reuse the correction already stated. Ask only what is missing; never ask the caller to repeat known facts. "
                 "Use correct_income_entry to replace an amount atomically, record_income_entry to add a source, "
                 "or remove_income_entry only when the caller explicitly says the source is no longer received. An amount needing correction is not source removal. "
-                "If the corrected amount is merely missing, ask for it without deleting or modifying the old entry. If the caller explicitly cannot or declines to provide it, call record_unknown_income with that source to replace its old amount with unavailable information, never zero. "
+                "If the corrected amount is merely missing, ask for it without modifying the entry. If the caller cannot provide it, record_unknown_income with that source. For a refusal to give an existing source's amount, copy member_id and source from the draft and add income_status=declined. Do not add a source_label unless present on the original entry. Preserve all other sources; an unavailable amount is never zero. "
                 "Use finish_income_member(no_income=true) only for explicit no income. If the caller explicitly replaces earlier whole-member unknown/declined finances with complete financial information, record all supplied sources then call finish_income_member(no_income=false, finances_now_complete=true). One new amount alone does not resolve withheld finances. Then confirm the updated summary; do not re-ask about other income after an amount-only correction."
             ),
             correction_tools + [remove],
@@ -495,23 +495,24 @@ def _income_step(state: dict[str, Any]):
     instruction = (
         "Continue the income interview using the draft and confirmed roster. Do not ask about household membership. "
         "Unnamed household members still count and need income coverage. Their name field is a financial-listing label, not a personal name; refer to their relationship and never speak internal IDs. "
-        "Do not request a name that was unknown or declined, invent one, or skip that member's finances. "
+        "Do not request or invent a declined name. Name status alone does not imply any financial status. Check the caller's actual statements about this person's finances before asking a question. "
         f"Current person: {json.dumps(current)}. Use 'you' for the caller, not their name. "
         "This is the same income interview, not a new question boundary. Reuse income facts the caller already gave for the current person in any earlier turn. "
-        "If their source, amount and frequency were already stated, record those facts now instead of asking again. "
-        "If they were explicitly reported to receive no income or benefits, finish that member with no_income=true. "
-        "If their finances were already explicitly stated to be unknown, declined, or that the caller prefers not to answer or share (in any language), call record_unknown_income with their member_id and income_status=unknown or declined (and no source) now instead of asking again. "
+        "If they give alternative amounts for one source without choosing one, ask which amount is correct and wait; do not record either value yet. "
+        "A clear self-correction is different: use the corrected value. Once source, amount and frequency are clear, record those facts without asking again. "
+        "After a household correction, look back to the turn that added the person, not just the roster confirmation. If the caller said this person receives no income or benefits, immediately call finish_income_member(no_income=true) for them without asking. If the caller declined both their name and finances, immediately record their declined finances without asking. "
+        "Match each financial statement to the person it describes. If the caller doesn't know this person's finances, record_unknown_income(income_status=unknown); if they explicitly refuse to share this person's finances, use declined. Include their member_id and omit source. A statement that both name and finances are declined already answers this question; call record_unknown_income now with this member_id and income_status=declined, without a source or further question. "
         "Only when their information is missing, ask for current income or benefits, source, whole-dollar amount and frequency. "
         "No job does not establish no income or benefits. Clarify Social Security subtype. Medicaid is not income. "
         "Child support belongs to the adult receiving payment, not the child beneficiary. "
         "Record each source with record_income_entry, copying its recipient's member_id. Retain volunteered facts about other members. "
-        "For distinct jobs sharing a category, record each separately with its caller-provided source_label (for example cafe job and library job). Copy the same label on retries or corrections; never combine job amounts or overwrite one job with another. "
+        "Use category alone for generic income types in any language. Two different categories are already distinct: employment and child support need no source_label in either entry. For distinct jobs sharing a category, record each separately with its caller-provided source_label (for example cafe job and library job). Copy the same label on retries or corrections; never combine job amounts or overwrite one job with another. "
         "If a previously unavailable member now explicitly supplies complete finances, record their sources then finish_income_member(no_income=false, finances_now_complete=true); do not clear a refusal for one amount alone. "
         "A recorded source is not a reason to repeat a question already answered. If the caller already said this is all income or that there is no other income or benefits for this person (in any language), call finish_income_member(no_income=false) immediately without narrating or asking about other sources. Ask about other sources only when completeness has not already been answered. "
         "After all sources are known, use finish_income_member(no_income=false). "
         "For an explicit no income answer use finish_income_member(no_income=true); never default an unknown answer to zero. "
         "If an amount remains unavailable after one clarification, call record_unknown_income for that source. "
-        "If this member's finances are explicitly unknown or declined, call record_unknown_income with income_status=unknown or declined and no source. This completes their coverage without a separate finish call. Do not invent a source or keep demanding refused information. "
+        "Recording a whole member's unavailable finances completes their coverage without a separate finish call. Do not invent a source or ask again. "
         "Never use amount 0 in record_income_entry as a placeholder for an unknown amount. "
         "Do not repeat recorded questions or speak IDs, tool names, or JSON. "
         "A denial of OTHER income does not retract already recorded income. For example, 'No recibo otros ingresos ni beneficios' keeps the reported income; finish with no_income=false, not true."

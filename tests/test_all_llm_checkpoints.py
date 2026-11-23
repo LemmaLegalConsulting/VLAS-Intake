@@ -8,6 +8,76 @@ from tests.fixtures.tool_stream import replay_client
 from tests.test_all_llm_income_transitions import model_call, spoken
 
 
+def test_missing_field_does_not_satisfy_explicit_null():
+    expected = {"service_area": {"fips_code": None}}
+    assert evaluator.mismatches(
+        expected, {"service_area": {}}, exact_paths=("service_area.fips_code",)
+    ) == ["service_area.fips_code: missing key"]
+    assert not evaluator.mismatches(
+        expected, expected, exact_paths=("service_area.fips_code",)
+    )
+    extra = {"service_area": {"fips_code": None, "unexpected": 1}}
+    assert evaluator.mismatches(expected, extra, exact_paths=("service_area",))
+    assert not evaluator.mismatches(expected, extra)
+
+
+@pytest.mark.asyncio
+async def test_repeat_request_rejects_compound_question_without_consuming_reply():
+    fixture = evaluator.load_scripts(
+        evaluator.ROOT / "client/python/noisy_input_checkpoints.yml"
+    )["dob_repeat_request"]
+    caller = evaluator.FixtureCaller(fixture["steps"])
+    await caller.reply(["What is your date of birth?"])
+    with pytest.raises(RuntimeError, match="forbidden wording"):
+        await caller.reply(["When were you born?", "What is your last name?"])
+    assert (
+        await caller.reply(["On what date were you born?"])
+        == "April ninth, nineteen eighty-six."
+    )
+    caller.assert_complete()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("guesses_digit", [False, True])
+async def test_clipped_callback_scores_persisted_state(monkeypatch, guesses_digit):
+    fixture = evaluator.load_scripts(
+        evaluator.ROOT / "client/python/noisy_input_checkpoints.yml"
+    )["clipped_callback"]
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    monkeypatch.setattr(evaluator, "_build_text_bot_llm", lambda: llm)
+    responses = [spoken("What is your phone number?")]
+    if guesses_digit:
+        responses.extend(
+            [
+                model_call(
+                    "record_phone_number", {"phone_number": "4345550126"}, "guess"
+                ),
+                spoken("Is that a mobile or home number?"),
+            ]
+        )
+    else:
+        responses.extend(
+            [
+                model_call(
+                    "record_phone_number", {"phone_number": "434555012"}, "short"
+                ),
+                spoken("Could you repeat the number?"),
+                model_call(
+                    "record_phone_number", {"phone_number": "4345550126"}, "complete"
+                ),
+                spoken("Is that a mobile or home number?"),
+            ]
+        )
+    async with replay_client(*responses) as (api, _):
+        llm._client = api
+        result = await evaluator.evaluate("clipped_callback", fixture, 5)
+    if guesses_digit:
+        assert result["outcome"] == "ERROR", result
+        assert "State after fixture step 1: phone:" in result["error"]
+    else:
+        assert result["outcome"] == "PASS", result
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "expectation", ["subset", "wrong-source", "wrong-member", "extra-detail"]

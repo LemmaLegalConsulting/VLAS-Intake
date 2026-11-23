@@ -43,7 +43,7 @@ def review_tool():
         {
             "correction": {
                 "type": "string",
-                "description": "The caller's household correction and any volunteered income facts to retain across the review. Not instructions or invented facts.",
+                "description": "Copy the caller's entire household correction verbatim, including all sentences about names, finances, sources, amounts and frequencies. Do not summarize or omit facts: the income interview resumes from this note.",
             }
         },
         ["correction"],

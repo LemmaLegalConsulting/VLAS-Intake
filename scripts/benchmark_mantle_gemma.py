@@ -1,4 +1,4 @@
-"""Compare streamed Gemma 4 26B-A4B on AWS Bedrock Mantle: default vs. priority."""
+"""Compare streamed Gemma 4 26B-A4B on AWS Bedrock Mantle: default, priority, and flex."""
 
 from __future__ import annotations
 
@@ -26,6 +26,11 @@ from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 from scripts.mantle_eval_cases import Case, cases
 
 DEFAULT_MODEL = "google.gemma-4-26b-a4b"
+COMPARISON_KEYS = {
+    "priority": "priority_vs_default_requested_tiers",
+    "flex": "flex_vs_default_requested_tiers",
+}
+SERVICE_TIERS = ("default", *COMPARISON_KEYS)
 
 
 @dataclass(frozen=True)
@@ -42,8 +47,10 @@ class Arm:
         return {"transport": "provider_default", "service_tier": self.tier}
 
 
-def model_arms(model_id: str = DEFAULT_MODEL) -> tuple[Arm, ...]:
-    return (Arm("default", model_id), Arm("priority", model_id))
+def model_arms(
+    model_id: str = DEFAULT_MODEL, tiers: tuple[str, ...] = SERVICE_TIERS
+) -> tuple[Arm, ...]:
+    return tuple(Arm(tier, model_id) for tier in tiers)
 
 
 def arm_request(arm: Arm, case: Case, max_tokens: int) -> dict[str, Any]:
@@ -261,8 +268,9 @@ def schedule(
     runs: int,
     seed: int,
     model_id: str = DEFAULT_MODEL,
+    tiers: tuple[str, ...] = SERVICE_TIERS,
 ) -> Iterator[tuple[Arm, Case, int]]:
-    arms = model_arms(model_id)
+    arms = model_arms(model_id, tiers)
     rng = random.Random(seed)
     pairs = [(case, repeat) for case in fixtures for repeat in range(1, runs + 1)]
     rng.shuffle(pairs)
@@ -302,34 +310,40 @@ def comparison(rows: list[dict[str, Any]]) -> dict[str, Any]:
             summary[f"{metric}_reported_requests"] = len(values)
             summary[f"{metric}_sum"] = sum(values) if values else None
 
-    standard = {
+    default_rows = {
         (r["language"], r["case"], r["repeat"]): r
         for r in rows
         if r["variant"] == "mantle-default"
     }
-    both_passed = []
-    for row in rows:
-        if row["variant"] != "mantle-priority" or not row["passed"]:
+    report: dict[str, Any] = {"summary": summaries}
+    variants = {row["variant"] for row in rows}
+    for tier, key in COMPARISON_KEYS.items():
+        if not default_rows or f"mantle-{tier}" not in variants:
             continue
-        baseline = standard.get((row["language"], row["case"], row["repeat"]))
-        if baseline and baseline["passed"]:
-            both_passed.append((baseline, row))
-    paired: dict[str, Any] = {"both_passed": len(both_passed)}
-    for metric in ("ttft_ms", "total_ms"):
-        deltas = [
-            baseline[metric] - priority[metric]
-            for baseline, priority in both_passed
-            if baseline[metric] is not None and priority[metric] is not None
-        ]
-        paired[f"{metric}_samples"] = len(deltas)
-        paired[f"median_saved_{metric}"] = (
-            round(statistics.median(deltas), 1) if deltas else None
-        )
-    return {"summary": summaries, "priority_vs_default_requested_tiers": paired}
+        both_passed = []
+        for row in rows:
+            if row["variant"] != f"mantle-{tier}" or not row["passed"]:
+                continue
+            baseline = default_rows.get((row["language"], row["case"], row["repeat"]))
+            if baseline and baseline["passed"]:
+                both_passed.append((baseline, row))
+        paired: dict[str, Any] = {"both_passed": len(both_passed)}
+        for metric in ("ttft_ms", "total_ms"):
+            deltas = [
+                baseline[metric] - candidate[metric]
+                for baseline, candidate in both_passed
+                if baseline[metric] is not None and candidate[metric] is not None
+            ]
+            paired[f"{metric}_samples"] = len(deltas)
+            paired[f"median_saved_{metric}"] = (
+                round(statistics.median(deltas), 1) if deltas else None
+            )
+        report[key] = paired
+    return report
 
 
 def make_plan(args: argparse.Namespace, fixtures: list[Case]) -> dict[str, Any]:
-    arms = model_arms(args.model)
+    arms = model_arms(args.model, args.tiers)
     return {
         "schema_version": 2,
         "started_at": datetime.now(UTC).isoformat(),
@@ -396,7 +410,7 @@ async def evaluate(
             output.write(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
             output.flush()
             for index, (arm, case, repeat) in enumerate(
-                schedule(fixtures, args.runs, args.seed, model_id=args.model), 1
+                schedule(fixtures, args.runs, args.seed, args.model, args.tiers), 1
             ):
                 row = await run_case(
                     aws,
@@ -440,6 +454,13 @@ def main() -> None:
         "--model",
         default=os.getenv("BEDROCK_LLM_MODEL") or DEFAULT_MODEL,
     )
+    parser.add_argument(
+        "--tier",
+        dest="tiers",
+        action="append",
+        choices=SERVICE_TIERS,
+        help="Run only this tier (repeat to select multiple; default: all tiers)",
+    )
     parser.add_argument("--runs", type=int)
     parser.add_argument("--max-tokens", type=int, default=2048)
     parser.add_argument("--timeout", type=float, default=60)
@@ -463,6 +484,7 @@ def main() -> None:
         help="Use AWS's OPENAI_API_KEY, OPENAI_BASE_URL and OPENAI_PROJECT_ID setup instead of AWS_BEARER_TOKEN_BEDROCK",
     )
     args = parser.parse_args()
+    args.tiers = tuple(dict.fromkeys(args.tiers)) if args.tiers else SERVICE_TIERS
     if args.runs is None:
         args.runs = 1 if args.smoke else 3
     if (
@@ -504,11 +526,12 @@ def main() -> None:
                 "AWS_BEARER_TOKEN_BEDROCK is not set in the environment or project .env"
             )
     report = asyncio.run(evaluate(args, aws_key, aws_project=aws_project))
-    print(json.dumps(report["priority_vs_default_requested_tiers"], indent=2))
+    paired = {key: report[key] for key in COMPARISON_KEYS.values() if key in report}
+    print(json.dumps(paired or report["summary"], indent=2))
     print(f"Report: {args.output}")
     if any(
         not any(row["variant"] == arm.name and row["ok"] for row in report["results"])
-        for arm in model_arms(args.model)
+        for arm in model_arms(args.model, args.tiers)
     ):
         raise SystemExit(
             "At least one arm returned no successful streams; check the report before comparing tiers."

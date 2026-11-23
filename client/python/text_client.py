@@ -71,6 +71,12 @@ class FixtureCaller:
         while candidate < len(self.steps):
             step = self.steps[candidate]
             if re.search(step["expect"], content, re.IGNORECASE):
+                if (pattern := step.get("reject")) and re.search(
+                    pattern, content, re.IGNORECASE
+                ):
+                    raise RuntimeError(
+                        f"Bot question matched forbidden wording at fixture step {candidate + 1}: {pattern}"
+                    )
                 self.index = candidate + 1
                 return step["reply"]
             if not step.get("optional", False):
