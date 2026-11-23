@@ -1,11 +1,22 @@
 """Offline, fixed-reply checks through both conversational tool dispatch paths."""
 
+import asyncio
 import json
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from pipecat.frames.frames import (
+    BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
+    InterruptionFrame,
+    TranscriptionFrame,
+    UserIdleTimeoutUpdateFrame,
+    UserStartedSpeakingFrame,
+    UserStoppedSpeakingFrame,
+    UserWaitingTimeoutUpdateFrame,
+)
 
-from intake_bot.bot import AllLLMService
+from intake_bot.bot import AllLLMService, IdleRetryHandler, register_waiting_reassurance
 from intake_bot.nodes.case_type import ANSWER_TOOL, CORRECTION_TOOL, ISSUE_TOOL
 from intake_bot.nodes.nodes import NodeDependencies, node_record_case_type
 from intake_bot.nodes.validator import IntakeValidator
@@ -230,6 +241,224 @@ async def test_case_type_interview(language, scenario):
         assert f"Case type requires review: {case['review_reason']}." in review_note
         if scenario == "timeout":
             assert "Classifier failure: timeout." in review_note
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["match", "timeout", "interruption", "empty_turn"])
+async def test_classifier_work_does_not_consume_caller_idle_retries(scenario):
+    entered_classifier = asyncio.Event()
+    finish_classifier = asyncio.Event()
+    idle_reminder = asyncio.Event()
+    idle_frames = []
+    user_muted = asyncio.Event()
+    blank_turn = asyncio.Event()
+    idle_retry = IdleRetryHandler()
+    idle_timeout = 0.1
+    issue = "My private landlord is evicting me."
+    next_question = "Who is on the other side of this legal issue?"
+
+    async def classify(*args):
+        entered_classifier.set()
+        await finish_classifier.wait()
+        if scenario == "timeout":
+            raise TimeoutError
+        return '{"choice":"Private Landlord/Tenant"}'
+
+    chat = AsyncMock(side_effect=classify)
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    async with replay_client(tool(ISSUE_TOOL), speak(next_question)) as (
+        client,
+        requests,
+    ):
+        llm._client = client
+        async with TextSession(
+            llm=llm,
+            initial_node=node_record_case_type(),
+            node_dependencies=NodeDependencies(
+                IntakeValidator(GemmaCaseClassifier(chat)), Mock()
+            ),
+        ) as session:
+            user = session.context_aggregator.user()
+
+            @user.event_handler("on_user_mute_started")
+            async def mark_muted(aggregator):
+                user_muted.set()
+
+            @user.event_handler("on_user_turn_stopped")
+            async def capture_blank_turn(aggregator, strategy, message):
+                if not message.content:
+                    blank_turn.set()
+
+            @user.event_handler("on_user_turn_idle")
+            async def queue_idle_reminder(aggregator):
+                frames = idle_retry.next_frames("English")
+                idle_frames.extend(frames)
+                await session.worker.queue_frames(frames)
+                idle_reminder.set()
+
+            opening = await session.start()
+            assert opening.assistant_text == (
+                "In a few words, please describe the issue you need help with.",
+            )
+            await session.worker.queue_frame(UserIdleTimeoutUpdateFrame(idle_timeout))
+            turn_task = asyncio.create_task(session.send_user_turn(issue))
+            try:
+                await asyncio.wait_for(entered_classifier.wait(), timeout=2)
+                instructions = " ".join(
+                    message.get("content", "") for message in requests[0]["messages"]
+                )
+                assert "Do not look up a category" in instructions
+                assert "ASYNC TOOLS:" in instructions
+                assert ISSUE_TOOL in [
+                    tool["function"]["name"] for tool in requests[0]["tools"]
+                ]
+                if scenario == "interruption":
+                    # Transport input is muted during the call. Exercise an
+                    # interruption that actually reaches the LLM service.
+                    await llm.queue_frame(InterruptionFrame())
+                if scenario == "empty_turn":
+                    await asyncio.wait_for(user_muted.wait(), timeout=2)
+                    await session.worker.queue_frames(
+                        [UserStartedSpeakingFrame(), UserStoppedSpeakingFrame()]
+                    )
+                # No audio transport in this harness; supply the speaking edge
+                # that would otherwise arm caller idle detection.
+                await session.worker.queue_frame(BotStoppedSpeakingFrame())
+                assert await session.worker.flush_pipeline(timeout=2)
+                with pytest.raises(TimeoutError):
+                    await asyncio.wait_for(
+                        idle_reminder.wait(), timeout=3 * idle_timeout
+                    )
+                assert not idle_frames
+                assert not blank_turn.is_set()
+                assert chat.await_count == 1
+                assert len(requests) == 1
+
+                finish_classifier.set()
+                turn = await turn_task
+                assert turn.assistant_text == (next_question,)
+                assert turn.state["case_type"]["case_description"] == issue
+                if scenario == "timeout":
+                    assert turn.state["case_type"]["classifier_failure"] == "timeout"
+                else:
+                    assert turn.state["case_type"]["legal_problem_code"] == (
+                        "63 Private Landlord/Tenant"
+                    )
+                assert not idle_frames
+                await session.worker.queue_frame(BotStoppedSpeakingFrame())
+                with pytest.raises(TimeoutError):
+                    await asyncio.wait_for(
+                        idle_reminder.wait(), timeout=idle_timeout / 2
+                    )
+                await asyncio.wait_for(idle_reminder.wait(), timeout=2)
+                assert len(idle_frames) == 1
+                assert idle_frames[0].text == NodePrompts().get_spoken_prompt(
+                    "idle_retry_first", "English"
+                )
+                if scenario == "empty_turn":
+                    # Once unmuted, a blank final transcript reaches the
+                    # separate empty-turn event without another model run.
+                    await session.worker.queue_frames(
+                        [
+                            UserStartedSpeakingFrame(),
+                            TranscriptionFrame(
+                                text=" ", user_id="caller", timestamp="", finalized=True
+                            ),
+                            UserStoppedSpeakingFrame(),
+                        ]
+                    )
+                    await asyncio.wait_for(blank_turn.wait(), timeout=2)
+                    assert len(requests) == 2
+                    assert chat.await_count == 1
+            finally:
+                if not turn_task.done():
+                    turn_task.cancel()
+                await asyncio.gather(turn_task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("language", "reassurance"),
+    [
+        ("English", "One moment, please."),
+        ("Spanish", "Un momento, por favor."),
+    ],
+)
+async def test_waiting_reassurance_speaks_once_without_another_model_run(
+    language, reassurance
+):
+    started = asyncio.Event()
+    release = asyncio.Event()
+    waited_again = asyncio.Event()
+    waiting_events = 0
+    issue = (
+        "Mi arrendador quiere desalojarme."
+        if language == "Spanish"
+        else "My landlord is evicting me."
+    )
+    next_question = (
+        "¿Quién está del otro lado de este asunto legal?"
+        if language == "Spanish"
+        else "Who is on the other side of this legal issue?"
+    )
+
+    async def classify(*args):
+        started.set()
+        await release.wait()
+        return '{"choice":"Private Landlord/Tenant"}'
+
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    async with replay_client(tool(ISSUE_TOOL), speak(next_question)) as (
+        client,
+        requests,
+    ):
+        llm._client = client
+        async with TextSession(
+            llm=llm,
+            initial_node=node_record_case_type(),
+            node_dependencies=NodeDependencies(
+                IntakeValidator(GemmaCaseClassifier(AsyncMock(side_effect=classify))),
+                Mock(),
+            ),
+        ) as session:
+            session.flow_manager.state["language"] = {"language": language}
+
+            async def speak_reassurance(frame):
+                assert frame.append_to_context is False
+                await session.worker.queue_frames(
+                    [frame, BotStartedSpeakingFrame(), BotStoppedSpeakingFrame()]
+                )
+
+            user = session.context_aggregator.user()
+            register_waiting_reassurance(user, lambda: language, speak_reassurance)
+
+            @user.event_handler("on_user_waiting")
+            async def count_waiting_event(aggregator):
+                nonlocal waiting_events
+                waiting_events += 1
+                if waiting_events == 2:
+                    waited_again.set()
+
+            opening = await session.start()
+            assert opening.assistant_text == (
+                NodePrompts().get_spoken_prompt("record_case_type_question", language),
+            )
+            await session.worker.queue_frame(UserWaitingTimeoutUpdateFrame(0.05))
+            turn_task = asyncio.create_task(session.send_user_turn(issue))
+            try:
+                await asyncio.wait_for(started.wait(), timeout=2)
+                await asyncio.wait_for(waited_again.wait(), timeout=2)
+                assert await session.worker.flush_pipeline(timeout=2)
+                assert session.assistant_transcript.count(reassurance) == 1
+                assert len(requests) == 1
+                release.set()
+                turn = await turn_task
+                assert turn.assistant_text == (reassurance, next_question)
+                assert turn.state["case_type"]["case_description"] == issue
+            finally:
+                if not turn_task.done():
+                    turn_task.cancel()
+                await asyncio.gather(turn_task, return_exceptions=True)
 
 
 @pytest.mark.asyncio

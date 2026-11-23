@@ -24,6 +24,8 @@ from openai import (
 from pipecat.flows import ActionConfig, FlowManager, NodeConfig
 from pipecat.flows.types import NodeEntered
 from pipecat.frames.frames import (
+    BackgroundWorkFinishedFrame,
+    BackgroundWorkStartedFrame,
     EndFrame,
     Frame,
     FunctionCallResultProperties,
@@ -41,6 +43,7 @@ from pipecat.processors.aggregators.llm_response_universal import (
     AssistantTurnStoppedMessage,
     LLMAssistantAggregatorParams,
     LLMContextAggregatorPair,
+    LLMUserAggregator,
     LLMUserAggregatorParams,
     UserTurnStoppedMessage,
 )
@@ -580,6 +583,7 @@ def build_context_aggregator(
     user_idle_timeout_secs: float,
     external_turn_stop_timeout_secs: float,
     strict_user_muting: bool = False,
+    user_waiting_timeout_secs: float = 0,
 ) -> LLMContextAggregatorPair:
     """Build the shared user/assistant context pair for audio and text runtimes."""
     context = LLMContext()
@@ -592,6 +596,7 @@ def build_context_aggregator(
         user_params=LLMUserAggregatorParams(
             user_mute_strategies=user_mute_strategies,
             user_idle_timeout=user_idle_timeout_secs,
+            user_waiting_timeout=user_waiting_timeout_secs,
             user_turn_strategies=UserTurnStrategies(
                 start=[ExternalUserTurnStartStrategy()],
                 # Pipecat 1.15+ defaults to StrategyMode.ALL: a second stop
@@ -604,6 +609,38 @@ def build_context_aggregator(
             ),
         ),
     )
+
+
+def register_waiting_reassurance(
+    user: LLMUserAggregator,
+    get_language: Callable[[], str],
+    queue_frame: Callable[[TTSSpeakFrame], Awaitable[None]],
+) -> None:
+    """Speak at most once while one or more async tools are in flight."""
+    work_ids: set[str] = set()
+    reassured = False
+    prompts = NodePrompts()
+
+    @user.event_handler("on_before_process_frame")
+    async def track_waiting_work(aggregator: LLMUserAggregator, frame: Frame) -> None:
+        nonlocal reassured
+        if isinstance(frame, BackgroundWorkStartedFrame):
+            work_ids.add(frame.work_id)
+        elif isinstance(frame, BackgroundWorkFinishedFrame):
+            work_ids.discard(frame.work_id)
+            if not work_ids:
+                reassured = False
+
+    @user.event_handler("on_user_waiting")
+    async def reassure(aggregator: LLMUserAggregator) -> None:
+        nonlocal reassured
+        if not work_ids or reassured:
+            return
+        reassured = True
+        text = prompts.get_spoken_prompt(
+            "classifier_waiting_reassurance", get_language()
+        )
+        await queue_frame(TTSSpeakFrame(text, append_to_context=False))
 
 
 @dataclass(frozen=True)
@@ -987,8 +1024,10 @@ async def run_bot(
         external_turn_stop_timeout_secs = float(
             get_ev("EXTERNAL_TURN_STOP_TIMEOUT_SECS", "0.2")
         )
+        waiting_timeout_secs = float(get_ev("USER_WAITING_TIMEOUT_SECS", "0"))
         context_aggregator = build_context_aggregator(
             user_idle_timeout_secs=resolved_user_idle_timeout_secs,
+            user_waiting_timeout_secs=waiting_timeout_secs,
             external_turn_stop_timeout_secs=external_turn_stop_timeout_secs,
             strict_user_muting=strict_user_muting,
         )
@@ -1134,6 +1173,15 @@ async def run_bot(
                 if isinstance(frame, TTSSpeakFrame) and transcript_handler is not None:
                     await transcript_handler.save_assistant_tts(frame.text)
             await worker.queue_frames(frames)
+
+        if waiting_timeout_secs > 0:
+            register_waiting_reassurance(
+                context_aggregator.user(),
+                lambda: flow_manager.state.get("language", {}).get(
+                    "language", "English"
+                ),
+                worker.queue_frame,
+            )
 
         @context_aggregator.user().event_handler("on_user_turn_started")
         async def on_user_turn_started(aggregator, strategy):

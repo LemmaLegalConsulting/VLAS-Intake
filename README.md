@@ -242,6 +242,10 @@ uv run python -m scripts.benchmark_mantle_gemma --region us-east-2 \
   --tier flex --runs 3 --output logs/mantle_gemma_flex.json
 ```
 
+## Classifier-wait staging pilot
+
+`USER_WAITING_TIMEOUT_SECS` defaults to `0` (no spoken reassurance). After staging the Pipecat upgrade, set it to a positive delay to try one fixed English or Spanish reassurance per background-work episode. This is separate from caller-idle reminders and does not add a model turn. Keep it off in production until synthetic English and Spanish audio calls validate the timing and confirm there are no duplicate prompts or extra idle disconnects.
+
 ## Debugging & Observability
 
 - **Pipecat Tail:** Set `ENABLE_TAIL_RUNNER=true` (in-console) or `ENABLE_TAIL_OBSERVER=true` (standalone `pipecat tail`).

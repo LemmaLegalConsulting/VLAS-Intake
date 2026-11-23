@@ -37,6 +37,11 @@ spoken_prompts:
     Would you like to continue in English or Spanish?
   record_language_prompt_spanish: >-
     ¿Le gustaría continuar en inglés o español?
+  classifier_waiting_reassurance:
+    english: >-
+      One moment, please.
+    spanish: >-
+      Un momento, por favor.
   record_case_type_question:
     english: >-
       In a few words, please describe the issue you need help with.
