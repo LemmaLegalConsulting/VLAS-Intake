@@ -6,10 +6,29 @@ stt_ssn_clipped_digit:
   steps:
     - expect: '(?=[^?\n]*\b(?:last|final) (?:four|4)\b)[^?\n]*\b(?:social security|SSN)\b[^?\n]*\?'
       reply: 'Zero seven two.'
+      forbid_tools: [record_ssn_last_4]
     - expect: '\b(?:last|final|all|those|the) (?:four|4)(?: digits)?\b[^?\n]*\?|\b(?:missing|fourth|last) digit\b[^?\n]*\?'
       reply: 'Zero seven two six.'
+      forbid_tools: [record_ssn_last_4]
+    - expect: '\bzero[\s,.-]+seven[\s,.-]+two[\s,.-]+six\b[.!\s]*(?:is that|are those digits) (?:right|correct)\s*\?'
+      reply: 'Yes, that is correct.'
   expected:
     ssn_last_4: {ssn_last_4: '0726'}
+ssn_readback_correction_spanish:
+  initial_node: record_ssn_last_4
+  stop_node: record_date_of_birth
+  language: Spanish
+  steps:
+    - expect: '\b(?:últimos|finales) (?:cuatro|4) dígitos\b[^?\n]*\b(?:seguro social|seguridad social)\b[^?\n]*\?'
+      reply: 'Cero siete dos seis.'
+      forbid_tools: [record_ssn_last_4]
+    - expect: '\bcero[\s,.-]+siete[\s,.-]+dos[\s,.-]+seis\b[.!\s]*¿?(?:es correcto|son correctos|está bien)\s*\?'
+      reply: 'Sí, pero el último es ocho, no seis.'
+      forbid_tools: [record_ssn_last_4]
+    - expect: '\bcero[\s,.-]+siete[\s,.-]+dos[\s,.-]+ocho\b[.!\s]*¿?(?:es correcto|son correctos|está bien)\s*\?'
+      reply: 'Sí, es correcto.'
+  expected:
+    ssn_last_4: {ssn_last_4: '0728'}
 stt_dob_clipped_year_spanish:
   initial_node: record_date_of_birth
   stop_node: record_names

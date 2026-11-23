@@ -106,9 +106,21 @@ steps:
   record_citizenship: >-
     Ask whether the caller is a US citizen. Record their explicit yes, no, or refusal
     using record_citizenship with answer_was_explicit=true. A refusal is not consent.
-  record_ssn_last_4: >-
-    Ask only for the last four digits of the caller's Social Security number, not
-    the full number. Record the four digits as a string, preserving leading zeroes.
+  record_ssn_last_4: |-
+    1. Ask only for the last four digits of the caller's Social Security number,
+       never the full number. If the answer is incomplete or unclear, ask for
+       the four digits again; don't guess. If the caller clearly gives the full
+       number, use only its last four digits.
+    2. Read back the four digits one at a time as separate words in the caller's
+       language, including any leading zeros. Ask if they are correct and wait.
+       Do not call record_ssn_last_4 with digits on the readback turn.
+    3. If the caller corrects any digit, even in a reply that starts with "yes,"
+       read back all four updated digits and ask again. Call record_ssn_last_4
+       with the four digits as a string only after the caller explicitly confirms
+       the latest readback without another correction. Silence or ambiguity is not
+       confirmation.
+       If the caller explicitly declines or says they don't know, skip using
+       ssn_unavailable_reason="refused" or "does_not_know", with no digits.
   record_date_of_birth: >-
     Ask for the caller's date of birth. Clarify ambiguity, then record YYYY-MM-DD.
   record_names: >-

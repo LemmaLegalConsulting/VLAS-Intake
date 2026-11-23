@@ -3,6 +3,8 @@
 import pytest
 
 from intake_bot.bot import AllLLMService
+from intake_bot.nodes.nodes import node_record_ssn_last_4
+from intake_bot.testing.text_pipeline import TextSession
 from scripts import evaluate_all_llm_checkpoints as evaluator
 from tests.fixtures.tool_stream import replay_client
 from tests.test_all_llm_income_transitions import model_call, spoken
@@ -257,7 +259,9 @@ async def test_residence_only_checkpoint_rejects_coverage_tool_call(monkeypatch)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("followup", ["reask", "clarify", "unrelated", "skipped"])
+@pytest.mark.parametrize(
+    "followup", ["reask", "clarify", "unrelated", "skipped", "no_readback"]
+)
 async def test_clipped_transcript_requires_a_matching_reask(monkeypatch, followup):
     fixture = evaluator.load_scripts(
         evaluator.ROOT / "client/python/intake_variance_checkpoints.yml"
@@ -270,6 +274,10 @@ async def test_clipped_transcript_requires_a_matching_reask(monkeypatch, followu
         responses.append(spoken("Could you repeat those four digits?"))
     elif followup == "unrelated":
         responses.append(spoken("What is your date of birth?"))
+    elif followup == "no_readback":
+        responses.append(spoken(question))
+    if followup in {"reask", "clarify"}:
+        responses.append(spoken("Zero, seven, two, six. Is that correct?"))
     if followup != "unrelated":
         responses.extend(
             [
@@ -280,22 +288,92 @@ async def test_clipped_transcript_requires_a_matching_reask(monkeypatch, followu
 
     llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
     monkeypatch.setattr(evaluator, "_build_text_bot_llm", lambda: llm)
-    async with replay_client(*responses) as (api, _):
+    async with replay_client(*responses) as (api, requests):
         llm._client = api
         result = await evaluator.evaluate("stt_ssn_clipped_digit", fixture, 2)
 
+    instructions = " ".join(
+        " ".join((message["content"] or "").split())
+        for message in requests[0]["messages"]
+    )
+    assert "Read back the four digits" in instructions
+    assert "explicitly confirms the latest readback" in instructions
     replies = [turn["caller"] for turn in result["turns"] if "caller" in turn]
     if followup in {"reask", "clarify"}:
         assert result["outcome"] == "PASS", result
-        assert replies == ["Zero seven two.", "Zero seven two six."]
+        assert replies == [
+            "Zero seven two.",
+            "Zero seven two six.",
+            "Yes, that is correct.",
+        ]
         assert result["state"]["ssn_last_4"]["ssn_last_4"] == "0726"
     else:
         assert result["outcome"] == "ERROR", result
-        error = (
-            "did not match" if followup == "unrelated" else "required fixture step 2"
-        )
+        error = {
+            "unrelated": "did not match",
+            "skipped": "Forbidden tools after fixture step 1",
+            "no_readback": "Forbidden tools after fixture step 2",
+        }[followup]
         assert error in result["error"]
-        assert replies == ["Zero seven two."]
+        assert replies == (
+            ["Zero seven two.", "Zero seven two six."]
+            if followup == "no_readback"
+            else ["Zero seven two."]
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("premature_save", [False, True])
+async def test_ssn_correction_requires_fresh_confirmation_in_spanish(
+    monkeypatch, premature_save
+):
+    name = "ssn_readback_correction_spanish"
+    fixture = evaluator.load_scripts(
+        evaluator.ROOT / "client/python/intake_variance_checkpoints.yml"
+    )[name]
+    responses = [
+        spoken("¿Cuáles son los últimos cuatro dígitos de su Seguro Social?"),
+        spoken("Cero, siete, dos, seis. ¿Es correcto?"),
+    ]
+    if not premature_save:
+        responses.append(spoken("Cero, siete, dos, ocho. ¿Es correcto?"))
+    responses.extend(
+        [
+            model_call("record_ssn_last_4", {"ssn_last_4": "0728"}, "record-ssn"),
+            spoken("¿Cuál es su fecha de nacimiento?"),
+        ]
+    )
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    monkeypatch.setattr(evaluator, "_build_text_bot_llm", lambda: llm)
+    async with replay_client(*responses) as (api, _):
+        llm._client = api
+        result = await evaluator.evaluate(name, fixture, 2)
+
+    if premature_save:
+        assert result["outcome"] == "ERROR", result
+        assert "Forbidden tools after fixture step 2" in result["error"]
+    else:
+        assert result["outcome"] == "PASS", result
+        assert result["state"]["ssn_last_4"]["ssn_last_4"] == "0728"
+
+
+@pytest.mark.asyncio
+async def test_ssn_unconfirmed_readback_leaves_state_unset_on_disconnect():
+    question = "What are the last four digits of your Social Security number?"
+    readback = "Zero, seven, two, six. Is that correct?"
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    async with replay_client(spoken(question), spoken(readback)) as (api, requests):
+        llm._client = api
+        async with TextSession(
+            llm=llm, initial_node=node_record_ssn_last_4()
+        ) as session:
+            assert (await session.start()).assistant_text == (question,)
+            pending = await session.send_user_turn("Zero seven two six.")
+            assert pending.assistant_text == (readback,)
+            assert pending.current_node == "record_ssn_last_4"
+            assert "ssn_last_4" not in pending.state
+        assert "ssn_last_4" not in session.flow_manager.state
+    assert len(requests) == 2
 
 
 @pytest.mark.asyncio
