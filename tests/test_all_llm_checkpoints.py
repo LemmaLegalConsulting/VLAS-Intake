@@ -260,6 +260,41 @@ async def test_residence_only_checkpoint_rejects_coverage_tool_call(monkeypatch)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("readback", "outcome"),
+    [
+        ("I heard zero, four, zero, nine. Did I get that right?", "PASS"),
+        ("I heard zero, four, nine. Is that correct?", "ERROR"),
+        ("I heard zero, four, zero, eight. Is that correct?", "ERROR"),
+    ],
+)
+async def test_ssn_live_checkpoint_checks_every_digit_before_replying(
+    monkeypatch, readback, outcome
+):
+    name = "ssn_readback_confirmed_english"
+    fixture = evaluator.load_scripts(
+        evaluator.ROOT / "client/python/intake_variance_checkpoints.yml"
+    )[name]
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    monkeypatch.setattr(evaluator, "_build_text_bot_llm", lambda: llm)
+    async with replay_client(
+        spoken("What are the last four digits of your Social Security number?"),
+        spoken(readback),
+        model_call("record_ssn_last_4", {"ssn_last_4": "0409"}, "record-ssn"),
+        spoken("What is your date of birth?"),
+    ) as (api, _):
+        llm._client = api
+        result = await evaluator.evaluate(name, fixture, 2)
+
+    assert result["outcome"] == outcome, result
+    if outcome == "PASS":
+        assert result["state"]["ssn_last_4"]["ssn_last_4"] == "0409"
+    else:
+        assert "did not match" in result["error"]
+        assert "ssn_last_4" not in result["state"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "followup", ["reask", "clarify", "unrelated", "skipped", "no_readback"]
 )
 async def test_clipped_transcript_requires_a_matching_reask(monkeypatch, followup):

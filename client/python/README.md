@@ -44,6 +44,19 @@ Use `--only stt_ssn_clipped_digit` to run just the clipped-digit case. These fix
 - Match likely paraphrases without accepting unrelated questions, and use `expected` to check the saved facts, not just whether the bot moved on.
 - Use `forbid_tools` on a step to reject named tool calls made in response to that step’s reply. Use `expected_after` to check state immediately after the reply, including when a rejected tool call is harmless but a successful write would be wrong. Use `expect_final` and `reject_final` to check wording on the stop-node turn (for example, distinguish unresolved coverage from a denial).
 
+### Live Gemma SSN regression
+
+Once valid Bedrock credentials are configured, run the SSN-only cases with `BEDROCK_LLM_MODEL` set to `google.gemma-4-26b-a4b` in the environment file:
+
+```bash
+uv run python scripts/evaluate_all_llm_checkpoints.py \
+  --fixtures client/python/intake_variance_checkpoints.yml \
+  --only ssn_readback_confirmed_english stt_ssn_clipped_digit ssn_readback_correction_spanish \
+  --repeats 3 --output logs/intake-ssn/results.json
+```
+
+Gemma answers live; the caller uses fixed, question-checked synthetic replies. The cases check English readback with leading zeros, recovery from a clipped answer, and Spanish readback after a correction. Each forbids saving before confirmation and checks the exact digits saved afterward. This is a text regression, not an audio test.
+
 ## WebSocket Audio Client (`client.py`)
 
 Start the local server first:

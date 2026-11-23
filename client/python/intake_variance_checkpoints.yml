@@ -1,5 +1,18 @@
 # Synthetic, fixed transcripts. STT cases inject text as it might reach the bot,
 # not as the caller intended to say it. Clarification is required unless marked optional.
+ssn_readback_confirmed_english:
+  initial_node: record_ssn_last_4
+  stop_node: record_date_of_birth
+  steps:
+    - expect: '(?=[^?\n]*\b(?:last|final) (?:four|4)\b)[^?\n]*\b(?:social security|SSN)\b[^?\n]*\?'
+      reply: 'Zero four zero nine.'
+      forbid_tools: [record_ssn_last_4]
+    - expect: '\bzero[\s,.-]+four[\s,.-]+zero[\s,.-]+nine\b[.!\s]*[^?.!\n]*\b(?:correct|right|did I get that)\b[^?\n]*\?'
+      reply: 'Yes, that is correct.'
+  expected:
+    ssn_last_4: {ssn_last_4: '0409'}
+  exact_paths: [ssn_last_4.ssn_last_4]
+  expect_final: '\b(?:date of birth|birthdate|birthday|when were you born)\b[^?\n]*\?'
 stt_ssn_clipped_digit:
   initial_node: record_ssn_last_4
   stop_node: record_date_of_birth
