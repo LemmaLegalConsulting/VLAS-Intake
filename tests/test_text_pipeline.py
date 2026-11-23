@@ -5,7 +5,12 @@ from typing import Any
 
 import httpx
 import pytest
+from pipecat.flows import FlowError
 from pipecat.flows.types import FlowsFunctionSchema, NodeEntered
+from pipecat.frames.frames import (
+    InputTransportMessageFrame,
+    OutputTransportMessageUrgentFrame,
+)
 from pipecat.processors.aggregators.llm_context import LLMContext
 
 from intake_bot.bot import AllLLMService
@@ -18,6 +23,7 @@ from intake_bot.nodes.nodes import (
     node_record_names,
     node_record_service_area,
 )
+from intake_bot.telemetry import get_telemetry
 from intake_bot.testing.text_pipeline import (
     ScriptedFunctionCall,
     ScriptedLLMResponse,
@@ -569,17 +575,95 @@ async def test_text_session_runs_flow_function_and_returns_next_prompt():
         async def on_node_entered(manager, entered: NodeEntered):
             entries.append((entered.node, entered.function))
 
+        recorder = get_telemetry(session.flow_manager)
+        assert recorder is not None
         initial = await session.start()
+        assert recorder.snapshot()["steps"] == {"record_service_area": 1}
         turn = await session.send_user_turn(SERVICE_AREA_TURN)
+        assert recorder.snapshot()["steps"] == {
+            "record_service_area": 1,
+            "record_case_type": 1,
+        }
+        assert recorder.snapshot()["last_step"] == "record_case_type"
+        assert recorder.snapshot()["validations"] == {"service_area:success": 1}
+
+        await session.flow_manager.set_node_from_config(
+            {**node_record_service_area(), "respond_immediately": False}
+        )
+        before_rejection = recorder.snapshot()
+        assert before_rejection["steps"] == {
+            "record_service_area": 2,
+            "record_case_type": 1,
+        }
+        assert before_rejection["last_step"] == "record_service_area"
+        with pytest.raises(FlowError, match="task_messages"):
+            await session.flow_manager.set_node_from_config({"name": "rejected"})
+        assert recorder.snapshot() == before_rejection
+
     assert initial.assistant_text == ("What city or county did this happen in?",)
     assert turn.state["service_area"] == SERVICE_AREA_EXPECTED_STATE
     assert turn.current_node == "record_case_type"
     assert entries == [
         ("record_service_area", None),
         ("record_case_type", "record_service_area"),
+        ("record_service_area", None),
     ]
-    assert len(turn.assistant_text) == 1
+    assert turn.assistant_text == (
+        "In a few words, please describe the issue you need help with.",
+    )
     assert "record_service_area" in llm.calls[0].tool_names
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client_version", ["1.0.0", "2.3.0", "2.4.0"])
+async def test_rtvi_node_progress_respects_client_version(client_version):
+    initial = {
+        "name": "start",
+        "task_messages": [{"role": "system", "content": "Wait for the caller."}],
+        "respond_immediately": False,
+    }
+    llm = ScriptedLLMService([ScriptedLLMResponse(text="Next question?")])
+    async with TextSession(llm=llm, initial_node=initial) as session:
+        messages = []
+        ready = asyncio.Event()
+        session.worker.add_reached_downstream_filter(
+            (OutputTransportMessageUrgentFrame,)
+        )
+
+        @session.worker.event_handler("on_frame_reached_downstream")
+        async def collect(worker, frame):
+            messages.append(frame.message)
+            if frame.message["type"] == "bot-ready":
+                ready.set()
+
+        await session.start()
+        assert await session.worker.flush_pipeline(timeout=2)
+        await session.worker.queue_frame(
+            InputTransportMessageFrame(
+                message={
+                    "label": "rtvi-ai",
+                    "type": "client-ready",
+                    "id": "ready",
+                    "data": {"version": client_version},
+                }
+            )
+        )
+        await asyncio.wait_for(ready.wait(), timeout=2)
+        await session.flow_manager.set_node_from_config({**initial, "name": "next"})
+        turn = await session.send_user_turn("I am ready.")
+        assert turn.assistant_text == ("Next question?",)
+
+    bot_ready = next(message for message in messages if message["type"] == "bot-ready")
+    assert bot_ready["data"]["version"] == (
+        client_version if client_version.startswith("1.") else "2.4.0"
+    )
+    progress = [m["data"] for m in messages if m["type"] == "flow-node-entered"]
+    # Pipecat assumes the current version before client-ready. After the
+    # handshake, older clients keep working but receive no further progress.
+    expected_progress = [{"node": "start"}]
+    if client_version == "2.4.0":
+        expected_progress.append({"node": "next", "previous_node": "start"})
+    assert progress == expected_progress
 
 
 @pytest.mark.asyncio

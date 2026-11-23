@@ -22,6 +22,7 @@ from openai import (
     RateLimitError as OpenAIRateLimitError,
 )
 from pipecat.flows import ActionConfig, FlowManager, NodeConfig
+from pipecat.flows.types import NodeEntered
 from pipecat.frames.frames import (
     EndFrame,
     Frame,
@@ -95,7 +96,7 @@ from intake_bot.services.gemma_classifier import (
     OpenAIClassifierChat,
 )
 from intake_bot.services.legalserver import save_intake_legalserver
-from intake_bot.telemetry import TelemetryRecorder
+from intake_bot.telemetry import TelemetryRecorder, get_telemetry
 from intake_bot.tool_markup import ToolMarkupSanitizer, find_tool_markup_start
 from intake_bot.utils.call_logging import call_logging_context, transcript_log_path
 from intake_bot.utils.daily_dialin import (
@@ -179,6 +180,13 @@ class StateContextFlowManager(FlowManager):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
+
+        @self.event_handler("on_node_entered")
+        async def record_entered_step(
+            manager: FlowManager, entered: NodeEntered
+        ) -> None:
+            if recorder := get_telemetry(manager):
+                recorder.record_step(entered.node)
 
         def with_flow_manager(
             handler: Callable[[dict], Awaitable[None]],
@@ -274,10 +282,6 @@ class StateContextFlowManager(FlowManager):
             node_config = case_type.with_correction_tool(node_config)
         if self._flow_context_ready_event is not None:
             self._flow_context_ready_event.clear()
-
-        recorder = getattr(self, "_telemetry", None)
-        if isinstance(recorder, TelemetryRecorder):
-            recorder.record_step(node_id)
 
         post_context_actions = cast(
             list[ActionConfig] | None, node_config.get("post_context_actions")
