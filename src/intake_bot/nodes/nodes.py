@@ -70,9 +70,20 @@ from intake_bot.services.dialpad import (
     ReferralContent,
 )
 from intake_bot.services.flux_stt import FLUX_MULTILINGUAL_MODEL
+from intake_bot.services.flux_tts import (
+    OPENING_TTS_TIMEOUT_SECS,
+    IntakeFluxTTSService,
+    OpeningSpeakFrame,
+    SelectFluxVoiceFrame,
+)
 from intake_bot.services.phonenumber import phone_number_is_valid
 from intake_bot.telemetry import get_telemetry
-from intake_bot.utils.ev import ev_is_true, get_deepgram_tts_voice, get_ev
+from intake_bot.utils.ev import (
+    ev_is_true,
+    get_deepgram_spanish_tts_voice,
+    get_deepgram_tts_voice,
+    get_ev,
+)
 from intake_bot.utils.node_prompts import NodePrompts
 
 prompts = NodePrompts()
@@ -507,18 +518,42 @@ async def _speak_dynamic_prompt(action: dict, flow_manager: FlowManager) -> None
     await flow_manager.worker.queue_frame(TTSSpeakFrame(text=text))
 
 
-async def _queue_tts_frame_and_wait(flow_manager: FlowManager, text: str) -> None:
-    tts_stopped_sequence = getattr(flow_manager, "_tts_stopped_sequence", 0)
-    await flow_manager.worker.queue_frame(TTSSpeakFrame(text=text))
-    tts_stopped_queue = getattr(flow_manager, "_tts_stopped_queue", None)
-    if isinstance(tts_stopped_queue, asyncio.Queue):
-        while getattr(flow_manager, "_tts_stopped_sequence", 0) <= tts_stopped_sequence:
-            await tts_stopped_queue.get()
-    else:
-        # Keep lightweight flow-manager tests and callers outside run_bot
-        # compatible. The live pipeline uses TTSStoppedFrame events because a
-        # full pipeline flush can wait indefinitely behind TTS serialization.
+async def _speak_opening_line(
+    flow_manager: FlowManager,
+    prompt_key: str,
+    voice: str,
+    is_current: Callable[[], bool],
+) -> bool:
+    if not is_current():
+        return False
+
+    text = prompts.get_spoken_prompt(prompt_key)
+    pending = getattr(flow_manager, "_opening_tts_prompts", None)
+    if not isinstance(pending, dict):
+        # The text pipeline and lightweight callers don't run a Flux service.
+        await _log_spoken_text(flow_manager, text)
+        await flow_manager.worker.queue_frame(OpeningSpeakFrame(text=text, voice=voice))
         await flow_manager.worker.flush_pipeline()
+        return is_current()
+
+    finished = asyncio.get_running_loop().create_future()
+    frame = OpeningSpeakFrame(
+        text=text,
+        voice=voice,
+        is_current=is_current,
+        finished=finished,
+        on_play=lambda: _log_spoken_text(flow_manager, text),
+    )
+    pending[frame.prompt_context_id] = finished
+    try:
+        await flow_manager.worker.queue_frame(frame)
+        return await asyncio.wait_for(finished, OPENING_TTS_TIMEOUT_SECS)
+    except TimeoutError:
+        logger.warning("Timed out waiting for opening TTS prompt: {}", prompt_key)
+        return False
+    finally:
+        pending.pop(frame.prompt_context_id, None)
+        finished.cancel()
 
 
 def _user_turn_started_count(flow_manager: FlowManager) -> int:
@@ -526,31 +561,32 @@ def _user_turn_started_count(flow_manager: FlowManager) -> int:
     return count if isinstance(count, int) else 0
 
 
-def _language_prompt_was_interrupted(
-    flow_manager: FlowManager, initial_user_turn_count: int
-) -> bool:
-    return _user_turn_started_count(flow_manager) != initial_user_turn_count
-
-
 async def _speak_language_selection_prompt(
     action: dict, flow_manager: FlowManager
 ) -> None:
     initial_user_turn_count = _user_turn_started_count(flow_manager)
+
+    def is_current() -> bool:
+        return _user_turn_started_count(
+            flow_manager
+        ) == initial_user_turn_count and not flow_manager.state.get("language")
+
+    english_voice = get_deepgram_tts_voice()
     welcome_prompt_key = action.get("welcome_prompt_key")
-    if welcome_prompt_key:
-        welcome_prompt = prompts.get_spoken_prompt(welcome_prompt_key)
-        await _log_spoken_text(flow_manager, welcome_prompt)
-        await _queue_tts_frame_and_wait(flow_manager, welcome_prompt)
-
-    english_prompt = prompts.get_spoken_prompt(action["english_prompt_key"])
-    spanish_prompt = prompts.get_spoken_prompt(action["spanish_prompt_key"])
-
-    await _log_spoken_text(flow_manager, english_prompt)
-    await _queue_tts_frame_and_wait(flow_manager, english_prompt)
-    if _language_prompt_was_interrupted(flow_manager, initial_user_turn_count):
+    if welcome_prompt_key and not await _speak_opening_line(
+        flow_manager, welcome_prompt_key, english_voice, is_current
+    ):
         return
-    await _log_spoken_text(flow_manager, spanish_prompt)
-    await _queue_tts_frame_and_wait(flow_manager, spanish_prompt)
+    if not await _speak_opening_line(
+        flow_manager, action["english_prompt_key"], english_voice, is_current
+    ):
+        return
+    await _speak_opening_line(
+        flow_manager,
+        action["spanish_prompt_key"],
+        get_deepgram_spanish_tts_voice(),
+        is_current,
+    )
 
 
 def node_record_language(include_initial_greeting: bool = False) -> NodeConfig:
@@ -1154,6 +1190,35 @@ async def record_language(
             None,
         )
 
+    voice = (
+        get_deepgram_spanish_tts_voice()
+        if canonical_language == "Spanish"
+        else get_deepgram_tts_voice()
+    )
+    pending = getattr(flow_manager, "_opening_tts_prompts", None)
+    if isinstance(pending, dict):
+        ready = asyncio.get_running_loop().create_future()
+        try:
+            await flow_manager.worker.queue_frame(
+                SelectFluxVoiceFrame(
+                    delta=IntakeFluxTTSService.Settings(voice=voice), ready=ready
+                )
+            )
+            voice_ready = await asyncio.wait_for(ready, OPENING_TTS_TIMEOUT_SECS)
+        except TimeoutError:
+            logger.warning("Timed out selecting Flux TTS voice: {}", voice)
+            voice_ready = False
+        finally:
+            ready.cancel()
+        if not voice_ready:
+            return (
+                IntakeFlowResult(
+                    status=Status.ERROR,
+                    error="Could not prepare speech for the selected language. Please try again.",
+                ),
+                None,
+            )
+
     if canonical_language == "English" and ev_is_true(
         "DEEPGRAM_STT_SWITCH_TO_ENGLISH_ONLY", default=True
     ):
@@ -1170,7 +1235,7 @@ async def record_language(
         )
         stt_delta = DeepgramFluxSTTService.Settings(language_hints=[stt_language_hint])
         await flow_manager.worker.queue_frame(STTUpdateSettingsFrame(delta=stt_delta))
-    flow_manager.state["tts_voice"] = get_deepgram_tts_voice()
+    flow_manager.state["tts_voice"] = voice
 
     result = LanguageResult(status=Status.SUCCESS, language=canonical_language)
     next_node = NodeConfig(node_record_phone_number(_caller_phone_number(flow_manager)))

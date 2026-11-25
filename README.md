@@ -18,7 +18,7 @@ The production telephony path uses Daily PSTN dial-in. Local WebSocket testing d
   - English switches to `flux-general-en` (controlled by `DEEPGRAM_STT_SWITCH_TO_ENGLISH_ONLY`, default `true`) or narrows hints to `[EN]` when disabled.
   - Spanish stays on `flux-general-multi` with narrowed `[ES]` hints.
   - Flux owns turn boundaries via external start/stop strategies.
-- **Text-to-speech (TTS):** Single multilingual Deepgram Flux TTS (`DeepgramFluxTTSService`) using `DEEPGRAM_TTS_VOICE` (default `flux-alexis-en`).
+- **Text-to-speech (TTS):** One Deepgram Flux TTS service uses `DEEPGRAM_TTS_VOICE` (English, default `flux-alexis-en`) and `DEEPGRAM_TTS_VOICE_ES` (Spanish, default `flux-carmen-es`). It speaks each opening question in its own voice and then uses the caller's selected voice for the rest of the call.
 - **Persistence & referrals:** LegalServer Core API v2 (`services/legalserver.py`) and Dialpad SMS (`services/dialpad.py`).
 
 ## Intake-bot control flow diagram

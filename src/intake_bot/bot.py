@@ -54,7 +54,6 @@ from pipecat.processors.aggregators.llm_response_universal import (
 )
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.runner.types import DailyDialinRequest, RunnerArguments
-from pipecat.services.deepgram.flux.tts import DeepgramFluxTTSService
 from pipecat.services.llm_service import FunctionCallFromLLM, FunctionCallParams
 from pipecat.services.openai.llm import OpenAILLMService
 from pipecat.transcriptions.language import Language
@@ -106,6 +105,7 @@ from intake_bot.nodes.validator import IntakeValidator
 # PIPECAT_TOOL_STREAM_WORKAROUND TODO(remove): see the module's deletion checklist.
 from intake_bot.pipecat_tool_stream_workaround import UnsupportedToolStreamError
 from intake_bot.services.flux_stt import FLUX_MULTILINGUAL_MODEL, IntakeFluxSTTService
+from intake_bot.services.flux_tts import IntakeFluxTTSService, OpeningSpeakFrame
 from intake_bot.services.gemma_classifier import (
     GemmaCaseClassifier,
     OpenAIClassifierChat,
@@ -208,8 +208,12 @@ class StateContextFlowManager(FlowManager):
     _pipeline_ready_event: asyncio.Event | None = None
     _flow_context_ready_event: asyncio.Event | None = None
     _node_dependencies: Any = None
-    _tts_stopped_queue: asyncio.Queue[None] | None = None
-    _tts_stopped_sequence: int = 0
+    _opening_tts_prompts: dict[str, asyncio.Future[bool]] | None = None
+
+    def _interrupt_opening_tts(self) -> None:
+        for finished in (self._opening_tts_prompts or {}).values():
+            if not finished.done():
+                finished.set_result(False)
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
@@ -1218,9 +1222,9 @@ async def run_bot(
         )
 
         tts_voice = get_deepgram_tts_voice()
-        tts = DeepgramFluxTTSService(
+        tts = IntakeFluxTTSService(
             api_key=deepgram_api_key,
-            settings=DeepgramFluxTTSService.Settings(voice=tts_voice),
+            settings=IntakeFluxTTSService.Settings(voice=tts_voice),
         )
 
         llm = _build_conversational_llm()
@@ -1362,16 +1366,19 @@ async def run_bot(
         async def mark_pipeline_ready(_worker, _frame):
             pipeline_ready_event.set()
 
-        tts_stopped_queue: asyncio.Queue[None] = asyncio.Queue()
-        flow_manager._tts_stopped_queue = tts_stopped_queue
-        flow_manager._tts_stopped_sequence = 0
+        opening_prompts: dict[str, asyncio.Future[bool]] = {}
+        flow_manager._opening_tts_prompts = opening_prompts
         worker.add_reached_downstream_filter((TTSStoppedFrame,))
 
         @worker.event_handler("on_frame_reached_downstream")
         async def collect_tts_stopped(_worker, frame):
-            if isinstance(frame, TTSStoppedFrame):
-                flow_manager._tts_stopped_sequence += 1
-                tts_stopped_queue.put_nowait(None)
+            if (
+                isinstance(frame, TTSStoppedFrame)
+                and frame.context_id is not None
+                and (finished := opening_prompts.get(frame.context_id)) is not None
+                and not finished.done()
+            ):
+                finished.set_result(True)
 
         idle_retry_handler = IdleRetryHandler()
         empty_turn_retry_handler = IdleRetryHandler(prompt_prefix="empty_turn_retry")
@@ -1381,9 +1388,18 @@ async def run_bot(
             frames: list[TTSSpeakFrame | EndFrame],
         ) -> None:
             for frame in frames:
-                if isinstance(frame, TTSSpeakFrame) and transcript_handler is not None:
-                    await transcript_handler.save_assistant_tts(frame.text)
-            await worker.queue_frames(frames)
+                if isinstance(frame, TTSSpeakFrame):
+                    if transcript_handler is not None:
+                        await transcript_handler.save_assistant_tts(frame.text)
+                    if not flow_manager.state.get("language"):
+                        # Recovery before language selection is scripted in English.
+                        frame = OpeningSpeakFrame(
+                            text=frame.text,
+                            append_to_context=frame.append_to_context,
+                            voice=tts_voice,
+                            is_current=lambda: not flow_manager.state.get("language"),
+                        )
+                await worker.queue_frame(frame)
 
         if waiting_timeout_secs > 0:
             register_waiting_reassurance(
@@ -1401,6 +1417,7 @@ async def run_bot(
             flow_manager.state["_user_turn_started_count"] = (
                 flow_manager.state.get("_user_turn_started_count", 0) + 1
             )
+            flow_manager._interrupt_opening_tts()
             idle_retry_handler.reset()
 
         @context_aggregator.user().event_handler("on_user_turn_stopped")
@@ -1450,6 +1467,7 @@ async def run_bot(
         @transport.event_handler("on_client_disconnected")
         async def on_client_disconnected(transport, client):
             logger.info(f"""Client disconnected for call {call_id}""")
+            flow_manager._interrupt_opening_tts()
             initialization_task = getattr(flow_manager, "_initialization_task", None)
             if initialization_task is not None and not initialization_task.done():
                 initialization_task.cancel()

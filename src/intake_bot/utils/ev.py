@@ -50,11 +50,17 @@ def get_ev(key: str, default: str = "") -> str:
 # --------------------------------------------------------------------
 
 DEEPGRAM_TTS_DEFAULT_VOICE = "flux-alexis-en"
+DEEPGRAM_TTS_DEFAULT_SPANISH_VOICE = "flux-carmen-es"
 
 
 def get_deepgram_tts_voice() -> str:
-    """Return the configured multilingual Deepgram Flux TTS voice."""
+    """Return the configured English Deepgram Flux TTS voice."""
     return get_ev("DEEPGRAM_TTS_VOICE", DEEPGRAM_TTS_DEFAULT_VOICE).strip()
+
+
+def get_deepgram_spanish_tts_voice() -> str:
+    """Return the configured Spanish Deepgram Flux TTS voice."""
+    return get_ev("DEEPGRAM_TTS_VOICE_ES", DEEPGRAM_TTS_DEFAULT_SPANISH_VOICE).strip()
 
 
 # --------------------------------------------------------------------

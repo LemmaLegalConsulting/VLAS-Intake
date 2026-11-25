@@ -68,7 +68,7 @@ def _install_offline_bot(monkeypatch):
 
     for name in (
         "IntakeFluxSTTService",
-        "DeepgramFluxTTSService",
+        "IntakeFluxTTSService",
     ):
         original = getattr(bot_module, name)
         # Keep the real upstream settings validation, replacing only provider I/O.

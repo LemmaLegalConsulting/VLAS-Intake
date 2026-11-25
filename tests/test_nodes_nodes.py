@@ -6,7 +6,6 @@ from pipecat.flows import ContextStrategy
 from pipecat.frames.frames import (
     STTUpdateSettingsFrame,
     TTSSpeakFrame,
-    TTSStoppedFrame,
 )
 from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
 from pipecat.transcriptions.language import Language
@@ -57,6 +56,7 @@ from intake_bot.nodes.nodes import (
 from intake_bot.nodes.validator import IntakeValidator
 from intake_bot.services.dialpad import REFERRAL
 from intake_bot.services.flux_stt import IntakeFluxSTTService
+from intake_bot.services.flux_tts import OpeningSpeakFrame, SelectFluxVoiceFrame
 from intake_bot.utils.node_prompts import NodePrompts
 
 ACKNOWLEDGMENT_BY_LANGUAGE = {
@@ -189,11 +189,13 @@ async def test_system_phone_number_queues_bilingual_language_prompt(
     ]
 
     assert len(queued_frames) == 2
-    assert isinstance(queued_frames[0], TTSSpeakFrame)
+    assert isinstance(queued_frames[0], OpeningSpeakFrame)
+    assert queued_frames[0].voice == "flux-alexis-en"
     assert queued_frames[0].text == prompt_loader.get_spoken_prompt(
         "record_language_prompt_english"
     )
-    assert isinstance(queued_frames[1], TTSSpeakFrame)
+    assert isinstance(queued_frames[1], OpeningSpeakFrame)
+    assert queued_frames[1].voice == "flux-carmen-es"
     assert queued_frames[1].text == prompt_loader.get_spoken_prompt(
         "record_language_prompt_spanish"
     )
@@ -211,25 +213,26 @@ async def test_system_phone_number_queues_bilingual_language_prompt(
 async def test_initial_language_prompt_uses_tts_completion_events(
     flow_manager,
 ):
-    class CompletionQueue(asyncio.Queue):
-        async def get(self):
-            value = await super().get()
-            flow_manager._tts_stopped_sequence = (
-                getattr(flow_manager, "_tts_stopped_sequence", 0) + 1
-            )
-            return value
-
-    tts_stopped = CompletionQueue()
-    for _ in range(3):
-        await tts_stopped.put(TTSStoppedFrame())
-    flow_manager._tts_stopped_sequence = 0
-    flow_manager._tts_stopped_queue = tts_stopped
-    flow_manager.worker.flush_pipeline = AsyncMock()
+    flow_manager._opening_tts_prompts = {}
+    frames: asyncio.Queue[OpeningSpeakFrame] = asyncio.Queue()
+    flow_manager.worker.queue_frame.side_effect = frames.put_nowait
     action = node_record_language(include_initial_greeting=True)["pre_actions"][0]
 
-    await action["handler"](action, flow_manager)
+    opening = asyncio.create_task(action["handler"](action, flow_manager))
+    try:
+        for voice in ("flux-alexis-en", "flux-alexis-en", "flux-carmen-es"):
+            frame = await asyncio.wait_for(frames.get(), timeout=1)
+            assert frame.voice == voice
+            assert not frame.finished.done()
+            assert frames.empty()
+            flow_manager._opening_tts_prompts[frame.prompt_context_id].set_result(True)
+        await asyncio.wait_for(opening, timeout=1)
+    finally:
+        opening.cancel()
+        await asyncio.gather(opening, return_exceptions=True)
 
     flow_manager.worker.flush_pipeline.assert_not_awaited()
+    assert flow_manager._opening_tts_prompts == {}
 
 
 @pytest.mark.asyncio
@@ -270,7 +273,7 @@ async def test_initial_language_prompt_stops_when_caller_starts_speaking(
     async def flush_and_interrupt():
         nonlocal flush_count
         flush_count += 1
-        if flush_count == 1:
+        if flush_count == 2:
             flow_manager.state["_user_turn_started_count"] += 1
         return True
 
@@ -410,7 +413,7 @@ async def test_record_language_english_stays_multilingual_when_toggle_disabled(
 
 
 @pytest.mark.asyncio
-async def test_record_spanish_language_narrows_flux_stt_and_keeps_flux_tts(
+async def test_record_spanish_language_narrows_flux_stt_and_selects_spanish_tts(
     flow_manager, monkeypatch
 ):
     monkeypatch.setenv("DEEPGRAM_STT_MODEL", "flux-general-multi")
@@ -419,11 +422,54 @@ async def test_record_spanish_language_narrows_flux_stt_and_keeps_flux_tts(
     result, _ = await record_language(flow_manager, "Spanish")
 
     assert result["status"] == Status.SUCCESS
-    assert flow_manager.state["tts_voice"] == "flux-alexis-en"
+    assert flow_manager.state["tts_voice"] == "flux-carmen-es"
     assert flow_manager.worker.queue_frame.await_count == 1
     queued = flow_manager.worker.queue_frame.await_args_list[0].args[0]
     assert isinstance(queued, STTUpdateSettingsFrame)
     assert queued.delta.language_hints == [Language.ES]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "language,voice", [("English", "flux-alexis-en"), ("Spanish", "flux-carmen-es")]
+)
+async def test_language_choice_waits_for_voice_before_advancing(
+    flow_manager, language, voice
+):
+    flow_manager._opening_tts_prompts = {}
+    frames = asyncio.Queue()
+    flow_manager.worker.queue_frame.side_effect = frames.put_nowait
+    choice = asyncio.create_task(record_language(flow_manager, language))
+    try:
+        frame = await asyncio.wait_for(frames.get(), timeout=1)
+        assert isinstance(frame, SelectFluxVoiceFrame)
+        assert frame.delta.voice == voice
+        assert "language" not in flow_manager.state
+        frame.ready.set_result(True)
+        result, next_node = await asyncio.wait_for(choice, timeout=1)
+    finally:
+        choice.cancel()
+        await asyncio.gather(choice, return_exceptions=True)
+
+    assert result["status"] == Status.SUCCESS
+    assert next_node["name"] == "record_phone_number"
+    assert flow_manager.state["tts_voice"] == voice
+
+
+@pytest.mark.asyncio
+async def test_language_choice_does_not_advance_after_failed_voice_switch(flow_manager):
+    flow_manager._opening_tts_prompts = {}
+
+    async def fail_switch(frame):
+        assert isinstance(frame, SelectFluxVoiceFrame)
+        frame.ready.set_result(False)
+
+    flow_manager.worker.queue_frame.side_effect = fail_switch
+    result, next_node = await record_language(flow_manager, "Spanish")
+
+    assert result["status"] == Status.ERROR
+    assert next_node is None
+    assert "language" not in flow_manager.state
 
 
 @pytest.mark.asyncio
