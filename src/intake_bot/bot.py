@@ -95,7 +95,11 @@ from intake_bot.nodes.nodes import (
     node_start,
     sms_service,
 )
-from intake_bot.nodes.readback import final_answer_error
+from intake_bot.nodes.readback import (
+    READBACK_TOOLS,
+    final_answer_error,
+    readback_error,
+)
 from intake_bot.nodes.utils import save_state_to_json
 from intake_bot.nodes.validator import IntakeValidator
 
@@ -343,6 +347,11 @@ class StateContextFlowManager(FlowManager):
                     {"status": "ignored"},
                     properties=FunctionCallResultProperties(run_llm=False),
                 )
+                return
+            if name in READBACK_TOOLS and (
+                error := readback_error(name, params.arguments, messages)
+            ):
+                await grouped_result({"status": "error", "error": error})
                 return
             await transition(replace(params, result_callback=grouped_result))
 

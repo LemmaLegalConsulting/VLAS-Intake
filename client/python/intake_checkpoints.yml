@@ -60,6 +60,16 @@ assets_positive:
     - {expect: 'cash|checking|savings|bank', reply: 'My only cash or bank asset is a savings account with $2,100. I have no others.'}
   expected:
     assets_cash_accounts: {listing: [{savings account: 2100}]}
+assets_summary_confirmed:
+  initial_node: record_assets_cash_accounts
+  stop_node: record_citizenship
+  steps:
+    - {expect: 'cash|checking|savings|bank', reply: 'My only cash or bank asset is a savings account with $2,100. I have no others.'}
+    - {expect: 'invest|stock|bond', reply: 'No, I have no investments.'}
+    - {expect: 'vehicle|property|other asset', reply: 'No, I have no other assets.'}
+    - {expect: '(?is)(?=.*savings)(?=.*(?:2,?100|two thousand one hundred))(?=.*(?:correct|right|confirm))[^?]*\?', reply: 'Yes, that is correct.'}
+  expected:
+    assets: {total_value: 2100, listing: [{savings account: 2100}]}
 assets_none:
   initial_node: record_assets_cash_accounts
   stop_node: record_assets_investments

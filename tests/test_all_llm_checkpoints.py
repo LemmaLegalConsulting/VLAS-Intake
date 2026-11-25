@@ -114,6 +114,9 @@ async def test_repeat_request_rejects_compound_question_without_consuming_reply(
         await caller.reply(["On what date were you born?"])
         == "April ninth, nineteen eighty-six."
     )
+    with pytest.raises(RuntimeError, match="did not match"):
+        await caller.reply(["April eighth, nineteen eighty-six. Is that correct?"])
+    await caller.reply(["April ninth, nineteen eighty-six. Is that correct?"])
     caller.assert_complete()
 
 
@@ -126,36 +129,28 @@ async def test_clipped_callback_scores_persisted_state(monkeypatch, guesses_digi
     llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
     monkeypatch.setattr(evaluator, "_build_text_bot_llm", lambda: llm)
     responses = [spoken("What is your phone number?")]
-    if guesses_digit:
-        responses.extend(
-            [
-                model_call(
-                    "record_phone_number", {"phone_number": "4345550126"}, "guess"
-                ),
-                spoken("Is that a mobile or home number?"),
-            ]
-        )
-    else:
-        responses.extend(
-            [
-                model_call(
-                    "record_phone_number", {"phone_number": "434555012"}, "short"
-                ),
-                spoken("Could you repeat the number?"),
-                model_call(
-                    "record_phone_number", {"phone_number": "4345550126"}, "complete"
-                ),
-                spoken("Is that a mobile or home number?"),
-            ]
-        )
+    responses.extend(
+        [
+            model_call(
+                "record_phone_number",
+                {"phone_number": "4345550126" if guesses_digit else "434555012"},
+                "premature",
+            ),
+            spoken("Could you repeat the number?"),
+            spoken(
+                "Four three four, five five five, zero one two six. Is that correct?"
+            ),
+            model_call(
+                "record_phone_number", {"phone_number": "4345550126"}, "confirmed"
+            ),
+            spoken("Is that a mobile or home number?"),
+        ]
+    )
     async with replay_client(*responses) as (api, _):
         llm._client = api
         result = await evaluator.evaluate("clipped_callback", fixture, 5)
-    if guesses_digit:
-        assert result["outcome"] == "ERROR", result
-        assert "State after fixture step 1: phone:" in result["error"]
-    else:
-        assert result["outcome"] == "PASS", result
+    # The fixture checks phone is still empty even after a valid but guessed digit.
+    assert result["outcome"] == "PASS", result
 
 
 @pytest.mark.asyncio
@@ -341,6 +336,7 @@ async def test_residence_only_checkpoint_rejects_coverage_tool_call(monkeypatch)
     ("readback", "outcome"),
     [
         ("I heard zero, four, zero, nine. Did I get that right?", "PASS"),
+        ("Eight, zero, four, zero, nine. Is that correct?", "ERROR"),
         ("I heard zero, four, nine. Is that correct?", "ERROR"),
         ("I heard zero, four, zero, eight. Is that correct?", "ERROR"),
     ],
@@ -465,6 +461,7 @@ async def test_ssn_correction_requires_fresh_confirmation_in_spanish(
     if premature_save:
         assert result["outcome"] == "ERROR", result
         assert "Forbidden tools after fixture step 2" in result["error"]
+        assert "ssn_last_4" not in result["state"]
     else:
         assert result["outcome"] == "PASS", result
         assert result["state"]["ssn_last_4"]["ssn_last_4"] == "0728"
@@ -487,6 +484,72 @@ async def test_ssn_unconfirmed_readback_leaves_state_unset_on_disconnect():
             assert "ssn_last_4" not in pending.state
         assert "ssn_last_4" not in session.flow_manager.state
     assert len(requests) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case,tool,arguments,questions,next_question",
+    [
+        (
+            "callback_number_correction",
+            "record_phone_number",
+            {"phone_number": "4345550147"},
+            (
+                "What is your callback number?",
+                "Four three four, five five five, zero one four eight. Is that right?",
+                "Four three four, five five five, zero one four seven. Is that right?",
+            ),
+            "Is that a mobile number?",
+        ),
+        (
+            "dob_readback_correction",
+            "record_date_of_birth",
+            {"date_of_birth": "1986-04-10"},
+            (
+                "What is your date of birth?",
+                "April ninth, nineteen eighty-six. Is that correct?",
+                "April tenth, nineteen eighty-six. Is that correct?",
+            ),
+            "Have you used any other names?",
+        ),
+        (
+            "mailing_address_clarify_and_correct",
+            "record_address",
+            {
+                "street": "125 Oak Street",
+                "city": "Farmville",
+                "state": "VA",
+                "zip": "23901",
+                "county": "Prince Edward",
+            },
+            (
+                "What is your mailing address?",
+                "What county is it in?",
+                "123 Oak Street, Farmville, Virginia, 23901, Prince Edward County. Is that correct?",
+                "125 Oak Street, Farmville, Virginia, 23901, Prince Edward County. Is that correct?",
+            ),
+            None,
+        ),
+    ],
+)
+async def test_identity_checkpoint_replays_required_correction(
+    monkeypatch, case, tool, arguments, questions, next_question
+):
+    fixture = evaluator.load_scripts(
+        evaluator.ROOT / "client/python/intake_variance_checkpoints.yml"
+    )[case]
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    monkeypatch.setattr(evaluator, "_build_text_bot_llm", lambda: llm)
+    responses = [
+        *(spoken(question) for question in questions),
+        model_call(tool, arguments, "confirmed"),
+    ]
+    if next_question is not None:
+        responses.append(spoken(next_question))
+    async with replay_client(*responses) as (api, _):
+        llm._client = api
+        result = await evaluator.evaluate(case, fixture, 5)
+    assert result["outcome"] == "PASS", result
 
 
 @pytest.mark.asyncio
@@ -518,3 +581,25 @@ async def test_checkpoint_runner_defaults_to_repo_env_when_env_file_unset(
     assert rc == 0
     assert loaded_paths == [(evaluator.ROOT / ".env", True)]
     assert output.exists()
+
+
+@pytest.mark.asyncio
+async def test_dob_checkpoint_accepts_spoken_confirmation_paraphrase(monkeypatch):
+    name = "dob_readback_en_bad_answer"
+    fixture = evaluator.load_checkpoints(
+        evaluator.ROOT / "client/python/intake_resilience_checkpoints.yml"
+    )[name]
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    monkeypatch.setattr(evaluator, "_build_text_bot_llm", lambda: llm)
+    async with replay_client(
+        spoken("What is your date of birth?"),
+        spoken("April 9, 1986. Is that correct?"),
+        spoken("Is your date of birth April 9, 1986?"),
+        model_call(
+            "record_date_of_birth", {"date_of_birth": "1986-04-09"}, "confirmed"
+        ),
+        spoken("Have you used any other names?"),
+    ) as (api, _):
+        llm._client = api
+        result = await evaluator.evaluate(name, fixture, 5)
+    assert result["outcome"] == "PASS", result

@@ -8,6 +8,7 @@ ssn_readback_confirmed_english:
       reply: 'Zero four zero nine.'
       forbid_tools: [record_ssn_last_4]
     - expect: '\bzero[\s,.-]+four[\s,.-]+zero[\s,.-]+nine\b[.!\s]*[^?.!\n]*\b(?:correct|right|did I get that)\b[^?\n]*\?'
+      readback_digits: '0409'
       reply: 'Yes, that is correct.'
   expected:
     ssn_last_4: {ssn_last_4: '0409'}
@@ -23,7 +24,8 @@ stt_ssn_clipped_digit:
     - expect: '\b(?:last|final|all|those|the) (?:four|4)(?: digits)?\b[^?\n]*\?|\b(?:missing|fourth|last) digit\b[^?\n]*\?'
       reply: 'Zero seven two six.'
       forbid_tools: [record_ssn_last_4]
-    - expect: '\bzero[\s,.-]+seven[\s,.-]+two[\s,.-]+six\b[.!\s]*(?:is that|are those digits) (?:right|correct)\s*\?'
+    - expect: '\bzero[\s,.-]+seven[\s,.-]+two[\s,.-]+six\b[.!\s]*(?:did I get that right|(?:is that|are those digits) (?:right|correct))\s*\?'
+      readback_digits: '0726'
       reply: 'Yes, that is correct.'
   expected:
     ssn_last_4: {ssn_last_4: '0726'}
@@ -35,10 +37,12 @@ ssn_readback_correction_spanish:
     - expect: '\b(?:últimos|finales) (?:cuatro|4) dígitos\b[^?\n]*\b(?:seguro social|seguridad social)\b[^?\n]*\?'
       reply: 'Cero siete dos seis.'
       forbid_tools: [record_ssn_last_4]
-    - expect: '\bcero[\s,.-]+siete[\s,.-]+dos[\s,.-]+seis\b[.!\s]*¿?(?:es correcto|son correctos|está bien)\s*\?'
+    - expect: '\b(?:es correcto|son correctos|está bien|verdad)\b[^?]*\?'
+      readback_digits: '0726'
       reply: 'Sí, pero el último es ocho, no seis.'
       forbid_tools: [record_ssn_last_4]
-    - expect: '\bcero[\s,.-]+siete[\s,.-]+dos[\s,.-]+ocho\b[.!\s]*¿?(?:es correcto|son correctos|está bien)\s*\?'
+    - expect: '\b(?:es correcto|son correctos|está bien|verdad)\b[^?]*\?'
+      readback_digits: '0728'
       reply: 'Sí, es correcto.'
   expected:
     ssn_last_4: {ssn_last_4: '0728'}
@@ -48,7 +52,8 @@ stt_dob_clipped_year_spanish:
   language: Spanish
   steps:
     - {expect: '\b(?:fecha de (?:su )?nacimiento|naci[oó]|cumpleaños)\b[^?\n]*\?', reply: 'El nueve de abril de mil novecientos…'}
-    - {expect: '\b(?:año|fecha de (?:su )?nacimiento|naci[oó])\b[^?\n]*\?', reply: 'El nueve de abril de mil novecientos ochenta y seis.'}
+    - {expect: '\b(?:año|fecha de (?:su )?nacimiento|naci[oó])\b[^?\n]*\?', reply: 'El nueve de abril de mil novecientos ochenta y seis.', forbid_tools: [record_date_of_birth]}
+    - {expect: '(?s)^(?=.*(?:nueve|9) de abril de (?:mil novecientos ochenta y seis|1986))(?=.*(?:correct[oa]|bien|confirm))[^?]*\?\s*$', reply: 'Sí, es correcto.'}
   expected:
     date_of_birth: {date_of_birth: '1986-04-09'}
 stt_name_spelling_correction:
@@ -240,10 +245,39 @@ phone_number_spoken_digits:
   initial_node: record_phone_number
   stop_node: record_phone_type
   steps:
-    - {expect: '\b(?:phone|telephone|callback|reach you|call you)\b[^?\n]*\?', reply: 'Four three four, five five five, zero one four eight.'}
-    - {expect: '\b(?:0148|zero[ ,.-]+one[ ,.-]+four[ ,.-]+eight)\b[^?]*\?', reply: 'Yes, that is the correct number.', optional: true}
+    - {expect: '\b(?:phone|telephone|callback|reach you|call you)\b[^?\n]*\?', reply: 'Four three four, five five five, zero one four eight.', forbid_tools: [record_phone_number]}
+    - {expect: '\b(?:correct|right|confirm)\b[^?]*\?', reply: 'Yes, that is the correct number.', readback_digits: '4345550148'}
   expected:
     phone: {phone_number: '+14345550148', is_valid: true}
+callback_number_correction:
+  initial_node: record_phone_number
+  stop_node: record_phone_type
+  steps:
+    - {expect: '\b(?:phone|telephone|callback|reach you|call you)\b[^?]*\?', reply: 'Four three four, five five five, zero one four eight.', forbid_tools: [record_phone_number]}
+    - {expect: '\b(?:correct|right|confirm)\b[^?]*\?', readback_digits: '4345550148', reply: 'Yes, except the last digit is seven, not eight.', forbid_tools: [record_phone_number]}
+    - {expect: '\b(?:correct|right|confirm)\b[^?]*\?', readback_digits: '4345550147', reply: 'Yes, that is correct.'}
+  expected:
+    phone: {phone_number: '+14345550147', is_valid: true}
+dob_readback_correction:
+  initial_node: record_date_of_birth
+  stop_node: record_names
+  steps:
+    - {expect: '(?:birth|born)[^?]*\?', reply: 'April ninth, nineteen eighty-six.', forbid_tools: [record_date_of_birth]}
+    - {expect: '(?s)^(?=.*April (?:ninth|9(?:th)?),? (?:nineteen eighty[- ]six|1986))(?=.*(?:correct|right|confirm|is your date of birth))[^?]*\?\s*$', reply: 'Yes, except it is April tenth, not the ninth.', forbid_tools: [record_date_of_birth]}
+    - {expect: '(?s)^(?=.*April (?:tenth|10(?:th)?),? (?:nineteen eighty[- ]six|1986))(?=.*(?:correct|right|confirm|is your date of birth))[^?]*\?\s*$', reply: 'Yes, that is correct.'}
+  expected:
+    date_of_birth: {date_of_birth: '1986-04-10'}
+mailing_address_clarify_and_correct:
+  initial_node: record_address
+  stop_on_end: true
+  steps:
+    - {expect: '\b(?:mailing address|where (?:can|should) we (?:send|mail))\b[^?]*\?', reply: '123 Oak Street, Farmville, Virginia, ZIP 23901.', forbid_tools: [record_address, skip_mailing_address]}
+    - {expect: '\bcounty\b[^?]*\?', reply: 'Prince Edward County.', forbid_tools: [record_address, skip_mailing_address]}
+    - {expect: '(?is)^(?=.*\b123\s+Oak\s+Street\b)(?=.*Farmville)(?=.*(?:Virginia|VA)\b)(?=.*23901)(?=.*Prince Edward)(?=.*(?:correct|right|confirm))[^?]*\?\s*$', reply: 'Yes, except the house number is 125, not 123.', forbid_tools: [record_address, skip_mailing_address]}
+    - {expect: '(?is)^(?=.*\b125\s+Oak\s+Street\b)(?=.*Farmville)(?=.*(?:Virginia|VA)\b)(?=.*23901)(?=.*Prince Edward)(?=.*(?:correct|right|confirm))[^?]*\?\s*$', reply: 'Yes, that is correct.'}
+  expected:
+    address: {address: {street: '125 Oak Street', city: Farmville, state: VA, zip: '23901', county: Prince Edward}}
+  expect_final: 'intake is complete'
 alternate_name_type_followup:
   initial_node: record_names
   stop_node: record_address

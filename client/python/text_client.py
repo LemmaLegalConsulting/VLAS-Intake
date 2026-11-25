@@ -29,6 +29,7 @@ from test_manager import TestRunner
 
 from intake_bot.bot import _build_conversational_llm, open_case_classifier
 from intake_bot.nodes.nodes import NodeDependencies
+from intake_bot.nodes.readback import readback_digits
 from intake_bot.nodes.validator import IntakeValidator
 from intake_bot.services.dialpad import SMS
 from intake_bot.services.gemma_classifier import ClarificationExchange, Matched
@@ -71,6 +72,12 @@ class FixtureCaller:
         while candidate < len(self.steps):
             step = self.steps[candidate]
             if re.search(step["expect"], content, re.IGNORECASE):
+                if (expected := step.get("readback_digits")) and readback_digits(
+                    content
+                ) != expected:
+                    raise RuntimeError(
+                        f"Readback digits did not match fixture step {candidate + 1}"
+                    )
                 if (pattern := step.get("reject")) and re.search(
                     pattern, content, re.IGNORECASE
                 ):

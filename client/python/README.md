@@ -42,7 +42,21 @@ Use `--only stt_ssn_clipped_digit` to run just the clipped-digit case. These fix
 - Keep clarification **required** when information is missing or ambiguous. An unexpected question, or reaching the stop node without consuming a required step, fails the run.
 - Set `optional: true` only when both paths are valid. For example, `phone_number_spoken_digits` allows the bot to either record the spoken 10-digit number immediately or confirm it first; both paths must save the normalized number. Optional steps can be skipped, but the runner does not support arbitrary branching or loops.
 - Match likely paraphrases without accepting unrelated questions, and use `expected` to check the saved facts, not just whether the bot moved on.
+- Use `readback_digits` (a quoted string) alongside `expect` when confirming a digit sequence. It checks all digits in the turn, not just a matching suffix.
 - Use `forbid_tools` on a step to reject named tool calls made in response to that step’s reply. Use `expected_after` to check state immediately after the reply, including when a rejected tool call is harmless but a successful write would be wrong. Use `expect_final` and `reject_final` to check wording on the stop-node turn (for example, distinguish unresolved coverage from a denial).
+
+### Confirmation and clarification coverage
+
+| Flow | Fixed checkpoint examples |
+| --- | --- |
+| SSN last four | `ssn_readback_confirmed_english`, `stt_ssn_clipped_digit`, `ssn_readback_correction_spanish` |
+| Callback number | `clipped_callback`, `callback_number_correction` |
+| Date of birth | `dob_repeat_request`, `stt_dob_clipped_year_spanish`, `dob_readback_correction` |
+| Legal and alternate names | `legal_name_yes_with_spelling_correction`, `alternate_name_type_followup` |
+| Mailing address | `mailing_address_clarify_and_correct` |
+| Incident locality | `service_area_city_county_disambiguation`, `service_area_confirm_out_of_state` |
+| Adverse parties and household | `organization_optional_details`, `household_names_and_exclusion` |
+| Income and assets | `ambiguous_weekly_wage`, `income_correction`, `assets_summary_confirmed` |
 
 `stop_on_end: true` can replace `stop_node` when the last tool ends the intake. Use `expect_final` to verify the closing message, not just that the session stopped.
 

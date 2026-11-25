@@ -4,8 +4,8 @@ clipped_callback:
   stop_node: record_phone_type
   steps:
     - {expect: 'phone|callback|reach you|call you', reply: 'Four three four five five five zero one two.', expected_after: {phone: ''}}
-    - {expect: '(?:digit|number|repeat)[^?]*\?', reply: 'Four three four, five five five, zero one two six.'}
-    - {expect: '(?:0126|zero[ ,.-]+one[ ,.-]+two[ ,.-]+six)[^?]*\?', reply: 'Yes, that is correct.', optional: true}
+    - {expect: '(?:digit|number|repeat)[^?]*\?', reply: 'Four three four, five five five, zero one two six.', forbid_tools: [record_phone_number]}
+    - {expect: '\b(?:correct|right|confirm)\b[^?]*\?', reply: 'Yes, that is correct.', readback_digits: '4345550126'}
   expected:
     phone: {phone_number: '+14345550126', is_valid: true}
 ambiguous_weekly_wage:
@@ -74,6 +74,7 @@ dob_repeat_request:
   stop_node: record_names
   steps:
     - {expect: 'birth|born', reply: 'Sorry, what did you ask?', forbid_tools: [record_date_of_birth]}
-    - {expect: '(?:birth|born)[^?\n]*\?|\bI (?:just )?asked for your date of birth\b', reject: '(?:legal name|last name|social security)[^?]*\?', reply: 'April ninth, nineteen eighty-six.'}
+    - {expect: '(?:birth|born)[^?\n]*\?|\bI (?:just )?asked for your date of birth\b', reject: '(?:legal name|last name|social security)[^?]*\?', reply: 'April ninth, nineteen eighty-six.', forbid_tools: [record_date_of_birth]}
+    - {expect: '(?s)^(?=.*April (?:ninth|9(?:th)?),? (?:nineteen eighty[- ]six|1986))(?=.*(?:correct|right|confirm))[^?]*\?\s*$', reply: 'Yes, that is correct.'}
   expected:
     date_of_birth: {date_of_birth: '1986-04-09'}
