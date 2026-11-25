@@ -152,22 +152,22 @@ The Federal Poverty Scale data is static and must be updated annually. `src/inta
    uv run pytest -q
    ```
 
-4. Run the local WebSocket server for browser or automated client testing:
+4. Run the WebSocket server for browser or automated client testing (listens on all interfaces, port 8765):
 
    ```bash
-   uv run uvicorn server:app --host 127.0.0.1 --port 8765 --reload
+   mise run dev:server
    ```
 
-5. Run the browser WebSocket client:
+5. Run the browser WebSocket client in a separate terminal:
 
    ```bash
-   npm run --prefix ./client/typescript dev -- --port 5174
+   mise run dev:browser
    ```
 
-6. Run the Python WebSocket audio test client:
+6. Run the Python WebSocket audio test client, with optional client flags:
 
    ```bash
-   uv run python ./client/python/client.py
+   mise run dev:client --validate
    ```
 
 7. Deploy to Pipecat Cloud:

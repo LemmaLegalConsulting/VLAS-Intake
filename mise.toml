@@ -50,6 +50,27 @@
         { task = "check:ruff" },
     ]
 
+[tasks."dev:server"]
+    description = "Start the local intake-bot WebSocket server"
+    run         = "uv run uvicorn server:app --host 0.0.0.0 --port 8765"
+
+[tasks."dev:browser"]
+    description = "Start the browser client on port 5174"
+    dir         = "client/typescript"
+    run         = "npm run dev -- --port 5174"
+
+[tasks."dev:client"]
+    description = "Run the automated WebSocket audio client (accepts client.py flags)"
+    dir         = "client/python"
+    shell       = "bash -e -c"
+    run         = '''
+        args=()
+        if [[ -n ${INTAKE_CLIENT_SCRIPT:-} ]]; then args+=(--script "$INTAKE_CLIENT_SCRIPT"); fi
+        if [[ -n ${INTAKE_CLIENT_COUNT:-} ]]; then args+=(--clients "$INTAKE_CLIENT_COUNT"); fi
+        if [[ ${INTAKE_CLIENT_VALIDATE:-} == yes ]]; then args+=(--validate); fi
+        exec uv run python client.py "${args[@]}"
+    '''
+
 [tasks.sync]
     description = "Synchronize the development environment"
     run         = "uv sync"
