@@ -1,0 +1,22 @@
+# Plan: English and Spanish Flux voices for language selection
+
+## Caller experience
+
+- Play the existing welcome and “Would you like to continue in English or Spanish?” in the configured English Flux voice (`flux-alexis-en` by default).
+- If the caller hasn't started answering, play “¿Le gustaría continuar en inglés o español?” in a Spanish Flux voice. If the caller starts answering before that line plays, skip it; if they speak over it, let normal barge-in stop playback.
+- A clear English or Spanish choice determines both the language **and** voice of the first intake question and the rest of the call. An unclear answer does not commit a language; any replay of the chooser starts in English again.
+
+Keep the existing scripted text, language-choice tool, transcripts, and STT behavior. No new LLM calls, second TTS service, or audio assets in the first implementation. See the [Flux research](research/flux-bilingual-opening.md) for alternatives and constraints.
+
+## Implementation
+
+1. **Configure two voices, keep one service.** Keep `DEEPGRAM_TTS_VOICE` as the English setting. Add `DEEPGRAM_TTS_VOICE_ES` in [`utils/ev.py`](../src/intake_bot/utils/ev.py), `.env.dist`, and `README.md`. Start the single `DeepgramFluxTTSService` in English in [`bot.py`](../src/intake_bot/bot.py). Audition `flux-carmen-es` and `flux-valentina-es` in staging before choosing the Spanish default; the catalog is not a listening test.
+2. **Route the scripted lines in order.** In `_speak_language_selection_prompt` in [`nodes.py`](../src/intake_bot/nodes/nodes.py), ensure English before the welcome/question, including on replay. After English drains, check the existing caller-turn signal before requesting Spanish via `TTSUpdateSettingsFrame(delta=DeepgramFluxTTSService.Settings(voice=...))`. Flux reconnects for a voice update, so check again after the reconnect before submitting the optional Spanish line. Use a pipeline-side completion signal or guard; `queue_frame()` alone doesn't mean the update has run. Keep the two utterances separate and interruptible and preserve their assistant-context and transcript behavior. Skip redundant updates when the required voice is already in use.
+3. **Apply the caller's selection before advancing.** In `record_language`, use the existing validated `English`/`Spanish` result to select the voice and order the update before the next node can speak. If Spanish is already in use, don't reconnect; if the caller chooses English after hearing Spanish, switch back. Keep the temporary opener voice separate from the committed language in flow state. Verify that later prompts, including retries and goodbyes, continue through the selected voice. Check that any English idle/empty-turn recovery prompt before selection doesn't inherit the temporary Spanish voice.
+4. **Bound waits and handle failure.** Wait for the intended utterance's completion, not an unrelated TTS stop. Let barge-in/disconnect release the wait, and bound reconnect and playback waits so a failed optional line can't block language selection. If the Spanish preview fails, keep accepting a choice; if the chosen voice can't be established, use the existing provider-error path rather than reporting success and continuing in the wrong voice. Log the voice ID, switch reason, outcome, and elapsed time, without caller content.
+
+## Verification and rollout
+
+- **Offline:** Extend `tests/test_nodes_nodes.py` and add a pipeline-level test with a fake Flux connection. Cover normal EN → ES playback; choosing either language before and after the Spanish line; answering during the reconnect; barge-in during Spanish; retry after an unclear answer; redundant switches; timeout/disconnect; and the first post-selection question using the selected voice. Keep the existing text-pipeline tests green; they verify flow and transcripts, not audible playback.
+- **Staging phone calls:** Listen to the exact Spanish question over the phone, time the gap from the end of English to the start of Spanish across several calls, and confirm that both choices and early answers work without overlap or clipped audio. Verify the first intake question and a later retry or goodbye in each language. If the reconnect gap is noticeable, evaluate a pre-rendered Flux clip for the optional Spanish line while keeping the live switch for the selected language.
+- **Release:** Set the auditioned Spanish voice in deployment config and run the staging smoke before rollout. No changes to prompt wording, language detection, or other providers are required.
