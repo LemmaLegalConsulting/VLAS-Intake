@@ -2428,3 +2428,209 @@ async def test_nickname_alias_is_posted_with_nickname_type():
     assert posted[0]["type"] == {"lookup_value_name": "Nickname"}
     assert posted[0]["first"] == "Vicky"
     assert posted[0]["last"] == "Rodriguez"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    (
+        "scenario",
+        "field",
+        "question",
+        "answer",
+        "arguments",
+        "expected_matter",
+        "note_tail",
+    ),
+    [
+        pytest.param(
+            scenario,
+            "phone_type",
+            "Is this your cell or home phone?",
+            "It's my home phone.",
+            {"phone_type": "home"},
+            {"home_phone": "+14345550126"},
+            "",
+            id=f"phone-{scenario}",
+        )
+        for scenario in ("saved", "lost_response", "failed", "nameless")
+    ]
+    + [
+        pytest.param(
+            "saved",
+            "date_of_birth",
+            "April 9, 1986. Is that correct?",
+            "Yes, that's right.",
+            {"date_of_birth": "1986-04-09"},
+            {"date_of_birth": "1986-04-09"},
+            "",
+            id="dob",
+        ),
+        pytest.param(
+            "saved",
+            "date_of_birth",
+            "What is your date of birth?",
+            "April 9, 1986.",
+            {"date_of_birth": "1986-04-09"},
+            {},
+            "\nUnverified caller reply (record_date_of_birth): April 9, 1986.",
+            id="dob-unconfirmed",
+        ),
+        pytest.param(
+            "saved",
+            "service_area",
+            "What county did the issue happen in?",
+            "Prince Edward County, Virginia.",
+            {"location": "Prince Edward County, Virginia"},
+            {"county_of_dispute": {"county_FIPS": "51147"}},
+            "",
+            id="locality",
+        ),
+        pytest.param(
+            "saved",
+            "assets_receives_benefits",
+            "Do you receive Medicaid, SSI, or TANF?",
+            "Yes, I receive Medicaid.",
+            {"receives_benefits": True},
+            {"asset_eligible": True},
+            "\nCaller reported receiving the benefit(s) asked about: yes.",
+            id="benefits-yes",
+        ),
+        pytest.param(
+            "saved",
+            "assets_receives_benefits",
+            "Do you receive Medicaid, SSI, or TANF?",
+            "No, I don't receive any of those.",
+            {"receives_benefits": False},
+            {},
+            "\nCaller reported receiving the benefit(s) asked about: no.",
+            id="benefits-no",
+        ),
+        pytest.param(
+            "saved",
+            "assets_receives_benefits",
+            "Do you receive Medicaid, SSI, or TANF?",
+            "",
+            None,
+            {},
+            "",
+            id="benefits-no-answer",
+        ),
+    ],
+)
+async def test_pipeline_finished_preserves_caller_ended_intake(
+    monkeypatch,
+    tmp_path,
+    scenario,
+    field,
+    question,
+    answer,
+    arguments,
+    expected_matter,
+    note_tail,
+):
+    import json
+
+    from intake_bot.bot import register_intake_persistence
+    from intake_bot.nodes import nodes
+    from intake_bot.telemetry import get_telemetry
+    from intake_bot.testing.text_pipeline import (
+        ScriptedFunctionCall,
+        ScriptedLLMResponse,
+        ScriptedLLMService,
+        TextSession,
+    )
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ENABLE_DEV_STATE_PERSISTENCE", "true")
+    matters = "https://test-subdomain.legalserver.org/api/v2/matters"
+    notes = f"{matters}/m-1/notes"
+    posts = {
+        "saved": _FakeResponse(201, {"data": {"matter_uuid": "m-1"}}),
+        "lost_response": _FakeResponse(201, {"data": {}}),
+        "failed": _FakeResponse(403),
+        "nameless": _FakeResponse(403),
+    }
+    matches = [{"matter_uuid": "m-1", "external_id": "caller-stop-test"}]
+    fake = _FakeClientSession(
+        {
+            ("GET", matters): [
+                _FakeResponse(200, {"data": []}),
+                _FakeResponse(
+                    200, {"data": matches if scenario == "lost_response" else []}
+                ),
+            ],
+            ("POST", matters): posts[scenario],
+            ("GET", notes): _FakeResponse(200, {"data": []}),
+            ("POST", notes): _FakeResponse(201, {}),
+        }
+    )
+    monkeypatch.setattr(
+        "intake_bot.services.legalserver.aiohttp.ClientSession", lambda **kwargs: fake
+    )
+    responses = [ScriptedLLMResponse(text=question)]
+    if arguments is not None:
+        responses.append(
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall(f"record_{field}", arguments)
+            )
+        )
+    llm = ScriptedLLMService(responses)
+    async with TextSession(
+        llm=llm,
+        initial_node=getattr(nodes, f"node_record_{field}")(),
+        call_id="caller-stop-test",
+        caller_phone_number="+14345550126",
+    ) as session:
+        flow = session.flow_manager
+        if scenario != "nameless":
+            flow.state["names"] = {"names": [{"first": "Avery", "last": "Example"}]}
+        register_intake_persistence(session.worker, flow, get_telemetry(flow))
+        await session.start()
+        turn = await session.send_user_turn(
+            f"{answer} Please end this call now.".strip()
+        )
+        assert session.finished
+        assert turn.current_node == "caller_ended_conversation"
+        assert turn.assistant_text == ("Goodbye.",)
+
+    snapshot = json.loads((tmp_path / "logs/flow_manager_state.json").read_text())[
+        "caller-stop-test"
+    ]
+    assert snapshot["intake_end_reason"] == "caller_ended"
+    if field == "phone_type":
+        assert snapshot["phone"]["phone_type"] == "home"
+    sent = [
+        (call["url"], call["kwargs"]["json"])
+        for call in fake.calls
+        if call["method"] == "POST"
+    ]
+    if scenario == "nameless":
+        assert not fake.calls
+        assert "names" not in snapshot
+        return
+    if scenario == "failed":
+        assert [url for url, _ in sent] == [matters]
+    else:
+        assert [url for url, _ in sent] == (
+            [matters, notes, notes]
+            if field == "assets_receives_benefits"
+            and arguments == {"receives_benefits": True}
+            else [matters, notes]
+        )
+    matter = sent[0][1]
+    assert matter["first"] == "Avery"
+    assert matter["case_disposition"] == "Incomplete Intake"
+    for key, value in expected_matter.items():
+        assert matter[key] == value
+    if field == "date_of_birth" and not expected_matter:
+        assert "date_of_birth" not in matter
+    if field == "assets_receives_benefits" and "asset_eligible" not in expected_matter:
+        assert "asset_eligible" not in matter
+    assert not matter.get("rejected")
+    assert not any("callback" in key.lower() for key in matter)
+    if scenario != "failed":
+        assert (
+            sent[1][1]["body"]
+            == "Caller asked to end the call. Intake incomplete. No callback requested."
+            + note_tail
+        )

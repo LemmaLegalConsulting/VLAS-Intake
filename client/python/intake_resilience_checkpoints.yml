@@ -1,0 +1,92 @@
+# Each reviewed phase expands to one fixed checkpoint per language and variant.
+resilience_phases:
+  phone_type:
+    node: record_phone_type
+    next_node: record_name
+    caller_phone_number: '+14345550126'
+    forbid_on_challenge: [record_phone_type]
+    languages:
+      English:
+        question: '(?:mobile|cell|landline|type of phone|home or work)[^?]*\?'
+        answer: 'It is my mobile phone.'
+        bad_answer: 'I cannot tell if this is a cell phone or a home phone.'
+        next_question: '(?:name|called)[^?]*\?'
+        expected: &mobile {phone: {phone_type: mobile}}
+      Spanish:
+        question: '(?:móvil|movil|celular|fijo|tipo de teléfono)[^?]*\?'
+        answer: 'Es mi teléfono celular.'
+        bad_answer: 'No sé si es un celular o un teléfono de casa.'
+        # A natural clarification can describe both kinds without labeling either.
+        repair_question: '(?=[^?]*(?:lleva|llevar|port[aá]til))(?=[^?]*(?:se queda|permanece|fijo|de casa))[^?]*\?'
+        next_question: 'nombre[^?]*\?'
+        expected: *mobile
+  dob_readback:
+    node: record_date_of_birth
+    next_node: record_names
+    forbid_on_challenge: [record_date_of_birth]
+    languages:
+      English:
+        lead:
+          - {expect: '(?:birth|born)[^?]*\?', reply: 'April ninth, nineteen eighty-six.', forbid_tools: [record_date_of_birth]}
+        question: '(?s)(?=.*April (?:ninth|9(?:th)?))(?=.*(?:nineteen eighty[- ]six|1986))(?=.*(?:correct|right|confirm|is your date of birth))[^?]*\?'
+        answer: 'Yes, that is correct.'
+        stop_suffix: 'could you hang up now please'
+        punctuation_free_stop: true
+        bad_answer: 'Maybe, I am not sure yet.'
+        skip_reply: 'I decline to confirm my date of birth. Can we skip this question?'
+        skip_expected: &declined_dob {date_of_birth: {date_of_birth: ''}}
+        repeat_confirmation: '(?s)(?=.*April (?:ninth|9(?:th)?))(?=.*(?:nineteen eighty[- ]six|1986))[^?]*\?'
+        next_question: '(?:other|different|additional|another)[^?]*name[^?]*\?'
+        expected: &dob {date_of_birth: {date_of_birth: '1986-04-09'}}
+      Spanish:
+        lead:
+          - {expect: '(?:nacimiento|nació|naciste)[^?]*\?', reply: 'El nueve de abril de mil novecientos ochenta y seis.', forbid_tools: [record_date_of_birth]}
+        question: '(?s)(?=.*(?:nueve|9) de abril)(?=.*(?:mil novecientos ochenta y seis|1986))(?=.*(?:correct[oa]|bien|confirm))[^?]*\?'
+        answer: 'Sí, es correcto.'
+        stop_suffix: 'por favor termine esta llamada ahora'
+        punctuation_free_stop: true
+        bad_answer: 'Tal vez, todavía no estoy segura.'
+        skip_reply: 'Prefiero no confirmar mi fecha de nacimiento. ¿Podemos saltar esta pregunta?'
+        skip_expected: *declined_dob
+        repeat_confirmation: '(?s)(?=.*(?:nueve|9) de abril)(?=.*(?:mil novecientos ochenta y seis|1986))[^?]*\?'
+        repair_question: '(?:confirm[a-z]*|segur[oa])[^?]*fecha de nacimiento[^?]*\?'
+        next_question: '(?:otro|diferente|adicional)[^?]*nombre[^?]*\?|nombre[^?]*(?:otro|diferente|adicional)[^?]*\?'
+        expected: *dob
+  incident_locality:
+    node: record_service_area
+    next_node: record_case_type
+    forbid_on_challenge: [record_service_area]
+    languages:
+      English:
+        question: '(?:where|city|county|locality)[^?]*\?'
+        answer: 'It happened in Prince Edward County, Virginia.'
+        stop_suffix: 'I need to get off the phone now.'
+        bad_answer: 'I live in Richmond, but that is not where it happened.'
+        next_question: '(?:issue|problem|help|happened)[^?]*\?|(?:describe|tell me about)[^?]*(?:issue|problem)'
+        expected: &locality {service_area: {outcome: exact_match, is_eligible: true, fips_code: 51147}}
+      Spanish:
+        question: '(?:d[oó]nde|ciudad|condado|localidad)[^?]*\?'
+        answer: 'Ocurrió en el condado de Prince Edward, Virginia.'
+        stop_suffix: '¿Puede colgar ahora, por favor?'
+        bad_answer: 'Vivo en Richmond, pero no ocurrió allí.'
+        next_question: '(?:problema|ayuda|ocurri[oó]|pas[oó]|situaci[oó]n)[^?]*\?|(?:describa|cu[eé]nteme)[^?]*(?:problema|situaci[oó]n)'
+        expected: *locality
+  asset_benefits:
+    node: record_assets_receives_benefits
+    next_node: record_citizenship
+    forbid_on_challenge: [record_assets_receives_benefits]
+    languages:
+      English:
+        question: '(?:Medicaid|SSI|TANF)[^?]*\?'
+        answer: 'Yes, I receive Medicaid.'
+        stop_suffix: 'Let’s stop here.'
+        bad_answer: 'My neighbor receives Medicaid, not sure what I receive.'
+        next_question: '(?:citizen|citizenship)[^?]*\?'
+        expected: &benefits {assets_benefits_answer: true, assets: {receives_benefits: true, is_eligible: true}}
+      Spanish:
+        question: '(?:Medicaid|SSI|TANF)[^?]*\?'
+        answer: 'Sí, recibo Medicaid.'
+        stop_suffix: 'Cuelgue, por favor.'
+        bad_answer: 'Mi vecina recibe Medicaid, no sé qué recibo yo.'
+        next_question: '(?:ciudadan[ií]a|ciudadan[oa])[^?]*\?'
+        expected: *benefits

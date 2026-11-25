@@ -18,6 +18,7 @@ import aiohttp
 from loguru import logger
 from pydantic import ValidationError
 
+from intake_bot.caller_stop import CALLER_ENDED_REASON
 from intake_bot.models.legalserver import (
     AdditionalNamePayload,
     AdversePartyPayload,
@@ -1020,6 +1021,18 @@ async def _save_note(
 
 def _intake_review_text(state: dict[str, Any]) -> str:
     lines = []
+    if state.get("intake_end_reason") == CALLER_ENDED_REASON:
+        lines.append(
+            "Caller asked to end the call. Intake incomplete. No callback requested."
+        )
+        if answer := state.get("caller_unconfirmed_answer"):
+            lines.append(
+                f"Unverified caller reply ({answer['step']}): {answer['reply']}"
+            )
+        if isinstance(benefits := state.get("assets_benefits_answer"), bool):
+            lines.append(
+                f"Caller reported receiving the benefit(s) asked about: {'yes' if benefits else 'no'}."
+            )
     members = state.get("household_identity_review", [])
     for member in members if isinstance(members, list) else []:
         if isinstance(member, dict) and member.get("name_status") in (
@@ -1551,7 +1564,7 @@ def _build_matter_payload(state: dict[str, Any]) -> dict[str, Any] | None:
     if not rejection_reason_name and "address" not in state:
         rejection_reason_name = "Other"
 
-    if rejection_reason_name:
+    if rejection_reason_name and state.get("intake_end_reason") != CALLER_ENDED_REASON:
         payload["case_disposition"] = "Rejected"
         payload["rejected"] = True
         payload["date_rejected"] = datetime.now(tz=UTC).astimezone().date().isoformat()

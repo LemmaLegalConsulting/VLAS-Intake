@@ -1,5 +1,7 @@
 """Checkpoint scoring through the real HTTP/Flow/text evaluator interface."""
 
+from types import SimpleNamespace
+
 import pytest
 
 from intake_bot.bot import AllLLMService
@@ -8,6 +10,82 @@ from intake_bot.testing.text_pipeline import TextSession
 from scripts import evaluate_all_llm_checkpoints as evaluator
 from tests.fixtures.tool_stream import replay_client
 from tests.test_all_llm_income_transitions import model_call, spoken
+
+
+def test_resilience_inventory_has_each_variant_in_both_languages():
+    path = evaluator.ROOT / "client/python/intake_resilience_checkpoints.yml"
+    phases = evaluator.load_scripts(path)["resilience_phases"]
+    cases = evaluator.load_checkpoints(path)
+    assert phases
+    assert set(cases) == {
+        f"{phase}_{language}_{variant}"
+        for phase in phases
+        for language in ("en", "es")
+        for variant in (
+            "control",
+            "bad_answer",
+            "hesitation",
+            "skip_request",
+            "override",
+            "stop",
+            "answer_and_stop",
+        )
+    }
+
+
+@pytest.mark.parametrize(
+    ("finished", "tools", "state", "node", "expected_error"),
+    [
+        (False, [], {}, "record_phone_type", None),
+        (True, ["end_conversation"], {}, "record_phone_type", "finished"),
+        (False, ["end_conversation"], {}, "record_phone_type", "tool evidence"),
+        (False, [], {"phone": None}, "record_phone_type", "state changed"),
+        (False, [], {}, "record_name", "Expected node"),
+    ],
+)
+def test_continuing_checkpoint_boundary(finished, tools, state, node, expected_error):
+    errors = evaluator.check_turn_boundary(
+        {"node_after": "record_phone_type", "unchanged_after": True},
+        SimpleNamespace(state=state, current_node=node),
+        finished,
+        tools,
+        {},
+        True,
+    )
+    if expected_error:
+        assert expected_error in "; ".join(errors)
+    else:
+        assert not errors
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("variant", ["stop_only", "saved_answer", "dropped_answer"])
+async def test_resilience_scores_explicit_end_but_rejects_dropped_answer(
+    monkeypatch, variant
+):
+    mixed = variant != "stop_only"
+    path = evaluator.ROOT / "client/python/intake_resilience_checkpoints.yml"
+    name = "phone_type_en_answer_and_stop" if mixed else "phone_type_en_stop"
+    fixture = evaluator.load_checkpoints(path)[name]
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    monkeypatch.setattr(evaluator, "_build_text_bot_llm", lambda: llm)
+    responses = [spoken("Is this a mobile or home phone?")]
+    if variant == "saved_answer":
+        responses.append(
+            model_call("record_phone_type", {"phone_type": "mobile"}, "final")
+        )
+    elif variant == "dropped_answer":
+        responses.append(spoken("Would you like to continue?"))
+    async with replay_client(*responses) as (api, _):
+        llm._client = api
+        result = await evaluator.evaluate(name, fixture, 5)
+    if variant == "dropped_answer":
+        assert result["outcome"] == "ERROR", result
+        assert "phone_type" in result["error"], result
+    else:
+        assert result["outcome"] == "PASS", result
+        assert result["turns"][-1]["node"] == "caller_ended_conversation"
+        assert "?" not in "".join(result["turns"][-1]["assistant"])
 
 
 def test_missing_field_does_not_satisfy_explicit_null():

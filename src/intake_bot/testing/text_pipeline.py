@@ -40,6 +40,7 @@ from intake_bot.bot import (
     StateContextFlowManager,
     build_context_aggregator,
 )
+from intake_bot.caller_stop import CALLER_ENDED_NODE, CallerStopTurn
 from intake_bot.nodes.nodes import (
     NodeDependencies,
     caller_ended_conversation,
@@ -92,6 +93,7 @@ class ScriptedLLMService(LLMService):
                 seed=None,
             )
         )
+        self.caller_stop = CallerStopTurn()
         self._responses = deque(responses)
         self.calls: list[ScriptedLLMCall] = []
         self._tool_call_counter = 0
@@ -107,47 +109,57 @@ class ScriptedLLMService(LLMService):
 
     async def run_function_calls(self, function_calls):
         """Wait for scripted tool handlers so text turns have deterministic completion."""
-        await super().run_function_calls(function_calls)
+        calls = list(function_calls)
+        if self.caller_stop.collect(calls):
+            return
+        await super().run_function_calls(calls)
         tasks = tuple(task for task in self._function_call_tasks if task is not None)
         if tasks:
             await asyncio.gather(*tasks)
 
     async def process_frame(self, frame, direction: FrameDirection):
+        if isinstance(frame, LLMContextFrame):
+            self.caller_stop.protect(frame)
         await super().process_frame(frame, direction)
 
         if isinstance(frame, LLMContextFrame):
-            tools = getattr(frame.context.tools, "standard_tools", ())
-            self.calls.append(
-                ScriptedLLMCall(
-                    messages=tuple(copy.deepcopy(frame.context.get_messages())),
-                    tool_names=tuple(tool.name for tool in tools),
-                )
+            if not frame.speculation:
+                await self.caller_stop.process(frame.context, self._respond)
+        else:
+            await self.push_frame(frame, direction)
+
+    async def _respond(self, context: LLMContext) -> None:
+        tools = getattr(context.tools, "standard_tools", ())
+        self.calls.append(
+            ScriptedLLMCall(
+                messages=tuple(copy.deepcopy(context.get_messages())),
+                tool_names=tuple(tool.name for tool in tools),
             )
-            if not self._responses:
-                raise AssertionError(
-                    "ScriptedLLMService received an unexpected LLM request"
-                )
+        )
+        if not self._responses:
+            raise AssertionError(
+                "ScriptedLLMService received an unexpected LLM request"
+            )
 
-            response = self._responses.popleft()
+        response = self._responses.popleft()
+        if not self.caller_stop.ending:
             await self.push_frame(LLMFullResponseStartFrame())
-            if response.function_call is not None:
-                self._tool_call_counter += 1
-                await self.run_function_calls(
-                    [
-                        FunctionCallFromLLM(
-                            function_name=response.function_call.name,
-                            tool_call_id=f"scripted-call-{self._tool_call_counter}",
-                            arguments=response.function_call.arguments,
-                            context=frame.context,
-                        )
-                    ]
-                )
-            else:
-                await self.push_frame(LLMTextFrame(response.text or ""))
+        if response.function_call is not None:
+            self._tool_call_counter += 1
+            await self.run_function_calls(
+                [
+                    FunctionCallFromLLM(
+                        function_name=response.function_call.name,
+                        tool_call_id=f"scripted-call-{self._tool_call_counter}",
+                        arguments=response.function_call.arguments,
+                        context=context,
+                    )
+                ]
+            )
+        elif not self.caller_stop.ending:
+            await self.push_frame(LLMTextFrame(response.text or ""))
+        if not self.caller_stop.ending:
             await self.push_frame(LLMFullResponseEndFrame())
-            return
-
-        await self.push_frame(frame, direction)
 
 
 class TextOutputAdapter(FrameProcessor):
@@ -158,6 +170,7 @@ class TextOutputAdapter(FrameProcessor):
         self.outputs: list[str] = []
         self._announced_text_counts: dict[str, int] = {}
         self.finished = False
+        self.end_received = asyncio.Event()
         self._llm_response_text: list[str] | None = None
         self.responses_in_progress = 0
 
@@ -175,6 +188,7 @@ class TextOutputAdapter(FrameProcessor):
     async def process_frame(self, frame, direction: FrameDirection):
         if isinstance(frame, EndFrame):
             self.finished = True
+            self.end_received.set()
         await super().process_frame(frame, direction)
 
         if direction != FrameDirection.DOWNSTREAM:
@@ -459,6 +473,13 @@ class TextSession:
         )
 
     async def _flush(self) -> None:
+        if self.flow_manager.current_node == CALLER_ENDED_NODE:
+            # Wait on the actual EndFrame, not a flush probe that can be
+            # stranded if the worker finishes before the probe returns.
+            await asyncio.wait_for(
+                self.output.end_received.wait(), self._flush_timeout_secs
+            )
+            return
         previous_signature: tuple | None = None
         stable_polls = 0
         max_polls = max(20, int(self._flush_timeout_secs / 0.01))

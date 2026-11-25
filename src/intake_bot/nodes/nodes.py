@@ -22,6 +22,7 @@ from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
 from pipecat.transcriptions.language import Language
 from pydantic import ValidationError
 
+from intake_bot.caller_stop import CALLER_ENDED_NODE, CALLER_ENDED_REASON
 from intake_bot.models.intake_flow_result import (
     AddressResult,
     AdversePartiesResult,
@@ -2099,6 +2100,7 @@ async def record_income(
 async def record_assets_receives_benefits(
     flow_manager: FlowManager, receives_benefits: bool
 ) -> tuple[IntakeFlowResult | None, NodeConfig | None]:
+    flow_manager.state["assets_benefits_answer"] = receives_benefits
     categories = _reported_income_categories(flow_manager)
     receives_benefits = receives_benefits or bool(
         {
@@ -2521,11 +2523,15 @@ def node_end_conversation(language: str = "English") -> NodeConfig:
 async def caller_ended_conversation(
     flow_manager: FlowManager,
 ) -> tuple[IntakeFlowResult | None, NodeConfig | None]:
+    flow_manager.state["intake_end_reason"] = CALLER_ENDED_REASON
     return None, node_caller_ended_conversation(_caller_language(flow_manager))
 
 
 def node_caller_ended_conversation(language: str = "English") -> NodeConfig:
-    return _build_static_tts_node(
-        prompts.get_spoken_prompt("end_goodbye", language),
-        post_actions=[{"type": "end_conversation"}],
-    )
+    return {
+        **_build_static_tts_node(
+            prompts.get_spoken_prompt("end_goodbye", language),
+            post_actions=[{"type": "end_conversation"}],
+        ),
+        "name": CALLER_ENDED_NODE,
+    }

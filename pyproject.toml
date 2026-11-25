@@ -8,6 +8,7 @@
         "aiofiles>=25.1.0",
         "aiohttp>=3.14.4",
         "loguru>=0.7.3",
+        "num2words>=0.5.14",
         "openai>=3.13.0",
         "phonenumberslite>=9.0.39",
         "pipecat-ai[daily,deepgram,runner,webrtc]>=1.17.0,<2",

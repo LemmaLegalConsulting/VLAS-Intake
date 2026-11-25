@@ -1,7 +1,8 @@
 import asyncio
+import copy
 import inspect
 import uuid
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -22,16 +23,20 @@ from openai import (
     RateLimitError as OpenAIRateLimitError,
 )
 from pipecat.flows import ActionConfig, FlowManager, NodeConfig
-from pipecat.flows.types import NodeEntered
+from pipecat.flows.types import FlowsDirectFunctionWrapper, NodeEntered
 from pipecat.frames.frames import (
     BackgroundWorkFinishedFrame,
     BackgroundWorkStartedFrame,
     EndFrame,
+    ErrorFrame,
     Frame,
     FunctionCallResultProperties,
+    InterruptionFrame,
+    LLMContextFrame,
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
     LLMTextFrame,
+    STTUpdateSettingsFrame,
     TTSSpeakFrame,
     TTSStoppedFrame,
     UserIdleTimeoutUpdateFrame,
@@ -73,12 +78,14 @@ from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 from pydantic import ValidationError
 
+from intake_bot import caller_stop
 from intake_bot.all_llm_flow import context_message, prepare_node
 from intake_bot.all_llm_response import (
     UnusableLLMResponseError,
     parse_json_tool_markup,
     validated_response_stream,
 )
+from intake_bot.caller_stop import MODEL_ENDING_TOOLS, CallerStopTurn, final_answer_call
 from intake_bot.models.legalserver import LegalServerOverall
 from intake_bot.nodes import case_type
 from intake_bot.nodes.nodes import (
@@ -88,6 +95,7 @@ from intake_bot.nodes.nodes import (
     node_start,
     sms_service,
 )
+from intake_bot.nodes.readback import final_answer_error
 from intake_bot.nodes.utils import save_state_to_json
 from intake_bot.nodes.validator import IntakeValidator
 
@@ -172,6 +180,24 @@ def schedule_flow_initialization(
     return task
 
 
+class _FinalAnswerWorker:
+    async def queue_frame(self, frame: Frame) -> None:
+        # Recording a final language choice still uses its ordinary handler;
+        # there is no next turn for which to reconfigure STT.
+        if not isinstance(frame, STTUpdateSettingsFrame):
+            raise TypeError("Final-answer handlers cannot queue live frames")
+
+
+@dataclass
+class _FinalAnswerFlow:
+    """Give audited recording handlers only draft state and validation inputs."""
+
+    state: dict[str, Any]
+    current_node: str | None
+    _node_dependencies: NodeDependencies | None
+    worker: _FinalAnswerWorker = field(default_factory=_FinalAnswerWorker)
+
+
 class StateContextFlowManager(FlowManager):
     _transcript_handler: Any = None
     _telemetry: TelemetryRecorder | None = None
@@ -183,6 +209,10 @@ class StateContextFlowManager(FlowManager):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
+        self._active_answer_handlers: dict[str, Any] = {}
+        self._last_rejected_ending_source: object = None
+        if stop := getattr(self._llm, "caller_stop", None):
+            stop.settle = self._settle_caller_stop
 
         @self.event_handler("on_node_entered")
         async def record_entered_step(
@@ -208,6 +238,7 @@ class StateContextFlowManager(FlowManager):
                 self.register_action(action_type, with_flow_manager(handler))
 
     async def _create_transition_func(self, name, handler):
+        self._active_answer_handlers[name] = handler
         transition = await super()._create_transition_func(name, handler)
         household_review = name == "review_household"
         if household_review or name in case_type.CASE_TOOL_NODES:
@@ -260,8 +291,15 @@ class StateContextFlowManager(FlowManager):
             transition = with_caller_text
 
         async def grouped_transition(params: FunctionCallParams) -> None:
+            stop = getattr(params.llm, "caller_stop", None)
+            messages = params.context.get_messages()
+
             async def grouped_result(result, *, properties=None):
                 properties = properties or FunctionCallResultProperties()
+                if stop is not None and stop.ending:
+                    # A result from the previous turn cannot advance a call that is ending.
+                    self._pending_transition = None
+                    properties = replace(properties, run_llm=False)
                 # Flows 1.16 forces run_llm=True for every stay-on-node result.
                 # Serial sibling calls may not be in-progress yet, so native
                 # grouping alone cannot coalesce them. Only the batch's final
@@ -278,13 +316,126 @@ class StateContextFlowManager(FlowManager):
                 )
                 await params.result_callback(result, properties=properties)
 
+            if name in MODEL_ENDING_TOOLS:
+                source = next(
+                    (
+                        msg
+                        for msg in reversed(messages)
+                        if isinstance(msg, dict) and msg.get("role") == "user"
+                    ),
+                    None,
+                )
+                retry = (
+                    source is not None
+                    and source is not self._last_rejected_ending_source
+                )
+                self._last_rejected_ending_source = source
+                await grouped_result(
+                    {
+                        "status": "ignored",
+                        "error": "No direct request to end the call. Return to the current question.",
+                    },
+                    properties=FunctionCallResultProperties(run_llm=retry),
+                )
+                return
+            if stop is not None and stop.ending:
+                await grouped_result(
+                    {"status": "ignored"},
+                    properties=FunctionCallResultProperties(run_llm=False),
+                )
+                return
             await transition(replace(params, result_callback=grouped_result))
 
         return grouped_transition
 
+    async def _settle_caller_stop(
+        self, context: LLMContext, answer: str, proposals: Sequence[FunctionCallFromLLM]
+    ) -> None:
+        step = self.current_node
+        proposal = final_answer_call(context, proposals)
+        saved = False
+        if proposal is not None:
+            name = proposal.function_name
+            arguments = dict(proposal.arguments)
+            if name in case_type.CASE_TOOL_NODES:
+                arguments["caller_text"] = answer
+            handler = self._active_answer_handlers.get(name)
+            if handler is not None and not final_answer_error(
+                name, arguments, context.get_messages(), answer
+            ):
+                saved = await self._record_final_answer(handler, arguments)
+        if (
+            not saved
+            and answer
+            and step in {"record_name", "record_phone_number", "record_date_of_birth"}
+        ):
+            self.state["caller_unconfirmed_answer"] = {"step": step, "reply": answer}
+        self._pending_transition = None
+        _, goodbye = await caller_ended_conversation(self)
+        if goodbye is not None:
+            # Flows normally waits for pre-action TTS to traverse the LLM and
+            # defers post-actions until speech stops. Here the LLM is still
+            # handling the context frame: install the route, then enqueue both
+            # goodbye and end in order without waiting on our own processor.
+            (spoken,) = goodbye.pop("pre_actions")
+            goodbye.pop("post_actions")
+            await self.set_node_from_config(goodbye)
+            farewell = TTSSpeakFrame(spoken["text"])
+            # Pipecat carries this protection into the utterance's audio frames.
+            farewell.interruptible = False
+            await self.worker.queue_frames([farewell, EndFrame()])
+
+    async def _record_final_answer(self, handler, arguments: dict[str, Any]) -> bool:
+        # Late work has no live state or result callback to mutate. Commit only
+        # a settled handler's validated state, never its proposed transition.
+        before = copy.deepcopy(self.state)
+        draft = _FinalAnswerFlow(
+            copy.deepcopy(before), self.current_node, self._node_dependencies
+        )
+
+        async def record() -> bool:
+            flow = cast(FlowManager, draft)
+            response = (
+                await handler.invoke(arguments, flow)
+                if isinstance(handler, FlowsDirectFunctionWrapper)
+                else await handler(arguments, flow)
+            )
+            result = response[0] if isinstance(response, tuple) else response
+            return not isinstance(result, dict) or result.get("status") not in {
+                "error",
+                "ignored",
+            }
+
+        if not await caller_stop.bounded_final_answer(
+            record(), caller_stop.FINAL_ANSWER_HANDLER_SECONDS, "handler"
+        ):
+            return False
+        changed = {
+            key
+            for key in before.keys() | draft.state.keys()
+            if key not in before
+            or key not in draft.state
+            or before[key] != draft.state[key]
+        }
+        if any(
+            key in self.state
+            and (key not in before or self.state[key] != before[key])
+            or key in before
+            and key not in self.state
+            for key in changed
+        ):
+            return False
+        for key in changed:
+            if key in draft.state:
+                self.state[key] = copy.deepcopy(draft.state[key])
+            else:
+                self.state.pop(key, None)
+        return True
+
     async def _set_node(
         self, node_id: str, node_config: NodeConfig, *, via: str | None = None
     ) -> None:
+        self._active_answer_handlers = {}
         node_config = prepare_node(node_config, self.state)
         if isinstance(self._llm, AllLLMService):
             self._llm._intake_language = self.state.get("language", {}).get(
@@ -704,6 +855,7 @@ class AllLLMService(OpenAILLMService):
         kwargs.setdefault("run_in_parallel", False)
         super().__init__(**kwargs)
         self._tool_markup_sanitizer = ToolMarkupSanitizer()
+        self.caller_stop = CallerStopTurn()
         self._intake_tool_batch_last: dict[str, bool] = {}
         self.uncommitted_response_text = ""
         self.rejected_response_text = ""
@@ -718,6 +870,8 @@ class AllLLMService(OpenAILLMService):
     async def run_function_calls(self, function_calls) -> None:
         calls = list(function_calls)
         self._response_dispatched = bool(calls)
+        if self.caller_stop.collect(calls):
+            return
         for index, call in enumerate(calls):
             self._intake_tool_batch_last[call.tool_call_id] = index == len(calls) - 1
         await super().run_function_calls(calls)
@@ -725,7 +879,13 @@ class AllLLMService(OpenAILLMService):
     async def push_frame(
         self, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM
     ) -> None:
+        if self.caller_stop.ending and isinstance(frame, (LLMTextFrame, ErrorFrame)):
+            return
         if direction == FrameDirection.DOWNSTREAM:
+            if self.caller_stop.ending and isinstance(frame, InterruptionFrame):
+                # Some transports also clear their remote playout buffer on an
+                # interruption, independently of local audio frame protection.
+                return
             if isinstance(frame, LLMFullResponseStartFrame):
                 self._tool_markup_sanitizer = ToolMarkupSanitizer()
             sanitizer = self._tool_markup_sanitizer
@@ -760,8 +920,18 @@ class AllLLMService(OpenAILLMService):
             observe_text=self._observe_response_text,
         )
 
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        if isinstance(frame, LLMContextFrame):
+            self.caller_stop.protect(frame)
+        await super().process_frame(frame, direction)
+
     async def _process_context(self, context: LLMContext) -> None:
-        await self._process_context_with_markup_fallback(context)
+        if self._speculation_gate.is_speculating:
+            await self._process_context_with_markup_fallback(context)
+            return
+        await self.caller_stop.process(
+            context, self._process_context_with_markup_fallback
+        )
 
     async def _process_context_with_markup_fallback(self, context: LLMContext) -> None:
         """Retry a rejected inference once with the same facts, never repaired arguments."""
@@ -969,6 +1139,26 @@ async def open_case_classifier(
                 service_tier=target.service_tier,
             )
         )
+
+
+def register_intake_persistence(
+    worker: PipelineWorker, flow_manager: FlowManager, telemetry: TelemetryRecorder
+) -> None:
+    """Save once through the production pipeline-finished hook."""
+
+    @worker.event_handler("on_pipeline_finished")
+    async def on_pipeline_finished(worker, frame):
+        telemetry.record_completion()
+        await save_state_to_json(flow_manager.state)
+        ls_result = await save_intake_legalserver(flow_manager.state)
+        if ls_result.overall == LegalServerOverall.FAILED:
+            logger.error(f"LegalServer save failed: {ls_result.message}")
+        elif ls_result.overall == LegalServerOverall.DEGRADED:
+            logger.warning(f"LegalServer save degraded: {ls_result.message}")
+        elif ls_result.overall == LegalServerOverall.SKIPPED:
+            logger.info(f"LegalServer save skipped: {ls_result.message}")
+        else:
+            logger.info(f"LegalServer save complete: {ls_result.message}")
 
 
 async def run_bot(
@@ -1277,19 +1467,7 @@ async def run_bot(
                 ]
             )
 
-        @worker.event_handler("on_pipeline_finished")
-        async def on_pipeline_finished(worker, frame):
-            telemetry.record_completion()
-            await save_state_to_json(flow_manager.state)
-            ls_result = await save_intake_legalserver(flow_manager.state)
-            if ls_result.overall == LegalServerOverall.FAILED:
-                logger.error(f"LegalServer save failed: {ls_result.message}")
-            elif ls_result.overall == LegalServerOverall.DEGRADED:
-                logger.warning(f"LegalServer save degraded: {ls_result.message}")
-            elif ls_result.overall == LegalServerOverall.SKIPPED:
-                logger.info(f"LegalServer save skipped: {ls_result.message}")
-            else:
-                logger.info(f"LegalServer save complete: {ls_result.message}")
+        register_intake_persistence(worker, flow_manager, telemetry)
 
         _llm_error_count = 0
         _last_llm_error_time = 0.0
