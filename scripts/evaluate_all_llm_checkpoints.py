@@ -383,6 +383,8 @@ async def evaluate(
 async def run(args: argparse.Namespace) -> int:
     env = os.getenv("INTAKE_BOT_ENV_FILE")
     load_dotenv(env or (ROOT / ".env"), override=True)
+    # Apply after dotenv so a developer's runtime tier cannot override the gate.
+    os.environ["BEDROCK_SERVICE_TIER"] = "flex"
     fixtures = load_checkpoints(args.fixtures)
     selected = args.only or list(fixtures)
     results = []

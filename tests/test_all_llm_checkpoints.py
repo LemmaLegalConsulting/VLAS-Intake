@@ -566,6 +566,7 @@ async def test_checkpoint_runner_defaults_to_repo_env_when_env_file_unset(
         return {"name": name, "outcome": "PASS", "seconds": 0.01}
 
     monkeypatch.delenv("INTAKE_BOT_ENV_FILE", raising=False)
+    monkeypatch.delenv("BEDROCK_SERVICE_TIER", raising=False)
     monkeypatch.setattr(evaluator, "load_dotenv", fake_load_dotenv)
     monkeypatch.setattr(evaluator, "evaluate", fake_evaluate)
     output = tmp_path / "results.json"

@@ -200,7 +200,7 @@ uv run python client/python/text_client.py --script standard_english --caller-mo
 
 ### Caller policy for Gemma 4 intake tests
 
-- Use **fixed, question-checked caller replies** (`scripts/evaluate_all_llm_checkpoints.py` + `client/python/*_checkpoints.yml`) for debugging Gemma 4 as the intake bot and for pass/fail regression tests. Answer only an expected question, fail on unexpected questions, and check saved intake state.
+- Use **fixed, question-checked caller replies** (`scripts/evaluate_all_llm_checkpoints.py` + `client/python/*_checkpoints.yml`) for debugging Gemma 4 as the intake bot and for pass/fail regression tests. Answer only an expected question, fail on unexpected questions, and check saved intake state. The checkpoint runner always sets `BEDROCK_SERVICE_TIER=flex` after loading the environment file.
 - Use **`openai.gpt-oss-20b` as the only automated caller model** for exploratory or dynamic tests (`--caller-model openai.gpt-oss-20b`). Keep the caller separate from the Gemma bot (on Mantle, GPT-OSS uses `/v1` while Gemma 4 uses `/openai/v1`, which `text_client.py` configures separately by default). Treat dynamic runs as exploratory, not as regression gates. Keep traces with caller information local.
 
 Run checkpoint evaluations (loads `.env` by default, or set `INTAKE_BOT_ENV_FILE` to override):

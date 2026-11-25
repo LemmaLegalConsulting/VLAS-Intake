@@ -71,7 +71,7 @@ uv run python scripts/evaluate_all_llm_checkpoints.py \
   --repeats 3 --output logs/intake-ssn/results.json
 ```
 
-Gemma answers live; the caller uses fixed, question-checked synthetic replies. The cases check English readback with leading zeros, recovery from a clipped answer, and Spanish readback after a correction. Each forbids saving before confirmation and checks the exact digits saved afterward. This is a text regression, not an audio test.
+Gemma answers live on the `flex` tier (enforced by the checkpoint runner); the caller uses fixed, question-checked synthetic replies. The cases check English readback with leading zeros, recovery from a clipped answer, and Spanish readback after a correction. Each forbids saving before confirmation and checks the exact digits saved afterward. This is a text regression, not an audio test.
 
 ## WebSocket Audio Client (`client.py`)
 
