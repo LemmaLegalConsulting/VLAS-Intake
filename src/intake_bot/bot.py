@@ -209,8 +209,20 @@ class StateContextFlowManager(FlowManager):
 
     async def _create_transition_func(self, name, handler):
         transition = await super()._create_transition_func(name, handler)
-        if name in case_type.CASE_TOOL_NODES:
+        household_review = name == "review_household"
+        if household_review or name in case_type.CASE_TOOL_NODES:
             original_transition = transition
+            source_attr = (
+                "_last_household_review_source"
+                if household_review
+                else "_last_case_type_source"
+            )
+            nodes = (
+                {"record_income"}
+                if household_review
+                else case_type.CASE_TOOL_NODES[name]
+            )
+            text_arg = "correction" if household_review else "caller_text"
 
             async def with_caller_text(params: FunctionCallParams) -> None:
                 # Never trust a tool argument to supply the transcript. Each new
@@ -225,8 +237,8 @@ class StateContextFlowManager(FlowManager):
                 )
                 text = source.get("content") if source is not None else None
                 if (
-                    self.current_node not in case_type.CASE_TOOL_NODES[name]
-                    or source is getattr(self, "_last_case_type_source", None)
+                    self.current_node not in nodes
+                    or source is getattr(self, source_attr, None)
                     or not isinstance(text, str)
                     or not text.strip()
                     or _is_task_message(text)
@@ -240,9 +252,9 @@ class StateContextFlowManager(FlowManager):
                         ),
                     )
                     return
-                self._last_case_type_source = source
+                setattr(self, source_attr, source)
                 await original_transition(
-                    replace(params, arguments={**params.arguments, "caller_text": text})
+                    replace(params, arguments={**params.arguments, text_arg: text})
                 )
 
             transition = with_caller_text

@@ -101,6 +101,29 @@ def caller_only_state():
     return state
 
 
+@pytest.mark.asyncio
+async def test_household_review_preserves_caller_turn_instead_of_model_excerpt():
+    correction = (
+        "No, I left my daughter Robin out of the financial household. "
+        "Robin is 10 years old and receives no income or benefits."
+    )
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    async with replay_client(
+        spoken("Here is your income summary. Is this correct?"),
+        model_call(
+            "review_household", {"correction": correction.split(". ")[1]}, "review"
+        ),
+        spoken("Let me review your household."),
+    ) as (api, requests):
+        llm._client = api
+        async with TextSession(llm=llm, initial_node=node_record_income()) as session:
+            session.flow_manager.state.update(caller_only_state())
+            await session.start()
+            turn = await session.send_user_turn(correction)
+            assert turn.state["_llm_household_review"]["correction"] == correction
+        assert correction in json.dumps(requests[-1]["messages"])
+
+
 async def corrected_household(
     state,
     edits,

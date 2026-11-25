@@ -39,14 +39,9 @@ def review_tool():
 
     return _tool(
         "review_household",
-        "Reopen the financial household when the caller corrects its members or counts. Do not remove income instead or assign a new person's income to an existing member.",
-        {
-            "correction": {
-                "type": "string",
-                "description": "Copy the caller's entire household correction verbatim, including all sentences about names, finances, sources, amounts and frequencies. Do not summarize or omit facts: the income interview resumes from this note.",
-            }
-        },
-        ["correction"],
+        "Reopen the financial household when the caller corrects its members or counts. The caller's full reply is carried into the review automatically. Do not remove income instead or assign a new person's income to an existing member.",
+        {},
+        [],
         _open_review,
     )
 
@@ -117,7 +112,7 @@ def review_step(key, state):
     review = state["_llm_household_review"]
     instruction, tools = household_step(key, review["state"])
     instruction = (
-        "This is a correction to an already interviewed household. Apply the caller's household_correction_request with the household tools before confirming, not the old roster. Reuse all supplied facts; do not ask the caller to repeat them. "
+        "This is a correction to an already interviewed household. Apply the caller's household_correction_request with the household tools before confirming, not the old roster. Reuse all supplied facts; do not ask the caller to repeat them. Record supplied names with record_household_member or correct_household_member before proposing counts. Use the unnamed-member tool only for an explicitly unknown or declined name. "
         "When counts change, propose the corrected counts. Read back the entire corrected roster AND counts together before asking for confirmation. Income will be reconciled only after household confirmation, then separately reconfirmed. "
         + instruction
     )

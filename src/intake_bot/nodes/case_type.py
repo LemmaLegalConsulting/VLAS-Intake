@@ -102,8 +102,13 @@ def _correction_tool() -> FlowsFunctionSchema:
 
 
 def _clarification_node(draft: dict) -> NodeConfig:
+    version = draft["version"]
+
     async def answer(args: dict, flow: FlowManager):
-        return await _record_answer(args, flow, draft)
+        current = flow.state.get(_DRAFT)
+        if current is None or current["version"] != version:
+            return {"status": "ignored"}, NO_RESPONSE
+        return await _record_answer(args, flow, current)
 
     return _question_node(
         {},

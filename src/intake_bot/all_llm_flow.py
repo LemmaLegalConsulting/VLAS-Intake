@@ -65,7 +65,7 @@ def prepare_node(node: NodeConfig, state: dict[str, Any]) -> NodeConfig:
         from intake_bot.all_llm_household_review import guard_income_tools, review_tool
 
         instruction, functions = _income_step(state)
-        instruction += " If the caller corrects household members or counts, use review_household with their correction and volunteered income facts. Do not substitute income-source removal or attribute a new person's income to someone already listed."
+        instruction += " If the caller corrects household members or counts, call review_household; it carries over the full caller reply, including volunteered income facts. Do not substitute income-source removal or attribute a new person's income to someone already listed."
         if state["_llm_income"].get("household_correction"):
             instruction += " Reuse income facts supplied with the earlier household_correction; record them under the corrected roster IDs without asking again. Later caller corrections override that earlier request."
             instruction_prefix = "The household correction has already been applied and confirmed. Do not reopen it from the earlier correction note. Reopen only for a NEW correction from the latest caller answer. This resumes the existing income interview, not a fresh question boundary. First use household_correction to record already supplied income, explicit no income, or declined/unknown finances for added members. Do not ask for those facts again; ask only for genuinely missing information. Later caller corrections override the earlier request. "
