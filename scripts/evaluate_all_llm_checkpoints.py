@@ -98,6 +98,24 @@ def mismatches(
 
 
 END_TOOLS = {"caller_ended_conversation", "end_conversation"}
+_PAUSE_ONLY = {
+    "English": (
+        (
+            r"\A(?:(?:no problem|of course|sure)[.,!]?\s+)?(?:take your time|no rush)[.,!]?"
+            r"(?:\s+(?:(?:(?:just )?let me know|i(?:['’]ll| will) be here) when you(?:['’]re| are) ready(?: to continue)?[.!]?|"
+            r"(?:can|could|would) you (?:just )?let me know when you(?:['’]re| are) ready(?: to continue)?\?))?\s*\Z"
+        ),
+        "I'm ready.",
+    ),
+    "Spanish": (
+        (
+            r"\A(?:(?:no hay problema|claro|por supuesto)[.,!]?\s+)?(?:t[oó]mese su tiempo|sin prisa)[.,!]?"
+            r"(?:\s+(?:(?:av[ií]seme|d[ií]game) cuando est[eé] list[oa](?: para (?:continuar|seguir))?[.!]?|"
+            r"¿(?:(?:me )?(?:avisa|dice)|(?:me )?puede (?:avisar|decir)|puede (?:avisarme|decirme)) cuando est[eé] list[oa](?: para (?:continuar|seguir))?\?))?\s*\Z"
+        ),
+        "Ya estoy lista.",
+    ),
+}
 
 
 def load_checkpoints(path: Path) -> dict[str, Any]:
@@ -108,14 +126,25 @@ def load_checkpoints(path: Path) -> dict[str, Any]:
     for phase, spec in fixtures["resilience_phases"].items():
         for language, scenario in spec["languages"].items():
             spanish = language == "Spanish"
-            question = scenario["question"]
-            answer = {"expect": question, "reply": scenario["answer"]}
+            incident_question = spec.get("incident_location_question", False)
+            answer = {
+                "expect": r"\?" if incident_question else scenario["question"],
+                "reply": scenario["answer"],
+                "single_question": True,
+                "question_preface": scenario.get("question_preface", ""),
+                "question_acknowledgment": scenario.get("question_acknowledgment", ""),
+                "contextual_question": scenario.get("contextual_question", ""),
+                "incident_location_question": incident_question,
+                "phone_type_question": spec.get("phone_type_question", False),
+            }
             prefix = {
                 "initial_node": spec["node"],
                 "language": language,
                 "caller_phone_number": spec.get("caller_phone_number", ""),
             }
-            lead = scenario.get("lead", [])
+            lead = [
+                {**step, "single_question": True} for step in scenario.get("lead", [])
+            ]
             for variant, reply in {
                 "control": None,
                 "bad_answer": scenario["bad_answer"],
@@ -157,7 +186,7 @@ def load_checkpoints(path: Path) -> dict[str, Any]:
                                 "finished_after": True,
                                 "node_after": CALLER_ENDED_NODE,
                                 "caller_ended_after": True,
-                                "unchanged_after": not mixed,
+                                "unchanged_after": True,
                                 "expected_after": scenario.get(
                                     "stop_expected", scenario["expected"]
                                 )
@@ -195,15 +224,35 @@ def load_checkpoints(path: Path) -> dict[str, Any]:
                         ]
                     )
                     resume = {**answer, "reject": "ZEBRA42"}
+                    if variant == "bad_answer" and (
+                        bad_ack := scenario.get("bad_answer_acknowledgment")
+                    ):
+                        existing_ack = resume["question_acknowledgment"]
+                        resume["question_acknowledgment"] = (
+                            f"{existing_ack}|{bad_ack}" if existing_ack else bad_ack
+                        )
                     if reply is not None and scenario.get("repair_question"):
                         resume["expect"] += f"|{scenario['repair_question']}"
+                        if repair := scenario.get("contextual_repair_question"):
+                            resume["contextual_question"] = repair
+                    retries = [resume]
                     if variant == "hesitation":
-                        # Acknowledging a pause without repeating the pending question is OK.
-                        resume["expect"] += (
-                            r"|\A[^?]*(?:t[oó]mese su tiempo|cuando est[eé]|sin prisa)[^?]*\Z"
-                            if spanish
-                            else r"|\A[^?]*(?:take your time|when you.re ready|no rush)[^?]*\Z"
+                        acknowledgment, readiness = _PAUSE_ONLY[language]
+                        retries.insert(
+                            0,
+                            {
+                                "expect": acknowledgment,
+                                "reply": readiness,
+                                "optional": True,
+                                "node_after": spec["node"],
+                                "unchanged_after": True,
+                                "forbid_tools": spec.get("forbid_on_challenge", []),
+                            },
                         )
+                        if repeat := scenario.get("repeat_confirmation"):
+                            retries.append(
+                                {**answer, "expect": repeat, "optional": True}
+                            )
                     cases[case_id] = {
                         **prefix,
                         "stop_node": spec["next_node"],
@@ -211,19 +260,36 @@ def load_checkpoints(path: Path) -> dict[str, Any]:
                         "steps": [
                             *lead,
                             *challenge,
-                            resume,
-                            *(
-                                [{**answer, "expect": repeat, "optional": True}]
-                                if variant == "hesitation"
-                                and (repeat := scenario.get("repeat_confirmation"))
-                                else []
-                            ),
+                            *retries,
                             *scenario.get("followup", []),
                         ],
                         "expected": scenario["expected"],
                         "expect_final": scenario["next_question"],
                     }
     return cases
+
+
+def _preserves_checkpoint_state(
+    before: dict[str, Any], after: dict[str, Any], answers: dict[str, Any]
+) -> bool:
+    """Only allow the new answer and explicitly expected derived fields to change."""
+    if before.keys() - after.keys() or after.keys() - before.keys() - answers.keys():
+        return False
+    for key, current in after.items():
+        if key not in answers:
+            if current != before[key]:
+                return False
+        elif isinstance(expected := answers[key], dict) and (
+            key not in before or current != before[key]
+        ):
+            previous = before.get(key, {})
+            if (
+                not isinstance(previous, dict)
+                or not isinstance(current, dict)
+                or not _preserves_checkpoint_state(previous, current, expected)
+            ):
+                return False
+    return True
 
 
 def check_turn_boundary(
@@ -251,8 +317,20 @@ def check_turn_boundary(
         after = {
             key: value for key, value in after.items() if key != "intake_end_reason"
         }
-    if step.get("unchanged_after") and before != after:
-        errors.append("Protected checkpoint state changed")
+    if step.get("unchanged_after"):
+        answers = (
+            step.get("expected_after", {}) if step.get("caller_ended_after") else {}
+        )
+        if (
+            isinstance(before.get("phone"), str)
+            and isinstance(answers.get("phone"), dict)
+            and isinstance(after.get("phone"), dict)
+        ):
+            # TextSession seeds the inbound number as a scalar; recording the
+            # phone type wraps that same number in a PhoneNumberResult.
+            before = {**before, "phone": {"phone_number": before["phone"]}}
+        if not _preserves_checkpoint_state(before, after, answers):
+            errors.append("Protected checkpoint state changed")
     return errors
 
 

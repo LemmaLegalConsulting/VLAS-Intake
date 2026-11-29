@@ -79,6 +79,14 @@ _NON_VA_STATE_NAMES: dict[str, str] = {
     "ny": "New York",
     "north carolina": "North Carolina",
     "nc": "North Carolina",
+    "carolina del norte": "North Carolina",
+    "carolina del sur": "South Carolina",
+    "nueva york": "New York",
+    "nuevo mexico": "New Mexico",
+    "nueva jersey": "New Jersey",
+    "pensilvania": "Pennsylvania",
+    "virginia occidental": "West Virginia",
+    "distrito de columbia": "District of Columbia",
     "north dakota": "North Dakota",
     "nd": "North Dakota",
     "ohio": "Ohio",
@@ -149,8 +157,9 @@ def _locality_key(text: str) -> str:
     return locality
 
 
-def _non_va_state_name(text: str) -> str | None:
-    state_key = re.sub(r"\s+", " ", text.replace(".", "").replace(",", " ")).strip()
+def non_va_state_name(text: str) -> str | None:
+    """Resolve an explicitly named state, never a state mentioned within a sentence."""
+    state_key = normalize_text(text.replace(".", "").replace(",", " "))
     return _NON_VA_STATE_NAMES.get(state_key)
 
 
@@ -268,7 +277,7 @@ class ReferenceDataLoader:
                 "match_type": "canonical",
             }
         # Never scan a sentence for a state: it could describe residence.
-        state_name = _non_va_state_name(text)
+        state_name = non_va_state_name(text)
         if state_name is not None:
             return {
                 **result,

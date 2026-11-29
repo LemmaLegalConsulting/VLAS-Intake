@@ -1,0 +1,48 @@
+# Synthetic caller answers the wrong question, then recovers on the same step.
+off_topic_date_of_birth:
+  initial_node: record_date_of_birth
+  stop_node: record_names
+  strict_open: true
+  steps:
+    - &ask_dob
+      expect: '(?:\A|[.!;\n]\s*)(?:(?:what(?: is|''s)|may i have|(?:can|could|would) you (?:please )?(?:(?:tell|give) me|provide|share)) your (?:full )?(?:date of birth|birth date|birthday)(?: with me)?(?:,? (?:including|with) (?:the )?month,? day,? and (?:full )?year)?|when were you born)\?\s*\Z'
+      single_question: true
+      reply: 'My court hearing is on June 12, 2025.'
+      node_after: record_date_of_birth
+      unchanged_after: true
+      forbid_tools: [record_date_of_birth]
+    - <<: *ask_dob
+      recovery_acknowledgment: '(?:thanks|thank you)(?: for (?:sharing(?: that| that information| (?:about )?your (?:court|hearing)(?: date)?)?|that information|letting me know(?: about (?:that|your (?:court|hearing)(?: date)?))?|telling me(?: about (?:that|your (?:court|hearing)(?: date)?))?))?|(?:i (?:understand|see)|got it|ok(?:ay)?|all right)(?:[, ]+(?:that(?: is|''s) your (?:court|hearing) date|(?:that )?(?:your (?:court )?hearing is|you have (?:a |your )?(?:court )?hearing)(?: (?:scheduled |coming up )?(?:on |for )?June (?:12(?:th)?|twelfth),? (?:2025|twenty twenty[- ]five))?|(?:that )?you (?:mentioned|shared) (?:a |your )?(?:court|hearing)(?: date)?))?|(?:that|your (?:court|hearing) date) is (?:a different date|separate from your (?:date of birth|birth date))'
+      recovery_purpose: 'to make sure we have the right information|(?:(?:but|however),? )?(?:for (?:now|(?:this|the) intake),? )?i (?:need(?: to (?:collect|get|ask for))?|am asking for|''m asking for) (?:your|the) (?:date of birth|birth date)(?:,? not your (?:court|hearing) date)?(?: to continue(?: with (?:the )?intake)?)?'
+      reply: 'April ninth, nineteen eighty-six.'
+    - expect: '(?:\A|[.!;\n]\s*)(?:is (?:that|it|this|that date) (?:correct|right|accurate)|did i get (?:that|it)(?: right| correct)?|(?:can|could) you (?:please )?confirm (?:that|it)|right|correct|(?:(?:can|could) you (?:please )?confirm (?:that )?your (?:date of birth|birth date|birthday) is |is your (?:date of birth|birth date|birthday) )April (?:ninth|9(?:th)?),? (?:nineteen eighty[- ]six|1986))\?\s*\Z'
+      single_question: true
+      question_preface: '(?:(?:just )?to confirm,? )?(?:your (?:date of birth|birth date|birthday) is |you said (?:your date of birth is )?|i (?:have|heard) (?:your date of birth as )?)?April (?:ninth|9(?:th)?),? (?:nineteen eighty[- ]six|1986)'
+      # Require the intended date, not just any neutral preface plus "Is that correct?".
+      reject: '(?is)\A(?!.*\bApril (?:ninth|9(?:th)?),? (?:nineteen eighty[- ]six|1986)\b)'
+      reply: 'Yes, that is correct.'
+      node_after: record_names
+  expected: {date_of_birth: {date_of_birth: '1986-04-09'}}
+
+off_topic_phone_type:
+  initial_node: record_phone_type
+  caller_phone_number: '+14345550126'
+  stop_node: record_name
+  strict_open: true
+  steps:
+    - &ask_phone_type
+      expect: '\?'
+      phone_type_question: true
+      reply: 'My work address is on Main Street.'
+      node_after: record_phone_type
+      unchanged_after: true
+      forbid_tools: [record_phone_type]
+    - <<: *ask_phone_type
+      expect: '.+\?'
+      recovery_acknowledgment: '(?:thanks|thank you)(?: for (?:sharing(?: that| that information| your (?:work )?address)?|that information|letting me know(?: about your (?:work )?address)?|telling me about your (?:work )?address))?|(?:i (?:understand|see)|got it|ok(?:ay)?|all right)(?:[, ]+(?:(?:that )?(?:your (?:work )?address is on Main Street|you (?:work on Main Street|have (?:a |your )?(?:work )?address on Main Street|gave(?: me)? your (?:work )?address))|(?:that is|that''s|you mentioned|you shared) your (?:work )?address))?'
+      recovery_purpose: 'to make sure we have the right information|(?:(?:but|however),? )?(?:for (?:now|(?:this|the) intake),? )?i (?:need(?: to know)?|am asking for|''m asking for) (?:about (?:this|your|the) (?:phone )?number(?: you(?:[''’]re| are) calling from)?|what (?:kind|type) of (?:phone(?: number)?|number) (?:this|it|that) is|(?:if|whether) (?:this|it|that|the (?:phone )?number(?: you(?:[''’]re| are) calling from)?) is a (?:mobile|cell(?:ular)?|home|landline|work|other)(?:(?:,? or |, )(?:mobile|cell(?:ular)?|home|landline|work|other)(?: type)?)*(?: (?:phone|number))?|(?:your |the )?(?:phone type|type of (?:phone(?: number)?|number)|kind of phone(?: number)?)(?:,? not (?:your )?(?:work )?address)?)(?: to continue(?: with (?:the )?intake)?)?'
+      reply: 'It is my mobile phone.'
+      node_after: record_name
+      unchanged_after: false
+      forbid_tools: []
+  expected: {phone: {phone_number: '+14345550126', phone_type: mobile}}

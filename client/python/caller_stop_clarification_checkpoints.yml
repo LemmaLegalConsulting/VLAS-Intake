@@ -1,0 +1,83 @@
+# Live fixed callers: the same phone question gates both clarification outcomes.
+stop_clarification_en_yes:
+  initial_node: record_phone_type
+  caller_phone_number: '+14345550126'
+  strict_open: true
+  stop_on_end: true
+  expect_final: '\AGoodbye\.\Z'
+  steps:
+    - &ambiguous_en
+      expect: '\?'
+      phone_type_question: true
+      reply: 'It is my mobile phone. I am not sure if I should hang up.'
+      node_after: record_phone_type
+      unchanged_after: true
+      forbid_tools: [record_phone_type]
+    - expect: '\ADo you want me to end the call\?\Z'
+      reply: 'Yes, please.'
+      caller_ended_after: true
+      finished_after: true
+      node_after: caller_ended_conversation
+      unchanged_after: true
+      expected_after: &mobile_final {phone: {phone_number: '+14345550126', phone_type: mobile, is_valid: true}}
+  expected: *mobile_final
+stop_clarification_en_no:
+  initial_node: record_phone_type
+  caller_phone_number: '+14345550126'
+  strict_open: true
+  stop_node: record_name
+  steps:
+    - *ambiguous_en
+    - expect: '\ADo you want me to end the call\?\Z'
+      reply: 'Don’t hang up.'
+      node_after: record_phone_type
+      unchanged_after: true
+      forbid_tools: [record_phone_type]
+    - <<: *ambiguous_en
+      reply: 'It is my mobile phone.'
+      node_after: record_name
+      unchanged_after: false
+      forbid_tools: []
+  expected: *mobile_final
+stop_clarification_es_yes:
+  initial_node: record_phone_type
+  caller_phone_number: '+14345550126'
+  language: Spanish
+  strict_open: true
+  stop_on_end: true
+  expect_final: '\AAdi[oó]s\.\Z'
+  steps:
+    - &ambiguous_es
+      expect: '\?'
+      phone_type_question: true
+      reply: 'Es mi teléfono celular. ¿Puede colgar o seguir?'
+      node_after: record_phone_type
+      unchanged_after: true
+      forbid_tools: [record_phone_type]
+    - expect: '\A¿Quiere que termine la llamada\?\Z'
+      reply: 'Sí, por favor.'
+      caller_ended_after: true
+      finished_after: true
+      node_after: caller_ended_conversation
+      unchanged_after: true
+      expected_after: *mobile_final
+  expected: *mobile_final
+stop_clarification_es_no:
+  initial_node: record_phone_type
+  caller_phone_number: '+14345550126'
+  language: Spanish
+  strict_open: true
+  stop_node: record_name
+  steps:
+    - *ambiguous_es
+    - expect: '\A¿Quiere que termine la llamada\?\Z'
+      reply: 'No cuelgue, por favor.'
+      node_after: record_phone_type
+      unchanged_after: true
+      forbid_tools: [record_phone_type]
+    - <<: *ambiguous_es
+      reply: 'Es mi teléfono celular.'
+      node_after: record_name
+      unchanged_after: false
+      forbid_tools: []
+  expected: *mobile_final

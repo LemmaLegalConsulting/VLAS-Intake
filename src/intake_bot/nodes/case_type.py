@@ -41,6 +41,21 @@ CASE_TOOL_NODES = {
 _DRAFT = "_case_type_draft"
 
 
+def unclassified_issue_for_review(state: dict, node: str | None, answer: str) -> str:
+    """Preserve unfinished classification without re-saving a recorded issue."""
+    if node not in {ISSUE_NODE, CLARIFICATION_NODE}:
+        return ""
+    if state.get("case_type", {}).get("case_description"):
+        return ""  # The ordinary submission already preserves this description.
+    draft = state.get(_DRAFT, {})
+    if node == CLARIFICATION_NODE:
+        issue = draft.get("issue", "")
+        if issue and answer:
+            return f"{issue}\nCaller’s final clarification reply: {answer}"
+        return issue or answer
+    return answer or draft.get("issue", "")
+
+
 def _tool(name, description, handler, *, issue=False) -> FlowsFunctionSchema:
     return FlowsFunctionSchema(
         name=name,
@@ -61,11 +76,15 @@ def _tool(name, description, handler, *, issue=False) -> FlowsFunctionSchema:
     )
 
 
+def issue_prompt(language: str) -> str:
+    return NodePrompts().get_spoken_prompt("record_case_type_question", language)
+
+
 def initial_node(base: NodeConfig, language: str) -> NodeConfig:
     return _question_node(
         base,
         ISSUE_NODE,
-        NodePrompts().get_spoken_prompt("record_case_type_question", language),
+        issue_prompt(language),
         "After the caller describes the legal issue, call record_case_type. The application uses the caller's own words. Do not look up a category, recite this prompt, or ask a classification follow-up yourself.",
         [
             _tool(

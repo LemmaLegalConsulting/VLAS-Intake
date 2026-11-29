@@ -124,6 +124,29 @@ async def test_household_review_preserves_caller_turn_instead_of_model_excerpt()
         assert correction in json.dumps(requests[-1]["messages"])
 
 
+@pytest.mark.asyncio
+async def test_final_household_correction_reaches_review_without_publishing_roster():
+    correction = "My sister moved in. She earns $400 weekly."
+    state = caller_only_state()
+    state["income"] = {"monthly_amount": 1000}
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    async with replay_client(
+        spoken("Here is your income summary. Is this correct?"),
+        model_call("review_household", {}, "review"),
+    ) as (api, _):
+        llm._client = api
+        async with TextSession(llm=llm, initial_node=node_record_income()) as session:
+            session.flow_manager.state.update(state)
+            await session.start()
+            turn = await session.send_user_turn(f"{correction} Please hang up.")
+            assert session.finished
+            assert turn.current_node == "caller_ended_conversation"
+            assert turn.state["_llm_household_review"]["correction"] == correction
+            assert turn.state["caller_unconfirmed_answer"]["reply"] == correction
+            assert turn.state["household_members"] == state["household_members"]
+            assert turn.state["income"] == state["income"]
+
+
 async def corrected_household(
     state,
     edits,

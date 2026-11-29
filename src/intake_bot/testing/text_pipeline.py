@@ -40,7 +40,12 @@ from intake_bot.bot import (
     StateContextFlowManager,
     build_context_aggregator,
 )
-from intake_bot.caller_stop import CALLER_ENDED_NODE, CallerStopTurn
+from intake_bot.caller_stop import (
+    CALLER_ENDED_NODE,
+    CallerStopTurn,
+    StopClarificationCompletedFrame,
+    StopClarificationSpeakFrame,
+)
 from intake_bot.nodes.nodes import (
     NodeDependencies,
     caller_ended_conversation,
@@ -226,7 +231,8 @@ class TextOutputAdapter(FrameProcessor):
                     self._announced_text_counts[frame.text] = announced_count - 1
             else:
                 self.outputs.append(frame.text)
-            context_id = str(uuid.uuid4())
+            clarification = isinstance(frame, StopClarificationSpeakFrame)
+            context_id = frame.prompt_context_id if clarification else str(uuid.uuid4())
             await self.push_frame(
                 TTSStartedFrame(
                     context_id=context_id,
@@ -239,7 +245,10 @@ class TextOutputAdapter(FrameProcessor):
             tts_text.append_to_context = frame.append_to_context
             tts_text.context_id = context_id
             await self.push_frame(tts_text, direction)
-            await self.push_frame(TTSStoppedFrame(context_id=context_id), direction)
+            stopped = (
+                StopClarificationCompletedFrame if clarification else TTSStoppedFrame
+            )
+            await self.push_frame(stopped(context_id=context_id), direction)
             if frame.append_to_context:
                 await self.push_frame(LLMAssistantPushAggregationFrame(), direction)
             return
@@ -300,7 +309,7 @@ class TextSession:
         initial_node: NodeConfig | None = None,
         call_id: str = "text-session",
         caller_phone_number: str = "",
-        flush_timeout_secs: float = 5.0,
+        flush_timeout_secs: float = 10.0,
     ):
         self.llm = llm
         self._node_dependencies = node_dependencies
@@ -323,6 +332,8 @@ class TextSession:
             external_turn_stop_timeout_secs=0,
         )
         self.output = TextOutputAdapter()
+        if stop := getattr(self.llm, "caller_stop", None):
+            stop.use_sequential_text(self.context_aggregator.user(), self.output)
         self.pipeline = Pipeline(
             [
                 self.context_aggregator.user(),
@@ -376,6 +387,11 @@ class TextSession:
         @self.context_aggregator.assistant().event_handler("on_assistant_turn_stopped")
         async def _on_assistant_turn_stopped(aggregator, message):
             self._assistant_response.set()
+
+        @self.output.event_handler("on_after_push_frame")
+        async def _on_stop_clarification_played(_output, frame):
+            if isinstance(frame, StopClarificationCompletedFrame):
+                self._assistant_response.set()
 
         @self.llm.event_handler("on_function_calls_started")
         async def _on_function_calls_started(service, function_calls):

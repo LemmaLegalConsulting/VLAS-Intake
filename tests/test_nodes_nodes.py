@@ -29,6 +29,7 @@ from intake_bot.nodes.nodes import (
     node_end_conversation,
     node_record_language,
     node_start,
+    propose_callback_number,
     record_address,
     record_adverse_parties,
     record_assets_cash_accounts,
@@ -50,6 +51,7 @@ from intake_bot.nodes.nodes import (
     record_phone_type,
     record_service_area,
     record_ssn_last_4,
+    resume_language_selection_audio,
     send_general_referral_and_end,
     system_phone_number,
 )
@@ -210,17 +212,26 @@ async def test_system_phone_number_queues_bilingual_language_prompt(
 
 
 @pytest.mark.asyncio
-async def test_initial_language_prompt_uses_tts_completion_events(
+@pytest.mark.parametrize("resuming", [False, True])
+async def test_language_prompt_uses_tts_completion_events(
     flow_manager,
+    resuming,
 ):
     flow_manager._opening_tts_prompts = {}
     frames: asyncio.Queue[OpeningSpeakFrame] = asyncio.Queue()
     flow_manager.worker.queue_frame.side_effect = frames.put_nowait
     action = node_record_language(include_initial_greeting=True)["pre_actions"][0]
 
-    opening = asyncio.create_task(action["handler"](action, flow_manager))
+    opening = asyncio.create_task(
+        resume_language_selection_audio(flow_manager)
+        if resuming
+        else action["handler"](action, flow_manager)
+    )
     try:
-        for voice in ("flux-alexis-en", "flux-alexis-en", "flux-carmen-es"):
+        voices = ["flux-alexis-en", "flux-carmen-es"]
+        if not resuming:
+            voices.insert(0, "flux-alexis-en")
+        for voice in voices:
             frame = await asyncio.wait_for(frames.get(), timeout=1)
             assert frame.voice == voice
             assert not frame.finished.done()
@@ -512,6 +523,9 @@ async def test_record_language_rejects_answers_without_language_name(
 @pytest.mark.asyncio
 async def test_record_phone_number_valid(flow_manager, patch_validator, prompt_loader):
     patch_validator.check_phone_number = AsyncMock(return_value=(True, "+18665345243"))
+    rejected, _ = await record_phone_number(flow_manager, "+18665345243")
+    assert rejected["status"] == Status.ERROR
+    await propose_callback_number(flow_manager, "+18665345243")
     result, next_node = await record_phone_number(flow_manager, "+18665345243")
     assert isinstance(result, dict)
     assert result["status"] == Status.SUCCESS
@@ -3118,6 +3132,7 @@ async def test_name_valid_then_invalid_preserves_state(flow_manager, prompt_load
 async def test_phone_valid_then_invalid_preserves_state(flow_manager, patch_validator):
     """A valid phone number followed by an invalid attempt preserves the valid state."""
     patch_validator.check_phone_number = AsyncMock(return_value=(True, "+18665345243"))
+    await propose_callback_number(flow_manager, "866-534-5243")
     result, _next_node = await record_phone_number(flow_manager, "866-534-5243")
     assert result["status"] == Status.SUCCESS
     assert flow_manager.state["phone"]["phone_number"] == "+18665345243"

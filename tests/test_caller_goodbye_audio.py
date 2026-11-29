@@ -4,7 +4,9 @@ import asyncio
 
 import pytest
 from pipecat.frames.frames import (
+    InputAudioRawFrame,
     InterruptionFrame,
+    ProposedUserStartedSpeakingFrame,
     TranscriptionFrame,
     TTSAudioRawFrame,
     TTSSpeakFrame,
@@ -25,9 +27,190 @@ from intake_bot.bot import (
     StateContextFlowManager,
     build_context_aggregator,
 )
+from intake_bot.caller_stop import StopClarificationSpeakFrame
 from intake_bot.nodes.nodes import node_record_phone_type
+from intake_bot.testing.text_pipeline import ScriptedLLMResponse, ScriptedLLMService
 from tests.fixtures.tool_stream import replay_client
 from tests.test_all_llm_income_transitions import spoken
+from tests.test_flux_tts import FakeFluxTTS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("delivery", "language", "second_reply"),
+    [
+        ("interrupted", "English", "Yes."),
+        ("late_stt", "English", "No."),
+        ("partial", "Spanish", None),
+    ],
+)
+async def test_audio_clarification_requires_explicit_stop_regardless_of_delivery(
+    delivery, language, second_reply
+):
+    spanish = language == "Spanish"
+    ready = asyncio.Event()
+    opening_finished = asyncio.Event()
+    first_prompt_chunk_sent = asyncio.Event()
+    second_chunk_blocked = asyncio.Event()
+    prompt_interrupted = asyncio.Event()
+    release_chunk = asyncio.Event()
+    first_prompt_stopped = asyncio.Event()
+    retry_stopped = asyncio.Event()
+    intake_resumed = asyncio.Event()
+    input_arrived = asyncio.Event()
+    rejected_audio = asyncio.Event()
+    prompt = (
+        'Para terminar la llamada, diga "Cuelgue, por favor". Para continuar, diga "No".'
+        if spanish
+        else 'To end the call, say "Please hang up." To keep going, say "No."'
+    )
+    question = "¿Es un número celular?" if spanish else "Is this a mobile phone?"
+    yes = "Sí." if spanish else "Yes."
+    rate = 8000
+
+    class OfflineFlux(FakeFluxTTS):
+        async def _handle_tts_speak(self, frame):
+            if isinstance(frame, StopClarificationSpeakFrame):
+                output.prompt_seq += 1
+                assert frame.text == prompt
+            output.scripted_text = frame.text
+            await super()._handle_tts_speak(frame)
+
+        async def _transport_send_json(self, message):
+            if message["type"] == "Flush":
+                await self._handle_audio(b"\xff\x7f" * 1920)
+                await self._handle_message({"type": "SpeechMetadata"})
+            else:
+                await super()._transport_send_json(message)
+
+    class PausedOutput(BaseOutputTransport):
+        prompt_seq = 0
+        scripted_text = ""
+
+        async def start(self, frame):
+            await super().start(frame)
+            await self.set_transport_ready(frame)
+
+        async def write_audio_frame(self, frame):
+            if self.prompt_seq == 1 and not first_prompt_chunk_sent.is_set():
+                first_prompt_chunk_sent.set()
+            elif self.prompt_seq == 1:
+                if delivery == "partial":
+                    rejected_audio.set()
+                    return False
+                second_chunk_blocked.set()
+                await release_chunk.wait()
+            return True
+
+    tts = OfflineFlux()
+    output = PausedOutput(
+        TransportParams(
+            audio_out_enabled=True, audio_out_sample_rate=rate, audio_out_10ms_chunks=2
+        )
+    )
+    llm = ScriptedLLMService([ScriptedLLMResponse(text=question)])
+    context = build_context_aggregator(
+        user_idle_timeout_secs=0, external_turn_stop_timeout_secs=0
+    )
+    worker = PipelineWorker(
+        Pipeline([context.user(), llm, tts, output, context.assistant()]),
+        params=PipelineParams(audio_out_sample_rate=rate),
+        cancel_on_idle_timeout=False,
+    )
+    flow = StateContextFlowManager(worker=worker, llm=llm, context_aggregator=context)
+
+    @worker.event_handler("on_pipeline_started")
+    async def started(_worker, _frame):
+        ready.set()
+
+    @output.event_handler("on_before_push_frame")
+    async def track_output(_processor, frame):
+        if isinstance(frame, TTSStoppedFrame):
+            if output.prompt_seq == 0:
+                opening_finished.set()
+            elif output.scripted_text == prompt and output.prompt_seq == 1:
+                first_prompt_stopped.set()
+            elif output.scripted_text == prompt and output.prompt_seq == 2:
+                retry_stopped.set()
+            elif output.prompt_seq == 2 and output.scripted_text == question:
+                intake_resumed.set()
+
+    @context.user().event_handler("on_before_process_frame")
+    async def track_input(_processor, frame):
+        if isinstance(frame, InputAudioRawFrame):
+            input_arrived.set()
+
+    @output.event_handler("on_after_process_frame")
+    async def mark_prompt_interruption(_processor, frame):
+        if isinstance(frame, InterruptionFrame) and output.prompt_seq == 1:
+            prompt_interrupted.set()
+
+    async def say(text):
+        await worker.queue_frames(
+            [
+                ProposedUserStartedSpeakingFrame(),
+                TranscriptionFrame(
+                    text=text, user_id="test", timestamp="", finalized=True
+                ),
+                UserStoppedSpeakingFrame(),
+            ]
+        )
+
+    runner = WorkerRunner(handle_sigint=False, handle_sigterm=False)
+    await runner.add_workers(worker)
+    task = asyncio.create_task(runner.run())
+    try:
+        async with asyncio.timeout(5):
+            await ready.wait()
+            flow.state["language"] = {"language": language}
+            await flow.initialize(node_record_phone_type())
+            await opening_finished.wait()
+            before = dict(flow.state)
+            await say(
+                "Tal vez debería colgar." if spanish else "Maybe I should hang up."
+            )
+            await first_prompt_chunk_sent.wait()
+            if delivery == "interrupted":
+                await second_chunk_blocked.wait()
+                assert not first_prompt_stopped.is_set()
+                await say(yes)
+                await prompt_interrupted.wait()
+                release_chunk.set()
+            elif delivery == "late_stt":
+                await second_chunk_blocked.wait()
+                # Physical input precedes output drain; the STT notification
+                # and transcript arrive only after the stop marker.
+                await worker.queue_frame(InputAudioRawFrame(b"\x01\x00" * 160, rate, 1))
+                await input_arrived.wait()
+                assert not first_prompt_stopped.is_set()
+                release_chunk.set()
+                await first_prompt_stopped.wait()
+                await say(yes)
+            else:
+                await rejected_audio.wait()
+                await first_prompt_stopped.wait()
+                await say(yes)
+            await retry_stopped.wait()
+            assert not llm.caller_stop.ending
+            assert flow.current_node == "record_phone_type"
+            assert flow.state == before
+            if second_reply is not None:
+                # A decline (or another bare yes after a fully drained replay)
+                # returns to intake instead of re-asking forever.
+                await say(second_reply)
+                await intake_resumed.wait()
+                assert not llm.caller_stop.ending
+                assert flow.state == before
+            await say("Cuelgue, por favor." if spanish else "Please hang up.")
+            await asyncio.shield(task)
+            assert llm.caller_stop.ending
+            assert flow.current_node == "caller_ended_conversation"
+            assert len(llm.calls) == 1
+    finally:
+        release_chunk.set()
+        if not task.done():
+            await runner.cancel(reason="audio regression cleanup")
+            await asyncio.wait_for(task, 3)
 
 
 @pytest.mark.asyncio
@@ -166,3 +349,74 @@ async def test_caller_goodbye_audio_drains_before_end_even_if_interrupted():
         ("end", False),
     ]
     assert flow.state["intake_end_reason"] == "caller_ended"
+
+
+@pytest.mark.asyncio
+async def test_language_resume_task_remains_tracked_through_interrupt_and_teardown(
+    monkeypatch,
+):
+    from intake_bot import bot as bot_module
+
+    started = asyncio.Event()
+    unwound = asyncio.Event()
+
+    async def blocked_resume(_flow):
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            unwound.set()
+
+    monkeypatch.setattr(bot_module, "resume_language_selection_audio", blocked_resume)
+
+    flow = bot_module.StateContextFlowManager.__new__(
+        bot_module.StateContextFlowManager
+    )
+    flow._language_resume_tasks = set()
+    flow._opening_tts_prompts = {}
+    flow._current_node = "record_language"
+    flow._state = {}
+
+    assert await flow._resume_scripted_intake_prompt() is True
+    await asyncio.wait_for(started.wait(), timeout=2)
+    assert len(flow._language_resume_tasks) == 1
+
+    # Interrupting opening TTS cancels the task without dropping its reference
+    # so teardown can still await full cancellation unwind.
+    flow._interrupt_opening_tts()
+    pending = tuple(flow._language_resume_tasks)
+    assert len(pending) == 1
+    assert pending[0].cancelling() > 0 or pending[0].cancelled()
+
+    await asyncio.gather(*pending, return_exceptions=True)
+    assert unwound.is_set()
+    assert flow._language_resume_tasks == set()
+
+
+@pytest.mark.asyncio
+async def test_language_resume_task_done_callback_retrieves_unexpected_exception(
+    monkeypatch,
+):
+    from intake_bot import bot as bot_module
+
+    async def failing_resume(_flow):
+        raise RuntimeError("tts queue closed")
+
+    monkeypatch.setattr(bot_module, "resume_language_selection_audio", failing_resume)
+
+    flow = bot_module.StateContextFlowManager.__new__(
+        bot_module.StateContextFlowManager
+    )
+    flow._language_resume_tasks = set()
+    flow._opening_tts_prompts = {}
+    flow._current_node = "record_language"
+    flow._state = {}
+
+    assert await flow._resume_scripted_intake_prompt() is True
+    pending = tuple(flow._language_resume_tasks)
+    assert len(pending) == 1
+    results = await asyncio.gather(*pending, return_exceptions=True)
+    assert isinstance(results[0], RuntimeError)
+    # Give done callback a tick to discard the completed task cleanly.
+    await asyncio.sleep(0)
+    assert flow._language_resume_tasks == set()

@@ -337,7 +337,13 @@ class CallerName(BaseModel):
     @field_validator("first", "middle", "last", "suffix", mode="before")
     @classmethod
     def normalize_names(cls, v):
-        return normalize_to_ascii(v)
+        if not isinstance(v, str):
+            return v
+        # Keep ñ distinct from n, including when the tilde is decomposed.
+        return "".join(
+            char if char in "ñÑ" else normalize_to_ascii(char) or ""
+            for char in unicodedata.normalize("NFC", v)
+        )
 
     @field_validator("first", "last", mode="before")
     @classmethod

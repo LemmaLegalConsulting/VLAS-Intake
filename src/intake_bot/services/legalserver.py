@@ -767,9 +767,9 @@ async def _post_fallback_note(
     deadline: float,
     cache: _ChildCollectionCache | None = None,
 ) -> bool:
-    if not unresolved_content:
-        return False
     body = "\n\n".join(unresolved_content)
+    if not body.strip():
+        return False
     payload = NotePayload(
         subject="Unsaved intake sections",
         body=body,
@@ -1025,10 +1025,14 @@ def _intake_review_text(state: dict[str, Any]) -> str:
         lines.append(
             "Caller asked to end the call. Intake incomplete. No callback requested."
         )
-        if answer := state.get("caller_unconfirmed_answer"):
-            lines.append(
-                f"Unverified caller reply ({answer['step']}): {answer['reply']}"
-            )
+        if (
+            (answer := state.get("caller_unconfirmed_answer"))
+            and answer["step"] != "record_ssn_last_4"
+            and (reply := answer["reply"])
+        ):
+            lines.append(f"Unverified caller reply ({answer['step']}): {reply}")
+        if issue := state.get("caller_unclassified_issue"):
+            lines.append(f"Unclassified legal issue for review: {issue}")
         if isinstance(benefits := state.get("assets_benefits_answer"), bool):
             lines.append(
                 f"Caller reported receiving the benefit(s) asked about: {'yes' if benefits else 'no'}."
@@ -1057,11 +1061,9 @@ def _intake_review_text(state: dict[str, Any]) -> str:
         if case_type.get("clarification_question") and case_type.get(
             "clarification_answer"
         ):
-            lines.extend(
-                [
-                    f"Question asked: {case_type['clarification_question']}",
-                    f"Caller answer: {case_type['clarification_answer']}",
-                ]
+            lines.append(
+                f"Question asked: {case_type['clarification_question']}\n"
+                f"Caller answer: {case_type['clarification_answer']}"
             )
     return "\n".join(lines)
 
@@ -1075,7 +1077,7 @@ async def _save_case_description_note(
 ) -> RecordResult:
     if not isinstance(case_type_data, dict):
         return RecordResult(OperationKind.CASE_DESCRIPTION, OperationOutcome.SKIPPED)
-    case_description = case_type_data.get("case_description")
+    case_description = str(case_type_data.get("case_description") or "")
     if not case_description:
         return RecordResult(OperationKind.CASE_DESCRIPTION, OperationOutcome.SKIPPED)
     try:
@@ -1088,7 +1090,7 @@ async def _save_case_description_note(
         return RecordResult(
             OperationKind.CASE_DESCRIPTION,
             OperationOutcome.FAILED,
-            _fallback_content=str(case_description),
+            _fallback_content=case_description,
         )
     return await _save_note(
         session,
@@ -1097,7 +1099,7 @@ async def _save_case_description_note(
         payload,
         OperationKind.CASE_DESCRIPTION,
         "case description",
-        str(case_description),
+        case_description,
         cache,
         ("subject", "note_type", "active"),
         update_on_conflict=True,
@@ -1441,18 +1443,20 @@ def _build_matter_payload(state: dict[str, Any]) -> dict[str, Any] | None:
 
     primary_name = names_list[0]
 
-    payload = {**primary_name}
+    # Name records cannot supply arbitrary matter fields. In particular,
+    # only the verified SSN tool's state may populate `ssn`.
+    payload: dict[str, Any] = {
+        field: value
+        for field in ("first", "middle", "last", "suffix")
+        if isinstance(value := primary_name.get(field), str)
+    }
 
     call_id = state.get("call_id")
     if call_id:
         payload["external_id"] = call_id
 
     if primary_name.get("type") == "Legal Name":
-        custom_fields = payload.get("custom_fields")
-        if not isinstance(custom_fields, dict):
-            custom_fields = {}
-        custom_fields.setdefault("is_this_the_client_s_legal_name__1065", True)
-        payload["custom_fields"] = custom_fields
+        payload["custom_fields"] = {"is_this_the_client_s_legal_name__1065": True}
 
     if isinstance(state.get("phone"), dict):
         phone_number = state["phone"].get("phone_number")
@@ -1492,7 +1496,9 @@ def _build_matter_payload(state: dict[str, Any]) -> dict[str, Any] | None:
         payload["citizenship"] = state["citizenship"].get("is_citizen")
 
     if isinstance(state.get("ssn_last_4"), dict):
-        payload["ssn"] = state["ssn_last_4"].get("ssn_last_4")
+        digits = state["ssn_last_4"].get("ssn_last_4")
+        if isinstance(digits, str) and re.fullmatch(r"[0-9]{4}", digits):
+            payload["ssn"] = digits
 
     if isinstance(state.get("date_of_birth"), dict):
         payload["date_of_birth"] = state["date_of_birth"].get("date_of_birth")
@@ -1500,15 +1506,14 @@ def _build_matter_payload(state: dict[str, Any]) -> dict[str, Any] | None:
     raw_address = state.get("address") or {}
     address = raw_address.get("address") if isinstance(raw_address, dict) else {}
     if isinstance(address, dict):
-        street = address.get("street")
-        if street:
-            payload["home_street"] = street
-        street_2 = address.get("street_2")
-        if street_2:
-            payload["home_apt_num"] = street_2
-        city = address.get("city")
-        if city:
-            payload["home_city"] = city
+        for source, target in (
+            ("street", "home_street"),
+            ("street_2", "home_apt_num"),
+            ("city", "home_city"),
+        ):
+            value = address.get(source)
+            if isinstance(value, str) and value:
+                payload[target] = value
         state_abbr = address.get("state")
         if state_abbr:
             payload["home_state"] = state_abbr

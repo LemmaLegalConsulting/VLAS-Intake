@@ -329,7 +329,6 @@ def _roster(state: dict[str, Any]) -> list[dict[str, Any]]:
         {
             "member_id": p.id,
             "name": confirmed_names.get(p.id, p.income_key),
-            **({"name_status": p.name_status} if p.name_status is not None else {}),
             "is_caller": p.is_caller,
             "relationship": p.relationship,
         }
@@ -426,7 +425,7 @@ def _income_step(state: dict[str, Any]):
             "income_status": {
                 "type": "string",
                 "enum": ["unknown", "declined"],
-                "description": "A refusal to share a known amount ('prefiero no dar la cantidad') requires declined alongside the reported source. Without a source, unknown or declined applies to this member's finances as a whole. Never infer it from name_status.",
+                "description": "A refusal to share a known amount ('prefiero no dar la cantidad') requires declined alongside the reported source. Without a source, unknown or declined applies to this member's finances as a whole. Never infer financial refusal from refusal to give a name.",
             },
         },
         ["member_id"],
@@ -495,8 +494,8 @@ def _income_step(state: dict[str, Any]):
     instruction = (
         "Continue the income interview using the draft and confirmed roster. Do not ask about household membership. "
         "Unnamed household members still count and need income coverage. Their name field is a financial-listing label, not a personal name; refer to their relationship and never speak internal IDs. "
-        "Do not request or invent a declined name. Name status alone does not imply any financial status. Check the caller's actual statements about this person's finances before asking a question. "
         f"Current person: {json.dumps(current)}. Use 'you' for the caller, not their name. "
+        "Check only actual financial statements about this person. If they declined a name but have not answered about this person's finances, ask about that person's income or benefits next. Do not report their finances as declined, finish their coverage, or summarize yet. Never ask for a declined name again. "
         "This is the same income interview, not a new question boundary. Reuse income facts the caller already gave for the current person in any earlier turn. "
         "If they give alternative amounts for one source without choosing one, ask which amount is correct and wait; do not record either value yet. "
         "A clear self-correction is different: use the corrected value. Once source, amount and frequency are clear, record those facts without asking again. "
@@ -620,6 +619,35 @@ def _clear_unprovided_income(
     return True
 
 
+def _zero_for_unavailable_source_error(
+    draft: dict[str, Any],
+    member_id: str,
+    category: str,
+    label: str | None,
+    amount: object,
+) -> tuple[dict[str, Any], None] | None:
+    if isinstance(amount, bool) or str(amount).strip() not in {"0", "0.0"}:
+        return None
+    known_entry = any(
+        matches_source(e, member_id, category, label) for e in draft["entries"]
+    )
+    unknown_source = any(
+        matches_source(item, member_id, category, label, category_key="source")
+        for item in draft.get("unknown_sources", [])
+    )
+    if not unknown_source or known_entry:
+        return None
+    removal_hint = (
+        "or remove_income_entry if the source is no longer received."
+        if draft.get("phase") == "correction"
+        else "or confirm_income_summary(confirmed=false) to correct or remove it."
+    )
+    return _error(
+        f"Do not use amount 0 to update an unknown or declined source. Call record_unknown_income with this source and income_status to change unknown/declined, {removal_hint}",
+        code="zero_amount_for_unavailable_source",
+    )
+
+
 async def _record_income_entry(args: dict[str, Any], flow: FlowManager):
     member_id, category = args.get("member_id"), args.get("category")
     if not isinstance(member_id, str) or not _member_exists(flow, member_id):
@@ -643,6 +671,10 @@ async def _record_income_entry(args: dict[str, Any], flow: FlowManager):
         label = source_label(draft, member_id, category, args)
     except ValueError as exc:
         return _error(str(exc), code="ambiguous_income_source")
+    if zero_error := _zero_for_unavailable_source_error(
+        draft, member_id, category, label, detail.amount
+    ):
+        return zero_error
     # One source amount never resolves a different job or a whole-member refusal.
     _clear_unprovided_income(draft, member_id, category, label)
     record_source(draft, member_id, category, label, detail.amount, detail.period.value)
@@ -670,6 +702,10 @@ async def _correct_income_entry(args: dict[str, Any], flow: FlowManager):
             "There is no such existing income source to correct. Use the exact member_id and category in income_draft.",
             code="unknown_income_entry",
         )
+    if zero_error := _zero_for_unavailable_source_error(
+        draft, member_id, category, label, args.get("amount")
+    ):
+        return zero_error
     return await _record_income_entry(args, flow)
 
 

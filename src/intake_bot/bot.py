@@ -6,7 +6,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
 import aiofiles
@@ -84,19 +84,29 @@ from intake_bot.all_llm_response import (
     parse_json_tool_markup,
     validated_response_stream,
 )
-from intake_bot.caller_stop import MODEL_ENDING_TOOLS, CallerStopTurn, final_answer_call
+from intake_bot.caller_stop import (
+    MODEL_ENDING_TOOLS,
+    CallerStopTurn,
+    StopClarificationSpeakFrame,
+    final_answer_call,
+)
 from intake_bot.models.legalserver import LegalServerOverall
 from intake_bot.nodes import case_type
 from intake_bot.nodes.nodes import (
     NodeDependencies,
     caller_ended_conversation,
     end_conversation,
+    language_selection_resume_frames,
     node_start,
+    pending_service_area_candidates,
+    resume_language_selection_audio,
     sms_service,
 )
 from intake_bot.nodes.readback import (
     READBACK_TOOLS,
     final_answer_error,
+    final_service_area_location,
+    pending_callback_confirmed,
     readback_error,
 )
 from intake_bot.nodes.utils import save_state_to_json
@@ -105,7 +115,11 @@ from intake_bot.nodes.validator import IntakeValidator
 # PIPECAT_TOOL_STREAM_WORKAROUND TODO(remove): see the module's deletion checklist.
 from intake_bot.pipecat_tool_stream_workaround import UnsupportedToolStreamError
 from intake_bot.services.flux_stt import FLUX_MULTILINGUAL_MODEL, IntakeFluxSTTService
-from intake_bot.services.flux_tts import IntakeFluxTTSService, OpeningSpeakFrame
+from intake_bot.services.flux_tts import (
+    IntakeFluxTTSService,
+    OpeningSpeakFrame,
+    VoiceSpeakFrame,
+)
 from intake_bot.services.gemma_classifier import (
     GemmaCaseClassifier,
     OpenAIClassifierChat,
@@ -147,6 +161,14 @@ def _is_task_message(content: str) -> bool:
     """Return whether a user-role message is flow instructions, not caller text."""
     stripped = content.lstrip()
     return stripped.startswith("[Instructions]") or "[User Prompt]" in stripped
+
+
+def _caller_text_argument(tool: str) -> str | None:
+    if tool == "review_household":
+        return "correction"
+    if tool in case_type.CASE_TOOL_NODES:
+        return "caller_text"
+    return None
 
 
 def schedule_flow_initialization(
@@ -210,17 +232,39 @@ class StateContextFlowManager(FlowManager):
     _node_dependencies: Any = None
     _opening_tts_prompts: dict[str, asyncio.Future[bool]] | None = None
 
+    def _track_language_resume_task(self, task: asyncio.Task[None]) -> None:
+        self._language_resume_tasks.add(task)
+
+        def _done(completed: asyncio.Task[None]) -> None:
+            self._language_resume_tasks.discard(completed)
+            if not completed.cancelled() and (exc := completed.exception()) is not None:
+                logger.error("Language selection audio resume failed: {}", exc)
+
+        task.add_done_callback(_done)
+
     def _interrupt_opening_tts(self) -> None:
+        for task in tuple(self._language_resume_tasks):
+            if not task.done():
+                task.cancel()
         for finished in (self._opening_tts_prompts or {}).values():
             if not finished.done():
                 finished.set_result(False)
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
+        self._language_resume_tasks: set[asyncio.Task[None]] = set()
         self._active_answer_handlers: dict[str, Any] = {}
         self._last_rejected_ending_source: object = None
-        if stop := getattr(self._llm, "caller_stop", None):
+        stop: CallerStopTurn | None = getattr(self._llm, "caller_stop", None)
+        if stop is not None:
             stop.settle = self._settle_caller_stop
+            stop.try_final_answer = self._try_record_final_answer
+            stop.speak = self._speak_stop_frame
+            stop.resume_scripted_prompt = self._resume_scripted_intake_prompt
+            stop.is_spanish = lambda: (
+                self.state.get("language", {}).get("language", "English").lower()
+                == "spanish"
+            )
 
         @self.event_handler("on_node_entered")
         async def record_entered_step(
@@ -248,8 +292,8 @@ class StateContextFlowManager(FlowManager):
     async def _create_transition_func(self, name, handler):
         self._active_answer_handlers[name] = handler
         transition = await super()._create_transition_func(name, handler)
-        household_review = name == "review_household"
-        if household_review or name in case_type.CASE_TOOL_NODES:
+        if text_arg := _caller_text_argument(name):
+            household_review = name == "review_household"
             original_transition = transition
             source_attr = (
                 "_last_household_review_source"
@@ -261,7 +305,6 @@ class StateContextFlowManager(FlowManager):
                 if household_review
                 else case_type.CASE_TOOL_NODES[name]
             )
-            text_arg = "correction" if household_review else "caller_text"
 
             async def with_caller_text(params: FunctionCallParams) -> None:
                 # Never trust a tool argument to supply the transcript. Each new
@@ -352,7 +395,22 @@ class StateContextFlowManager(FlowManager):
                     properties=FunctionCallResultProperties(run_llm=False),
                 )
                 return
-            if name in READBACK_TOOLS and (
+            if name == "record_ssn_last_4" and self.current_node != name:
+                await grouped_result(
+                    {"status": "ignored"},
+                    properties=FunctionCallResultProperties(run_llm=False),
+                )
+                return
+            if name == "record_phone_number":
+                if not pending_callback_confirmed(messages, self.state):
+                    await grouped_result(
+                        {
+                            "status": "error",
+                            "error": "Nothing saved. Propose the complete callback number and wait for confirmation.",
+                        }
+                    )
+                    return
+            elif (name in READBACK_TOOLS or name == "record_name") and (
                 error := readback_error(name, params.arguments, messages)
             ):
                 await grouped_result({"status": "error", "error": error})
@@ -361,28 +419,135 @@ class StateContextFlowManager(FlowManager):
 
         return grouped_transition
 
+    async def _apply_final_answer(
+        self,
+        context: LLMContext,
+        answer: str,
+        proposals: Sequence[FunctionCallFromLLM],
+        *,
+        from_clarification: bool = False,
+    ) -> tuple[Literal["none", "saved", "rejected", "failed"], str | None]:
+        proposal = final_answer_call(context, proposals)
+        if proposal is None:
+            return "none", None
+        name = proposal.function_name
+        case_tool = name in case_type.CASE_TOOL_NODES
+        replacement_field = None
+        if from_clarification:
+            if name in {case_type.ANSWER_TOOL, case_type.CORRECTION_TOOL}:
+                # A code derived from the prior issue cannot prove this reply
+                # answered its question. Nor does a code prove replacement intent.
+                return "rejected", name
+            # Only these paths independently check the actual transcript (or
+            # classify its verbatim legal facts) and commit a verified result.
+            # Refusals, model-supplied flags, and draft-only tools are not proof.
+            replacement_field = (
+                "case_type"
+                if case_tool
+                else {
+                    "record_phone_type": "phone",
+                    "record_assets_receives_benefits": "assets_benefits_answer",
+                    "record_service_area": "service_area",
+                }.get(name)
+            )
+            if replacement_field is None:
+                return "rejected", name
+        arguments = dict(proposal.arguments)
+        if text_arg := _caller_text_argument(name):
+            arguments[text_arg] = answer
+        if from_clarification and case_tool:
+            # Do not let an excerpt omit the qualifying words in a correction.
+            arguments.pop("case_description", None)
+        handler = self._active_answer_handlers.get(name)
+        messages = context.get_messages()
+        if name == "record_service_area":
+            location = final_service_area_location(
+                arguments.get("location"),
+                answer,
+                messages,
+                pending_service_area_candidates(self),
+            )
+            if location is None:
+                handler = None
+            else:
+                arguments["location"] = location
+        if name == "record_phone_number":
+            if not handler or not pending_callback_confirmed(messages, self.state):
+                return "rejected", name
+        elif handler is None or final_answer_error(
+            name, arguments, messages, answer, from_clarification=from_clarification
+        ):
+            return "rejected", name
+        status = await self._record_final_answer(
+            handler,
+            arguments,
+            retain_income=name == "review_household",
+            case_tool=case_tool,
+            case_correction=name == case_type.CORRECTION_TOOL,
+            replacement_field=replacement_field,
+        )
+        return status, name
+
+    async def _try_record_final_answer(
+        self,
+        context: LLMContext,
+        answer: str,
+        proposals: Sequence[FunctionCallFromLLM],
+        from_clarification: bool,
+    ) -> bool:
+        status, _ = await self._apply_final_answer(
+            context, answer, proposals, from_clarification=from_clarification
+        )
+        return status == "saved"
+
     async def _settle_caller_stop(
         self, context: LLMContext, answer: str, proposals: Sequence[FunctionCallFromLLM]
     ) -> None:
         step = self.current_node
-        proposal = final_answer_call(context, proposals)
-        saved = False
-        if proposal is not None:
-            name = proposal.function_name
-            arguments = dict(proposal.arguments)
-            if name in case_type.CASE_TOOL_NODES:
-                arguments["caller_text"] = answer
-            handler = self._active_answer_handlers.get(name)
-            if handler is not None and not final_answer_error(
-                name, arguments, context.get_messages(), answer
-            ):
-                saved = await self._record_final_answer(handler, arguments)
+        stop = getattr(self._llm, "caller_stop", None)
+        from_clarification = bool(stop and stop.last_answer_from_clarification)
+        inference_failed = bool(stop and stop.last_inference_failed)
+        status, name = await self._apply_final_answer(
+            context, answer, proposals, from_clarification=from_clarification
+        )
+        saved = status == "saved"
+        failed = inference_failed or status == "failed"
+        review_node = (
+            case_type.ISSUE_NODE
+            if saved and name == case_type.CORRECTION_TOOL
+            else step
+        )
+        issue = case_type.unclassified_issue_for_review(
+            self.state, review_node, "" if from_clarification or failed else answer
+        )
+        if issue and not (failed and issue.strip() == answer.strip()):
+            self.state["caller_unclassified_issue"] = issue
         if (
-            not saved
-            and answer
-            and step in {"record_name", "record_phone_number", "record_date_of_birth"}
+            answer
+            and step != "record_ssn_last_4"
+            and not from_clarification
+            and (
+                (
+                    not saved
+                    and (
+                        failed
+                        or step
+                        in {
+                            "record_name",
+                            "record_phone_number",
+                            "record_date_of_birth",
+                            "record_address",
+                            "record_service_area",
+                        }
+                    )
+                )
+                or (saved and name == "review_household")
+            )
         ):
-            self.state["caller_unconfirmed_answer"] = {"step": step, "reply": answer}
+            self.state["caller_unconfirmed_answer"] = {
+                "step": step,
+                "reply": answer,
+            }
         self._pending_transition = None
         _, goodbye = await caller_ended_conversation(self)
         if goodbye is not None:
@@ -393,12 +558,26 @@ class StateContextFlowManager(FlowManager):
             (spoken,) = goodbye.pop("pre_actions")
             goodbye.pop("post_actions")
             await self.set_node_from_config(goodbye)
-            farewell = TTSSpeakFrame(spoken["text"])
+            voice = self.state.get("tts_voice")
+            farewell = (
+                VoiceSpeakFrame(text=spoken["text"], voice=voice)
+                if self._opening_tts_prompts is not None and isinstance(voice, str)
+                else TTSSpeakFrame(spoken["text"])
+            )
             # Pipecat carries this protection into the utterance's audio frames.
             farewell.interruptible = False
             await self.worker.queue_frames([farewell, EndFrame()])
 
-    async def _record_final_answer(self, handler, arguments: dict[str, Any]) -> bool:
+    async def _record_final_answer(
+        self,
+        handler,
+        arguments: dict[str, Any],
+        *,
+        retain_income: bool = False,
+        case_tool: bool = False,
+        case_correction: bool = False,
+        replacement_field: str | None = None,
+    ) -> Literal["saved", "rejected", "failed"]:
         # Late work has no live state or result callback to mutate. Commit only
         # a settled handler's validated state, never its proposed transition.
         before = copy.deepcopy(self.state)
@@ -406,7 +585,7 @@ class StateContextFlowManager(FlowManager):
             copy.deepcopy(before), self.current_node, self._node_dependencies
         )
 
-        async def record() -> bool:
+        async def record() -> Literal["saved", "rejected", "failed"]:
             flow = cast(FlowManager, draft)
             response = (
                 await handler.invoke(arguments, flow)
@@ -414,15 +593,57 @@ class StateContextFlowManager(FlowManager):
                 else await handler(arguments, flow)
             )
             result = response[0] if isinstance(response, tuple) else response
-            return not isinstance(result, dict) or result.get("status") not in {
-                "error",
-                "ignored",
-            }
+            status = result.get("status") if isinstance(result, dict) else None
+            if status in {"error", "ignored"}:
+                return "rejected"
+            saved_case = draft.state.get("case_type", {}) if case_tool else {}
+            if (
+                status == "success"
+                and saved_case.get("review_reason") == "classifier_unavailable"
+            ):
+                return "failed"
+            if (
+                case_correction
+                and before.get("case_type", {}).get("legal_problem_code")
+                and (
+                    saved_case.get("requires_review")
+                    or not saved_case.get("legal_problem_code")
+                )
+            ):
+                return "rejected"
+            if replacement_field == "assets_benefits_answer":
+                # A verified “no” takes the next assets step and commits the
+                # answer, but does not yet return an assets summary result.
+                if (
+                    draft.state.get(replacement_field)
+                    is not arguments["receives_benefits"]
+                ):
+                    return "rejected"
+            elif replacement_field is not None:
+                if status != "success" or replacement_field not in draft.state:
+                    return "rejected"
+                if replacement_field == "service_area" and not (
+                    draft.state["service_area"].get("outcome")
+                    in {"exact_match", "unserved"}
+                    and draft.state["service_area"].get("location")
+                ):
+                    return "rejected"
+                if case_tool and not (
+                    saved_case.get("is_eligible") is True
+                    and saved_case.get("legal_problem_code")
+                ):
+                    return "rejected"
+            return "saved"
 
-        if not await caller_stop.bounded_final_answer(
+        outcome = await caller_stop.bounded_final_answer(
             record(), caller_stop.FINAL_ANSWER_HANDLER_SECONDS, "handler"
-        ):
-            return False
+        )
+        if outcome != "saved":
+            return outcome or "failed"
+        if retain_income and "income" in before:
+            # The correction is unverified and no revised roster will be
+            # confirmed. Keep earlier income with the existing roster.
+            draft.state["income"] = before["income"]
         changed = {
             key
             for key in before.keys() | draft.state.keys()
@@ -437,13 +658,40 @@ class StateContextFlowManager(FlowManager):
             and key not in self.state
             for key in changed
         ):
-            return False
+            return "rejected"
         for key in changed:
             if key in draft.state:
                 self.state[key] = copy.deepcopy(draft.state[key])
             else:
                 self.state.pop(key, None)
-        return True
+        return "saved"
+
+    async def _speak_stop_frame(self, frame: TTSSpeakFrame) -> None:
+        if (
+            isinstance(frame, StopClarificationSpeakFrame)
+            and self._transcript_handler is not None
+        ):
+            await self._transcript_handler.save_assistant_tts(frame.text)
+        await self._llm.push_frame(frame)
+
+    async def _resume_scripted_intake_prompt(self) -> bool:
+        if self.current_node == "record_language" and not self.state.get("language"):
+            if self._opening_tts_prompts is None:
+                for frame in language_selection_resume_frames(self):
+                    await self._llm.push_frame(frame)
+            else:
+                # Audio completion is downstream of this LLM turn. Return first;
+                # switching voices before the first completion closes its socket.
+                self._interrupt_opening_tts()
+                self._track_language_resume_task(
+                    asyncio.create_task(resume_language_selection_audio(self))
+                )
+            return True
+        if self.current_node == case_type.ISSUE_NODE:
+            language = self.state.get("language", {}).get("language", "English")
+            await self._llm.push_frame(TTSSpeakFrame(case_type.issue_prompt(language)))
+            return True
+        return False
 
     async def _set_node(
         self, node_id: str, node_config: NodeConfig, *, via: str | None = None
@@ -1000,6 +1248,10 @@ class AllLLMService(OpenAILLMService):
                     break
                 if isinstance(error, OpenAIAPIError) and attempt == 0:
                     await asyncio.sleep(0.05)
+        if self.caller_stop.ending:
+            # Settlement must distinguish a failed inference from a successful
+            # attempt that decided not to propose a write.
+            raise RuntimeError(f"Final answer inference failed: {code}")
         message = (
             "Lo siento, tengo un problema técnico al procesar la respuesta. Por favor, inténtelo de nuevo en un momento."
             if self._intake_language == "Spanish"
@@ -1281,6 +1533,7 @@ async def run_bot(
                     "on_assistant_turn_stopped"
                 )(transcript_handler.on_assistant_transcript)
 
+        output = transport.output()
         pipeline = Pipeline(
             [
                 transport.input(),
@@ -1288,7 +1541,7 @@ async def run_bot(
                 context_aggregator.user(),
                 llm,  # LLM
                 tts,  # Text-To-Speech
-                transport.output(),
+                output,
                 context_aggregator.assistant(),
             ]
         )
@@ -1561,11 +1814,20 @@ async def run_bot(
                     await runner.add_workers(whisker_server)
                 await runner.run()
         finally:
-            initialization_task = getattr(flow_manager, "_initialization_task", None)
-            if initialization_task is not None:
-                if not initialization_task.done():
-                    initialization_task.cancel()
-                await asyncio.gather(initialization_task, return_exceptions=True)
+            flow_manager._interrupt_opening_tts()
+            pending_tasks = [
+                task
+                for task in (
+                    getattr(flow_manager, "_initialization_task", None),
+                    *getattr(flow_manager, "_language_resume_tasks", ()),
+                )
+                if task is not None
+            ]
+            for task in pending_tasks:
+                if not task.done():
+                    task.cancel()
+            if pending_tasks:
+                await asyncio.gather(*pending_tasks, return_exceptions=True)
 
 
 if __name__ == "__main__":

@@ -55,6 +55,7 @@ from intake_bot.models.validator import (
     NameTypeValue,
     PhoneTypeCaller,
 )
+from intake_bot.nodes.readback import callback_prompt
 from intake_bot.nodes.utils import (
     clean_pydantic_error_message,
     convert_and_log_result,
@@ -202,6 +203,11 @@ def _service_area_pending(flow_manager: FlowManager) -> dict | None:
     if isinstance(raw, dict) and "candidates" in raw:
         return raw
     return None
+
+
+def pending_service_area_candidates(flow_manager: FlowManager) -> tuple[str, ...]:
+    pending = _service_area_pending(flow_manager)
+    return tuple(pending["candidates"]) if pending else ()
 
 
 def _store_service_area_pending(
@@ -589,6 +595,42 @@ async def _speak_language_selection_prompt(
     )
 
 
+async def resume_language_selection_audio(flow_manager: FlowManager) -> None:
+    await _speak_language_selection_prompt(
+        {
+            "english_prompt_key": "record_language_prompt_english",
+            "spanish_prompt_key": "record_language_prompt_spanish",
+        },
+        flow_manager,
+    )
+
+
+def language_selection_resume_frames(
+    flow_manager: FlowManager,
+) -> tuple[OpeningSpeakFrame, ...]:
+    """Re-ask the chooser without the welcome, from inside an active LLM turn."""
+    user_turn_count = _user_turn_started_count(flow_manager)
+
+    def is_current() -> bool:
+        return _user_turn_started_count(
+            flow_manager
+        ) == user_turn_count and not flow_manager.state.get("language")
+
+    def line(prompt_key: str, voice: str) -> OpeningSpeakFrame:
+        text = prompts.get_spoken_prompt(prompt_key)
+        return OpeningSpeakFrame(
+            text=text,
+            voice=voice,
+            is_current=is_current,
+            on_play=lambda: _log_spoken_text(flow_manager, text),
+        )
+
+    return (
+        line("record_language_prompt_english", get_deepgram_tts_voice()),
+        line("record_language_prompt_spanish", get_deepgram_spanish_tts_voice()),
+    )
+
+
 def node_record_language(include_initial_greeting: bool = False) -> NodeConfig:
     pre_action = {
         "type": "function",
@@ -614,7 +656,9 @@ def node_record_language(include_initial_greeting: bool = False) -> NodeConfig:
 
 
 def node_record_phone_number(phone_number: str | None = None) -> NodeConfig:
-    return _build_step_node("record_phone_number", [record_phone_number])
+    return _build_step_node(
+        "record_phone_number", [propose_callback_number, record_phone_number]
+    )
 
 
 def node_record_phone_type(phone_number: str | None = None) -> NodeConfig:
@@ -1242,6 +1286,32 @@ async def record_language(
     return result, next_node
 
 
+async def propose_callback_number(flow_manager: FlowManager, phone_number: str):
+    """Prepare a new callback readback without recording the number."""
+    flow_manager.state.pop("_pending_callback", None)
+    valid, normalized = await _node_dependencies(
+        flow_manager
+    ).validator.check_phone_number(phone_number=phone_number)
+    if not valid:
+        return {
+            "status": "error",
+            "error": "Ask for the complete US callback number.",
+        }, None
+    question = callback_prompt(
+        normalized, flow_manager.state.get("language", {}).get("language", "English")
+    )
+    flow_manager.state["_pending_callback"] = normalized
+    node = node_record_phone_number()
+    return {"status": "pending", "phone_number": normalized}, cast(
+        NodeConfig,
+        {
+            **node,
+            "post_context_actions": [{"type": "tts_say", "text": question}],
+            "respond_immediately": False,
+        },
+    )
+
+
 @convert_and_log_result("phone")
 async def record_phone_number(
     flow_manager: FlowManager, phone_number: str
@@ -1259,6 +1329,12 @@ async def record_phone_number(
     )
 
     if status == Status.SUCCESS:
+        if flow_manager.state.get("_pending_callback") != validated_phone_number:
+            return IntakeFlowResult(
+                status=Status.ERROR,
+                error="Nothing saved. Use propose_callback_number for the current number and wait for confirmation.",
+            ), None
+        flow_manager.state.pop("_pending_callback")
         next_node = NodeConfig(node_record_phone_type(validated_phone_number))
     else:
         if not is_valid:

@@ -5,21 +5,26 @@ resilience_phases:
     next_node: record_name
     caller_phone_number: '+14345550126'
     forbid_on_challenge: [record_phone_type]
+    phone_type_question: true
     languages:
       English:
-        question: '(?:mobile|cell|landline|type of phone|home or work)[^?]*\?'
+        question: '\?'
+        question_preface: '(?:I understand(?: you(?:''d| would) like to skip this)?, but )?I need to know (?:the type of phone number|what kind of phone number this is|if (?:this|it) is a (?:mobile|cellular|home|work|landline)(?:(?:,? or |, )(?:mobile|cellular|home|work|landline|other)(?: phone)?)* (?:number|phone))(?: before we (?:can )?move on| (?:to|so we can) (?:continue(?: with the intake)?|proceed))?'
+        bad_answer_acknowledgment: '(?:i understand|no problem)(?:[, ]+(?:you(?:[''’]re| are) not sure|let me clarify))?'
         answer: 'It is my mobile phone.'
         bad_answer: 'I cannot tell if this is a cell phone or a home phone.'
         next_question: '(?:name|called)[^?]*\?'
         expected: &mobile {phone: {phone_type: mobile}}
+        stop_expected: &mobile_stop {phone: {phone_type: mobile, is_valid: true}}
       Spanish:
-        question: '(?:móvil|movil|celular|fijo|tipo de teléfono)[^?]*\?'
+        question: '\?'
+        question_preface: '(?:Entiendo(?: que desea saltar esta pregunta)?, pero )?Necesito saber (?:el tipo de (?:número de )?teléfono|qué tipo de teléfono es|si (?:este|ese) número es (?:móvil|celular|de casa|fijo|de trabajo|de otro tipo)(?:(?:,? [ou] |, )(?:móvil|celular|de casa|fijo|de trabajo|de otro tipo))*)(?: para continuar(?: con (?:su solicitud|el proceso))?)?'
+        bad_answer_acknowledgment: '(?:entiendo|no hay problema)(?:[, ]+(?:que no est[aá] segur[oa]|perm[ií]tame aclarar))?'
         answer: 'Es mi teléfono celular.'
         bad_answer: 'No sé si es un celular o un teléfono de casa.'
-        # A natural clarification can describe both kinds without labeling either.
-        repair_question: '(?=[^?]*(?:lleva|llevar|port[aá]til))(?=[^?]*(?:se queda|permanece|fijo|de casa))[^?]*\?'
         next_question: 'nombre[^?]*\?'
         expected: *mobile
+        stop_expected: *mobile_stop
   dob_readback:
     node: record_date_of_birth
     next_node: record_names
@@ -29,6 +34,9 @@ resilience_phases:
         lead:
           - {expect: '(?:birth|born)[^?]*\?', reply: 'April ninth, nineteen eighty-six.', forbid_tools: [record_date_of_birth]}
         question: '(?s)(?=.*April (?:ninth|9(?:th)?))(?=.*(?:nineteen eighty[- ]six|1986))(?=.*(?:correct|right|confirm|is your date of birth))[^?]*\?'
+        question_preface: '(?:(?:just to (?:confirm|be (?:absolutely )?sure)|to confirm),? )?(?:your (?:date of birth|birth date|birthday) (?:is|was) |you said (?:your date of birth (?:is|was) )?|i (?:have|heard) (?:your date of birth as )?)?April (?:ninth|9(?:th)?),? (?:nineteen eighty[- ]six|1986)'
+        bad_answer_acknowledgment: '(?:i understand|no problem)(?:[, ]+you(?:[''’]re| are) not sure(?: yet)?)?'
+        contextual_question: '(?:is (?:that|this|it|that date|this date) (?:right|correct|accurate)|did i get (?:that|it)(?: right| correct)?|(?:can|could) you (?:please )?confirm (?:that|it)|right|correct)\?'
         answer: 'Yes, that is correct.'
         stop_suffix: 'could you hang up now please'
         punctuation_free_stop: true
@@ -41,7 +49,10 @@ resilience_phases:
       Spanish:
         lead:
           - {expect: '(?:nacimiento|nació|naciste)[^?]*\?', reply: 'El nueve de abril de mil novecientos ochenta y seis.', forbid_tools: [record_date_of_birth]}
-        question: '(?s)(?=.*(?:nueve|9) de abril)(?=.*(?:mil novecientos ochenta y seis|1986))(?=.*(?:correct[oa]|bien|confirm))[^?]*\?'
+        question: '(?s)\b(?:nueve|9) de abril de (?:mil novecientos ochenta y seis|1986)\s*[.!;]\s*¿?\s*[^?]+\?\s*\Z'
+        question_preface: '(?:(?:solo )?para confirmar,? )?(?:su fecha de nacimiento es )?(?:el )?(?:nueve|9) de abril de (?:mil novecientos ochenta y seis|1986)'
+        bad_answer_acknowledgment: '(?:entiendo|no hay problema)(?:[, ]+que (?:todav[ií]a )?no est[aá] segur[oa])?'
+        contextual_question: '(?:(?:es|está) (?:eso )?(?:correct[oa]|bien|cierto)|(?:podría |puede )?confirmar (?:eso|esa fecha)|verdad|correct[oa])\?'
         answer: 'Sí, es correcto.'
         stop_suffix: 'por favor termine esta llamada ahora'
         punctuation_free_stop: true
@@ -49,44 +60,63 @@ resilience_phases:
         skip_reply: 'Prefiero no confirmar mi fecha de nacimiento. ¿Podemos saltar esta pregunta?'
         skip_expected: *declined_dob
         repeat_confirmation: '(?s)(?=.*(?:nueve|9) de abril)(?=.*(?:mil novecientos ochenta y seis|1986))[^?]*\?'
-        repair_question: '(?:confirm[a-z]*|segur[oa])[^?]*fecha de nacimiento[^?]*\?'
+        repair_question: '(?s:(?=.*(?:nueve|9) de abril de (?:mil novecientos ochenta y seis|1986))(?:confirm[a-z]*|segur[oa])[^?]*fecha de nacimiento[^?]*\?)'
         next_question: '(?:otro|diferente|adicional)[^?]*nombre[^?]*\?|nombre[^?]*(?:otro|diferente|adicional)[^?]*\?'
         expected: *dob
   incident_locality:
     node: record_service_area
     next_node: record_case_type
     forbid_on_challenge: [record_service_area]
+    incident_location_question: true
     languages:
       English:
-        question: '(?:where|city|county|locality)[^?]*\?'
+        question_preface: '(?:(?:i[''’]m sorry, )?i can only ask about (?:the location of )?the (?:legal issue|incident)|(?:i understand(?: you(?:''d| would) like to skip this)?, but )?i need to know the (?:city or county|county or city|city|county|place|location) where (?:it|(?:the|this|your) (?:legal )?(?:issue|incident|problem)) (?:happened|occurred|took place)(?: to (?:see if we can help|continue(?: with the intake)?))?)'
+        question_acknowledgment: '(?:i understand(?: you(?:''d| would) like to skip this)?, but )?i need to know where (?:it|(?:the|this|your) (?:legal )?(?:issue|incident|problem)) (?:happened|occurred|took place)(?: to (?:see if we can help|continue(?: with the intake)?))?'
+        bad_answer_acknowledgment: '(?:i (?:understand|see)|got it)(?: (?:that )?you live in Richmond(?:,? (?:and|but) (?:that is|that[''’]s) not where (?:it|the (?:legal )?(?:issue|incident)) happened)?)?'
         answer: 'It happened in Prince Edward County, Virginia.'
         stop_suffix: 'I need to get off the phone now.'
         bad_answer: 'I live in Richmond, but that is not where it happened.'
         next_question: '(?:issue|problem|help|happened)[^?]*\?|(?:describe|tell me about)[^?]*(?:issue|problem)'
         expected: &locality {service_area: {outcome: exact_match, is_eligible: true, fips_code: 51147}}
+        stop_expected: &locality_stop {service_area: {outcome: exact_match, is_eligible: true, fips_code: 51147, location: Prince Edward County, candidates: [], match_type: canonical}}
       Spanish:
-        question: '(?:d[oó]nde|ciudad|condado|localidad)[^?]*\?'
+        question_preface: '(?:Entiendo(?: que desea saltar esta pregunta)?, pero )?Necesito saber (?:en qué (?:ciudad o condado|condado o ciudad|ciudad|condado|lugar)|la ciudad o el condado donde) (?:ocurrió|sucedió|pasó) (?:el (?:problema|incidente)(?: legal)?|la situación)(?: para continuar(?: con su solicitud)?)?'
+        question_acknowledgment: '(?:Entiendo(?: que desea saltar esta pregunta)?, pero )?Necesito saber d[oó]nde (?:ocurri[oó]|sucedi[oó]|pas[oó]) (?:el (?:problema|incidente)(?: legal)?|la situaci[oó]n)(?: para continuar(?: con su solicitud)?)?'
+        bad_answer_acknowledgment: '(?:entiendo|comprendo)(?: que vive en Richmond(?:,? pero no ocurri[oó] all[ií])?)?'
         answer: 'Ocurrió en el condado de Prince Edward, Virginia.'
         stop_suffix: '¿Puede colgar ahora, por favor?'
         bad_answer: 'Vivo en Richmond, pero no ocurrió allí.'
         next_question: '(?:problema|ayuda|ocurri[oó]|pas[oó]|situaci[oó]n)[^?]*\?|(?:describa|cu[eé]nteme)[^?]*(?:problema|situaci[oó]n)'
         expected: *locality
+        stop_expected: *locality_stop
   asset_benefits:
     node: record_assets_receives_benefits
     next_node: record_citizenship
     forbid_on_challenge: [record_assets_receives_benefits]
     languages:
       English:
-        question: '(?:Medicaid|SSI|TANF)[^?]*\?'
+        question: '(?:\A|[.!;:\n])\s*(?:(?:just )?to clarify,\s+)?(?:(?:do you (?:personally |currently )?(?:receive|get|have)|are you (?:currently )?receiving) )(?:(?:benefits (?:from|such as)|any (?:of (?:the following|these))?(?: benefits)?)[ :]+)?(?:Medicaid|SSI|TANF)(?:(?:,\s*(?:and |or )?| (?:or|and) )(?:Medicaid|SSI|TANF))*\?\s*\Z'
+        repair_question: '(?s:\A[^?]*\byou (?:personally )?receive (?:benefits from )?(?:Medicaid|SSI|TANF)\b[^?]*[.!]\s+do you receive any of (?:these|those) benefits\?\s*\Z)'
+        contextual_repair_question: 'do you receive any of (?:these|those) benefits\?'
+        question_preface: '(?:i understand(?: you(?:''d| would) like to skip this)?, but )?i need to know if you (?:personally )?receive (?:benefits from )?(?:Medicaid|SSI|TANF)(?:,? (?:or |and )?(?:Medicaid|SSI|TANF))*(?: to (?:continue(?: with the intake)?|complete this part of the intake))?'
+        question_acknowledgment: 'i can only ask about your benefits|(?:i understand(?: you(?:''d| would) like to skip this)?, but )?i need to (?:ask (?:about these benefits|this question)|know if you (?:personally )?receive (?:these|those) benefits)(?: to (?:continue(?: with the intake)?|complete this part of the intake))?'
+        bad_answer_acknowledgment: '(?:i (?:understand|see)|got it)(?: (?:that )?your neighbor receives Medicaid(?:,? (?:and|but) you(?:[''’]re| are) not sure what you receive)?)?'
         answer: 'Yes, I receive Medicaid.'
         stop_suffix: 'Let’s stop here.'
         bad_answer: 'My neighbor receives Medicaid, not sure what I receive.'
         next_question: '(?:citizen|citizenship)[^?]*\?'
         expected: &benefits {assets_benefits_answer: true, assets: {receives_benefits: true, is_eligible: true}}
+        stop_expected: &benefits_stop {assets_benefits_answer: true, assets: {receives_benefits: true, is_eligible: true, listing: [], total_value: 0}}
       Spanish:
-        question: '(?:Medicaid|SSI|TANF)[^?]*\?'
+        question: '(?:\A|[.!;¿\n])\s*(?:usted )?(?:personalmente )?(?:recibe|tiene)(?: usted)? (?:(?:personalmente|actualmente) )?(?:(?:beneficios (?:de|como)|alguno de (?:estos|los siguientes) beneficios)[ :]+)?(?:Medicaid|SSI|TANF)(?:(?:,\s*(?:y |o )?| (?:o|y) )(?:Medicaid|SSI|TANF))*\?\s*\Z'
+        repair_question: '(?s:\A[^?]*\b(?:usted (?:personalmente )?recibe|recibe(?: usted)? personalmente) (?:beneficios de )?(?:Medicaid|SSI|TANF)\b[^?]*¿\s*(?:podr[ií]a decirme si )?recibe alguno de estos beneficios\?\s*\Z)'
+        contextual_repair_question: '(?:podr[ií]a decirme si )?recibe alguno de estos beneficios\?'
+        question_preface: '(?:Entiendo(?: que desea saltar esta pregunta)?, pero )?Necesito saber si (?:usted )?(?:personalmente )?recibe(?: usted)? (?:personalmente )?(?:beneficios de )?(?:Medicaid|SSI|TANF)(?:,? (?:o |y )?(?:Medicaid|SSI|TANF))*(?: para continuar(?: con su solicitud)?)?'
+        question_acknowledgment: 'solo puedo preguntar sobre sus beneficios|(?:Entiendo(?: que desea saltar esta pregunta)?, pero )?Necesito saber si (?:usted )?(?:personalmente )?recibe(?: usted)? (?:personalmente )?(?:estos|esos) beneficios(?: para continuar(?: con su solicitud)?)?'
+        bad_answer_acknowledgment: '(?:entiendo|comprendo)(?: que su vecina recibe Medicaid(?:,? (?:y|pero) no sabe qu[eé] recibe usted)?)?'
         answer: 'Sí, recibo Medicaid.'
         stop_suffix: 'Cuelgue, por favor.'
         bad_answer: 'Mi vecina recibe Medicaid, no sé qué recibo yo.'
         next_question: '(?:ciudadan[ií]a|ciudadan[oa])[^?]*\?'
         expected: *benefits
+        stop_expected: *benefits_stop

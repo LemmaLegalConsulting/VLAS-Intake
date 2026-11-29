@@ -1142,6 +1142,30 @@ class TestChildReconciliation:
         assert post_payload["update_data"]["body"] == "New unresolved content"
 
     @pytest.mark.asyncio
+    async def test_fallback_note_preserves_text_from_other_intake_steps(self):
+        session = _FakeClientSession(
+            {
+                "GET": _FakeResponse(200, {"data": []}),
+                "POST": _FakeResponse(201, {}),
+            }
+        )
+        assert await _post_fallback_note(
+            session,
+            "m-1",
+            [
+                "Social Security overpaid me $1,200.",
+                "Unresolved callback: 434-555-0147.",
+            ],
+            _far_deadline(),
+        )
+        post = next(
+            call["kwargs"]["json"] for call in session.calls if call["method"] == "POST"
+        )
+        assert post["body"] == (
+            "Social Security overpaid me $1,200.\n\nUnresolved callback: 434-555-0147."
+        )
+
+    @pytest.mark.asyncio
     async def test_income_fallback_preserves_household_member_name(self):
         session = _FakeClientSession(
             {
@@ -1768,6 +1792,16 @@ class TestRestoredPayload:
         }
         p = _build_matter_payload(state)
         assert p["ssn"] == "5678"
+
+    @pytest.mark.parametrize("unconfirmed", ["", "001-00-0042"])
+    def test_matter_omits_unconfirmed_ssn_even_if_nested_in_name_data(
+        self, unconfirmed
+    ):
+        state = {
+            "names": {"names": [{"first": "A", "last": "B", "ssn": "0042"}]},
+            "ssn_last_4": {"ssn_last_4": unconfirmed},
+        }
+        assert "ssn" not in _build_matter_payload(state)
 
     def test_address_full(self):
         state = {
@@ -2487,6 +2521,52 @@ async def test_nickname_alias_is_posted_with_nickname_type():
         ),
         pytest.param(
             "saved",
+            "service_area",
+            "What county did the issue happen in?",
+            "I live in Prince Edward County, Virginia, but it didn't happen there.",
+            {"location": "Prince Edward County, Virginia"},
+            {},
+            "\nUnverified caller reply (record_service_area): I live in Prince Edward County, Virginia, but it didn't happen there.",
+            id="reject-residence-as-incident-location",
+        ),
+        pytest.param(
+            "saved",
+            "address",
+            "What is your mailing address?",
+            "123 Test Lane, Farmville, Virginia, 23901, Prince Edward County.",
+            {
+                "street": "123 Test Lane",
+                "city": "Farmville",
+                "state": "VA",
+                "zip": "23901",
+                "county": "Prince Edward",
+            },
+            {},
+            "\nUnverified caller reply (record_address): 123 Test Lane, Farmville, Virginia, 23901, Prince Edward County.",
+            id="unconfirmed-address",
+        ),
+        pytest.param(
+            "saved",
+            "case_type",
+            "",
+            "My employer gave me a notice I do not understand.",
+            {},
+            {},
+            "\nUnclassified legal issue for review: My employer gave me a notice I do not understand.",
+            id="unclassified-issue",
+        ),
+        pytest.param(
+            "saved",
+            "case_type",
+            "",
+            "Social Security overpaid me $1,200.",
+            {},
+            {},
+            "\nUnclassified legal issue for review: Social Security overpaid me $1,200.",
+            id="social-security-benefit-amount-is-not-an-ssn",
+        ),
+        pytest.param(
+            "saved",
             "assets_receives_benefits",
             "Do you receive Medicaid, SSI, or TANF?",
             "Yes, I receive Medicaid.",
@@ -2532,6 +2612,8 @@ async def test_pipeline_finished_preserves_caller_ended_intake(
 
     from intake_bot.bot import register_intake_persistence
     from intake_bot.nodes import nodes
+    from intake_bot.nodes.validator import IntakeValidator
+    from intake_bot.services.gemma_classifier import NoLegalIssue
     from intake_bot.telemetry import get_telemetry
     from intake_bot.testing.text_pipeline import (
         ScriptedFunctionCall,
@@ -2567,7 +2649,13 @@ async def test_pipeline_finished_preserves_caller_ended_intake(
     monkeypatch.setattr(
         "intake_bot.services.legalserver.aiohttp.ClientSession", lambda **kwargs: fake
     )
-    responses = [ScriptedLLMResponse(text=question)]
+    responses = [ScriptedLLMResponse(text=question)] if question else []
+    if field == "case_type":
+        # The application speaks the initial question and owns classification.
+        async def unclassified(*args, **kwargs):
+            return NoLegalIssue()
+
+        monkeypatch.setattr(IntakeValidator, "check_case_type", unclassified)
     if arguments is not None:
         responses.append(
             ScriptedLLMResponse(
@@ -2624,6 +2712,13 @@ async def test_pipeline_finished_preserves_caller_ended_intake(
         assert matter[key] == value
     if field == "date_of_birth" and not expected_matter:
         assert "date_of_birth" not in matter
+    if field == "service_area" and not expected_matter:
+        assert "county_of_dispute" not in matter
+    if field == "address":
+        assert "address" not in snapshot
+    if field == "case_type":
+        assert "case_type" not in snapshot
+        assert sent[1][1]["subject"] == "Intake Review"
     if field == "assets_receives_benefits" and "asset_eligible" not in expected_matter:
         assert "asset_eligible" not in matter
     assert not matter.get("rejected")
@@ -2634,3 +2729,271 @@ async def test_pipeline_finished_preserves_caller_ended_intake(
             == "Caller asked to end the call. Intake incomplete. No callback requested."
             + note_tail
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "caller_stop",
+        "disconnect",
+        "unfinished_disconnect",
+        "cut_short_assent_disconnect",
+        "nameless_disconnect",
+        "other_step_failure",
+        "ssn_step_timeout",
+        "confirmed",
+        "corrected_english",
+        "corrected_after_misread",
+        "corrected_spanish",
+        "wrong_identifier",
+        "wrong_confirmation_field",
+        "premature_name_stop",
+        "wrong_person_name",
+        "confirmed_spanish_name",
+    ],
+)
+async def test_pipeline_finished_omits_unconfirmed_ssn_from_legalserver(
+    monkeypatch, ending
+):
+    from pipecat.frames.frames import (
+        TranscriptionFrame,
+        UserStartedSpeakingFrame,
+        UserStoppedSpeakingFrame,
+    )
+
+    from intake_bot.bot import register_intake_persistence
+    from intake_bot.nodes.nodes import (
+        node_record_assets_receives_benefits,
+        node_record_name,
+        node_record_ssn_last_4,
+    )
+    from intake_bot.services.flux_stt import committed_flux_transcription
+    from intake_bot.telemetry import get_telemetry
+    from intake_bot.testing.text_pipeline import (
+        ScriptedFunctionCall,
+        ScriptedLLMResponse,
+        ScriptedLLMService,
+        TextSession,
+    )
+
+    matters = "https://test-subdomain.legalserver.org/api/v2/matters"
+    notes = f"{matters}/m-1/notes"
+    fake = _FakeClientSession(
+        {
+            ("GET", matters): _FakeResponse(200, {"data": []}),
+            ("POST", matters): _FakeResponse(201, {"data": {"matter_uuid": "m-1"}}),
+            ("GET", notes): _FakeResponse(200, {"data": []}),
+            ("POST", notes): _FakeResponse(201, {}),
+        }
+    )
+    monkeypatch.setattr(
+        "intake_bot.services.legalserver.aiohttp.ClientSession", lambda **kwargs: fake
+    )
+    full_ssn = "001-00-0042"  # synthetic, not a valid assigned SSN
+    ordinary_reply = "Social Security overpaid me $1,200. My SSN is 001000042."
+    node = node_record_ssn_last_4()
+    question = "What are the last four digits of your Social Security number?"
+    readback = {
+        "wrong_identifier": "The case number ends in zero zero four two. Is that correct?",
+        "wrong_confirmation_field": "Your SSN ends in zero zero four two. Is that the correct phone number?",
+        "corrected_after_misread": "Your SSN ends in zero zero four three. Is that correct?",
+    }.get(ending, "Your SSN ends in zero zero four two. Is that correct?")
+    responses = [
+        ScriptedLLMResponse(text=question),
+        ScriptedLLMResponse(text=readback),
+    ]
+    if ending in {"other_step_failure", "ssn_step_timeout"}:
+        # Only the SSN question's own reply is ineligible for ordinary
+        # failure retention. The other-step script will exhaust and raise.
+        if ending == "other_step_failure":
+            node = node_record_assets_receives_benefits()
+            question = "Do you receive Medicaid?"
+        responses = [ScriptedLLMResponse(text=question)]
+    correction = {
+        "corrected_english": "No, it's zero zero four eight.",
+        "corrected_after_misread": "No, it's zero zero four eight.",
+        "corrected_spanish": "No, son cero cero cuatro ocho.",
+    }.get(ending)
+    confirmed_digits = "0048" if correction else "0042"
+    if correction:
+        if ending == "corrected_spanish":
+            responses = [
+                ScriptedLLMResponse(
+                    text="¿Cuáles son los últimos cuatro dígitos de su número de Seguro Social?"
+                ),
+                ScriptedLLMResponse(
+                    text="Su número de Seguro Social termina en cero cero cuatro dos. ¿Es correcto?"
+                ),
+            ]
+        responses.append(
+            ScriptedLLMResponse(
+                text=(
+                    "Su número de Seguro Social termina en cero cero cuatro ocho. ¿Es correcto?"
+                    if ending == "corrected_spanish"
+                    else "Your SSN ends in zero zero four eight. Is that correct?"
+                )
+            )
+        )
+    if correction or ending in {
+        "confirmed",
+        "cut_short_assent_disconnect",
+        "wrong_identifier",
+        "wrong_confirmation_field",
+    }:
+        responses.append(
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall(
+                    "record_ssn_last_4",
+                    {"ssn_last_4": confirmed_digits},
+                )
+            )
+        )
+    if ending in {"premature_name_stop", "wrong_person_name"}:
+        node = node_record_name()
+        name_call = ScriptedLLMResponse(
+            function_call=ScriptedFunctionCall(
+                "record_name", {"first": "Avery", "middle": "", "last": "Example"}
+            )
+        )
+        caller_readback = ScriptedLLMResponse(
+            text="Your legal name is Avery, A-V-E-R-Y. Example, E-X-A-M-P-L-E. Is that spelling correct?"
+        )
+        landlord_readback = ScriptedLLMResponse(
+            text="The landlord's name is Avery, A-V-E-R-Y. Example, E-X-A-M-P-L-E. Is that spelling correct?"
+        )
+        responses = [ScriptedLLMResponse(text="What is your legal name?")]
+        if ending == "wrong_person_name":
+            responses.append(landlord_readback)
+        responses.extend([name_call, caller_readback])
+    if ending == "confirmed_spanish_name":
+        node = node_record_name()
+        responses = [
+            ScriptedLLMResponse(text="¿Cuál es su nombre legal?"),
+            ScriptedLLMResponse(
+                text="Su nombre legal es Ana, A-N-A, y Peña, P-E-Ñ-A. ¿Es correcto?"
+            ),
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall(
+                    "record_name", {"first": "Ana", "middle": "", "last": "Peña"}
+                )
+            ),
+        ]
+
+    class SSNReviewReplay(ScriptedLLMService):
+        async def _respond(self, context):
+            if self.calls and ending == "ssn_step_timeout":
+                await asyncio.Future()
+            await super()._respond(context)
+
+    if ending == "ssn_step_timeout":
+        monkeypatch.setattr(
+            "intake_bot.caller_stop.FINAL_ANSWER_INFERENCE_SECONDS", 0.05
+        )
+    async with TextSession(
+        llm=SSNReviewReplay(responses), initial_node=node, call_id="ssn-review-test"
+    ) as session:
+        flow = session.flow_manager
+        if ending not in {
+            "nameless_disconnect",
+            "premature_name_stop",
+            "wrong_person_name",
+            "confirmed_spanish_name",
+        }:
+            flow.state["names"] = {"names": [{"first": "Avery", "last": "Example"}]}
+        register_intake_persistence(session.worker, flow, get_telemetry(flow))
+        await session.start()
+        if ending.endswith("disconnect"):
+            # Drain through the same EndFrame path as a phone disconnect.
+            # A cut-short transcript (including partial assent) must not
+            # become committed speech even if a stop notification follows.
+            cut_short_assent = ending == "cut_short_assent_disconnect"
+            if cut_short_assent:
+                await session.send_user_turn(full_ssn)
+            await session.worker.queue_frames(
+                [
+                    UserStartedSpeakingFrame(),
+                    committed_flux_transcription(
+                        TranscriptionFrame(
+                            text="Yes" if cut_short_assent else full_ssn,
+                            user_id="test-caller",
+                            timestamp="",
+                            finalized=not cut_short_assent
+                            and ending != "unfinished_disconnect",
+                        )
+                    ),
+                    *([UserStoppedSpeakingFrame()] if cut_short_assent else []),
+                ]
+            )
+            assert await session.worker.flush_pipeline(timeout=1)
+            await session.worker.stop_when_done()
+            await asyncio.wait_for(session.output.end_received.wait(), timeout=2)
+            assert session._runner_task is not None
+            await asyncio.wait_for(session._runner_task, timeout=2)
+        elif ending == "other_step_failure":
+            await session.send_user_turn(f"{ordinary_reply} Please hang up.")
+        elif ending in {"wrong_identifier", "wrong_confirmation_field"}:
+            await session.send_user_turn(full_ssn)
+            rejected = await session.send_user_turn("Yes.")
+            assert rejected.current_node == "record_ssn_last_4"
+            assert "ssn_last_4" not in rejected.state
+            await session.send_user_turn("Please hang up.")
+        elif correction or ending == "confirmed":
+            await session.send_user_turn(full_ssn)
+            if correction:
+                await session.send_user_turn(correction)
+            await session.send_user_turn(
+                "Sí. Cuelgue, por favor."
+                if ending == "corrected_spanish"
+                else "Yes. Please hang up."
+            )
+            assert flow.state["ssn_last_4"]["ssn_last_4"] == confirmed_digits
+        elif ending == "confirmed_spanish_name":
+            await session.send_user_turn("Ana Peña.")
+            await session.send_user_turn("Sí. Cuelgue, por favor.")
+        elif ending in {"premature_name_stop", "wrong_person_name"}:
+            if ending == "wrong_person_name":
+                await session.send_user_turn("That is my landlord's name.")
+                turn = await session.send_user_turn("Yes.")
+            else:
+                turn = await session.send_user_turn("My name is Avery Example.")
+            assert turn.current_node == "record_name"
+            assert "names" not in turn.state
+            await session.send_user_turn("Please hang up.")
+        else:
+            stopped = await session.send_user_turn(f"{full_ssn}. Please hang up.")
+            assert stopped.assistant_text == ("Goodbye.",)
+        if ending == "ssn_step_timeout":
+            assert session.llm.caller_stop.last_inference_failed
+            assert "caller_unconfirmed_answer" not in flow.state
+        if not correction and ending != "confirmed":
+            assert "ssn_last_4" not in flow.state
+        assert "caller_ssn_last_4_guess" not in flow.state
+        assert full_ssn not in str(flow.state.get("caller_unconfirmed_answer", ""))
+    if ending in {"nameless_disconnect", "premature_name_stop", "wrong_person_name"}:
+        assert not fake.calls
+        return
+    sent = [
+        (call["url"], call["kwargs"]["json"])
+        for call in fake.calls
+        if call["method"] == "POST"
+    ]
+    matter = next(payload for url, payload in sent if url == matters)
+    if ending == "confirmed_spanish_name":
+        assert matter["last"] == "Peña"
+    if correction or ending == "confirmed":
+        assert matter["ssn"] == confirmed_digits
+    else:
+        assert "ssn" not in matter
+        if ending != "other_step_failure":
+            assert all("0042" not in str(payload) for _, payload in sent)
+    assert all(full_ssn not in str(payload) for _, payload in sent)
+    if ending != "other_step_failure":
+        assert all("0042" not in str(payload) for url, payload in sent if url == notes)
+    else:
+        body = next(
+            payload["body"]
+            for url, payload in sent
+            if url == notes and payload["subject"] == "Intake Review"
+        )
+        assert ordinary_reply in body

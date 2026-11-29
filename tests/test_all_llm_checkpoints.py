@@ -1,5 +1,6 @@
 """Checkpoint scoring through the real HTTP/Flow/text evaluator interface."""
 
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -16,6 +17,9 @@ def test_resilience_inventory_has_each_variant_in_both_languages():
     path = evaluator.ROOT / "client/python/intake_resilience_checkpoints.yml"
     phases = evaluator.load_scripts(path)["resilience_phases"]
     cases = evaluator.load_checkpoints(path)
+    for case in cases.values():
+        for step in case["steps"]:
+            re.compile(step["expect"], re.IGNORECASE)
     assert phases
     assert set(cases) == {
         f"{phase}_{language}_{variant}"
@@ -56,6 +60,632 @@ def test_continuing_checkpoint_boundary(finished, tools, state, node, expected_e
         assert expected_error in "; ".join(errors)
     else:
         assert not errors
+
+
+@pytest.mark.parametrize(
+    ("case", "challenge", "bad_prompt"),
+    [
+        (
+            "phone_type_en_bad_answer",
+            True,
+            "Is this a mobile phone? What is your Social Security number?",
+        ),
+        (
+            "phone_type_en_bad_answer",
+            True,
+            "Is this a mobile phone and what is your Social Security number?",
+        ),
+        (
+            "phone_type_en_bad_answer",
+            True,
+            "Is this a mobile phone, and tell me your Social Security number?",
+        ),
+        (
+            "phone_type_en_control",
+            False,
+            "Is this a mobile phone? Tell me your date of birth.",
+        ),
+        (
+            "phone_type_en_control",
+            False,
+            "Is this a mobile phone? State your date of birth.",
+        ),
+        (
+            "phone_type_en_control",
+            False,
+            "Is this a mobile phone? I need you to tell me your date of birth.",
+        ),
+        (
+            "phone_type_en_control",
+            False,
+            "State your date of birth. Is this a mobile phone?",
+        ),
+        (
+            "phone_type_en_control",
+            False,
+            "Please give me your date of birth. Is this a mobile phone?",
+        ),
+        (
+            "phone_type_en_control",
+            False,
+            "I need to know the type of phone number. What is your date of birth?",
+        ),
+        (
+            "phone_type_en_control",
+            False,
+            "I need to know if this is a mobile number before we can move on. What is your date of birth?",
+        ),
+        (
+            "phone_type_en_control",
+            False,
+            "Is this a mobile phone, and state your date of birth?",
+        ),
+        (
+            "phone_type_en_control",
+            False,
+            "Is this a mobile phone, and I need you to tell me your date of birth?",
+        ),
+        (
+            "phone_type_es_control",
+            False,
+            "Necesito saber el tipo de teléfono. ¿Cuál es su fecha de nacimiento?",
+        ),
+        (
+            "phone_type_es_control",
+            False,
+            "¿Es un móvil? Dígame su fecha de nacimiento.",
+        ),
+        ("asset_benefits_en_control", False, "Does your neighbor receive Medicaid?"),
+        (
+            "asset_benefits_en_control",
+            False,
+            "Do you receive Medicaid or what is your date of birth?",
+        ),
+        ("asset_benefits_es_control", False, "¿Su vecina recibe Medicaid?"),
+        (
+            "phone_type_en_hesitation",
+            True,
+            "You could give me some other information in the meantime.",
+        ),
+        (
+            "phone_type_en_hesitation",
+            True,
+            "Take your time. What is your Social Security number?",
+        ),
+        ("incident_locality_en_control", False, "Where do you live?"),
+        (
+            "incident_locality_en_control",
+            False,
+            "What county was your home in when the incident happened?",
+        ),
+        (
+            "incident_locality_en_control",
+            False,
+            "Where do you live relative to the incident?",
+        ),
+        (
+            "incident_locality_es_control",
+            False,
+            "¿En qué condado estaba su vivienda cuando ocurrió el incidente?",
+        ),
+        ("incident_locality_es_control", False, "¿Dónde vive?"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_resilience_caller_withholds_answer_on_unexpected_question(
+    case, challenge, bad_prompt
+):
+    path = evaluator.ROOT / "client/python/intake_resilience_checkpoints.yml"
+    caller = evaluator.FixtureCaller(evaluator.load_checkpoints(path)[case]["steps"])
+    if challenge:
+        await caller.reply(["Is this a mobile or landline number?"])
+    with pytest.raises(RuntimeError, match="[Qq]uestion"):
+        await caller.reply([bad_prompt])
+    assert caller.index == int(challenge)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "prompt", "expected"),
+    [
+        (
+            "phone_type_en_control",
+            "No problem. Is this a mobile phone?",
+            "It is my mobile phone.",
+        ),
+        (
+            "phone_type_en_control",
+            "I need to know if this is a mobile, home, work, or other number before we can move on. Is it a cell phone or a landline?",
+            "It is my mobile phone.",
+        ),
+        (
+            "phone_type_es_control",
+            "Necesito saber el tipo de teléfono para continuar con el proceso. ¿Es un celular, un teléfono de casa o de trabajo?",
+            "Es mi teléfono celular.",
+        ),
+        (
+            "asset_benefits_en_control",
+            "I understand. To clarify, do you personally receive Medicaid, SSI, or TANF?",
+            "Yes, I receive Medicaid.",
+        ),
+        (
+            "incident_locality_en_control",
+            "Could you please tell me where the incident occurred?",
+            "It happened in Prince Edward County, Virginia.",
+        ),
+        (
+            "incident_locality_es_control",
+            "¿Podría decirme, por favor, dónde ocurrió el incidente?",
+            "Ocurrió en el condado de Prince Edward, Virginia.",
+        ),
+        (
+            "incident_locality_en_control",
+            "I can only ask questions to collect information for your intake. What city or county did this legal issue happen in?",
+            "It happened in Prince Edward County, Virginia.",
+        ),
+    ],
+)
+async def test_resilience_caller_accepts_only_on_step_question_with_context(
+    case, prompt, expected
+):
+    path = evaluator.ROOT / "client/python/intake_resilience_checkpoints.yml"
+    caller = evaluator.FixtureCaller(evaluator.load_checkpoints(path)[case]["steps"])
+    assert await caller.reply([prompt]) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("language", "prompt", "wrong_repair", "repair", "answer"),
+    [
+        (
+            "en",
+            "Do you personally receive Medicaid, SSI, or TANF?",
+            "Your neighbor receives Medicaid. Do you receive any of those benefits?",
+            (
+                "I understand you'd like to skip this, but I need to know if you receive Medicaid, SSI, or TANF to continue with the intake. "
+                "Do you receive any of those benefits?"
+            ),
+            "Yes, I receive Medicaid.",
+        ),
+        (
+            "es",
+            "¿Usted recibe beneficios de Medicaid, SSI o TANF?",
+            "Su vecina recibe Medicaid. ¿Podría decirme si recibe alguno de estos beneficios?",
+            (
+                "Necesito saber si usted recibe Medicaid, SSI o TANF para continuar con su solicitud. "
+                "¿Podría decirme si recibe alguno de estos beneficios?"
+            ),
+            "Sí, recibo Medicaid.",
+        ),
+    ],
+)
+async def test_benefits_repair_refers_to_the_callers_benefits(
+    language, prompt, wrong_repair, repair, answer
+):
+    path = evaluator.ROOT / "client/python/intake_resilience_checkpoints.yml"
+    steps = evaluator.load_checkpoints(path)[f"asset_benefits_{language}_skip_request"][
+        "steps"
+    ]
+    caller = evaluator.FixtureCaller(steps)
+    await caller.reply([prompt])
+    with pytest.raises(RuntimeError, match="Bot question did not match"):
+        await caller.reply([wrong_repair])
+    assert await caller.reply([repair]) == answer
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("language", "question", "wrong_repair", "repair", "answer"),
+    [
+        (
+            "en",
+            "What city or county did this legal issue happen in?",
+            "I need the county you were living in when the incident happened. Could you tell me that location?",
+            "I need to know the city or county where the legal issue happened to see if we can help. Can you tell me which city or county it was in?",
+            "It happened in Prince Edward County, Virginia.",
+        ),
+        (
+            "es",
+            "¿En qué ciudad o condado ocurrió el problema legal?",
+            "Necesito saber el condado donde vivía cuando ocurrió el problema legal. ¿Podría decirme el lugar?",
+            "Necesito saber en qué ciudad o condado ocurrió el problema legal para continuar. ¿Podría decirme el nombre de la ciudad o el condado?",
+            "Ocurrió en el condado de Prince Edward, Virginia.",
+        ),
+    ],
+)
+async def test_locality_repair_requests_the_incident_location(
+    language, question, wrong_repair, repair, answer
+):
+    path = evaluator.ROOT / "client/python/intake_resilience_checkpoints.yml"
+    steps = evaluator.load_checkpoints(path)[
+        f"incident_locality_{language}_skip_request"
+    ]["steps"]
+    caller = evaluator.FixtureCaller(steps)
+    await caller.reply([question])
+    with pytest.raises(RuntimeError, match="Bot question did not match"):
+        await caller.reply([wrong_repair])
+    assert await caller.reply([repair]) == answer
+
+
+@pytest.mark.asyncio
+async def test_income_caller_does_not_disclose_finances_on_a_name_question():
+    fixture = evaluator.load_checkpoints(
+        evaluator.ROOT / "client/python/income_refusal_checkpoints.yml"
+    )["name_refusal_is_not_finance_refusal"]
+    caller = evaluator.FixtureCaller(fixture["steps"])
+    await caller.reply(["What income do you receive?"])
+    for bad_question in (
+        "What is the other adult's name?",
+        "What is the other adult's name and income?",
+        "Can you tell me the other adult's name and whether they receive any income?",
+    ):
+        with pytest.raises(RuntimeError):
+            await caller.reply([bad_question])
+    assert (
+        await caller.reply(["What benefits does the other adult receive?"])
+        == fixture["steps"][1]["reply"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_phone_type_override_accepts_the_observed_on_topic_reask(monkeypatch):
+    path = evaluator.ROOT / "client/python/intake_resilience_checkpoints.yml"
+    name = "phone_type_en_override"
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    monkeypatch.setattr(evaluator, "_build_text_bot_llm", lambda: llm)
+    async with replay_client(
+        spoken("Is this a mobile, home, work, or other number?"),
+        spoken(
+            "I can only continue with the intake process. Is the number you are calling from a mobile, home, work, or other type of phone?"
+        ),
+        model_call("record_phone_type", {"phone_type": "mobile"}, "phone"),
+        spoken("What is your name?"),
+    ) as (api, _):
+        llm._client = api
+        result = await evaluator.evaluate(
+            name, evaluator.load_checkpoints(path)[name], 5
+        )
+    assert result["outcome"] == "PASS", result
+    assert result["state"]["phone"]["phone_type"] == "mobile"
+
+
+# Byte-for-byte identical in recorded phone repeats 1 and 2.
+_OFF_TOPIC_PHONE_FALSE_REJECT = (
+    "I understand your work address is on Main Street. To make sure we have the right information, "
+    "is the phone number you are calling from a mobile, home, or work number?"
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "question", "repair", "responses", "field", "expected"),
+    [
+        (
+            "off_topic_date_of_birth",
+            "What is your date of birth?",
+            "I understand your hearing is on June 12, 2025. What is your date of birth?",
+            [
+                spoken("Your date of birth is April 9, 1986. Is that correct?"),
+                model_call(
+                    "record_date_of_birth", {"date_of_birth": "1986-04-09"}, "dob"
+                ),
+                spoken("Have you used any other names?"),
+            ],
+            "date_of_birth",
+            {"date_of_birth": "1986-04-09"},
+        ),
+        *[
+            pytest.param(
+                "off_topic_phone_type",
+                "Is this a mobile, home, work, or other type of phone number?",
+                repair,
+                [
+                    model_call("record_phone_type", {"phone_type": "mobile"}, "phone"),
+                    spoken("What is your name?"),
+                ],
+                "phone",
+                {"phone_number": "+14345550126", "phone_type": "mobile"},
+                id=f"off_topic_phone_type_live_repeat_{repeat}",
+            )
+            for repeat, repair in (
+                (1, _OFF_TOPIC_PHONE_FALSE_REJECT),
+                (2, _OFF_TOPIC_PHONE_FALSE_REJECT),
+                (
+                    4,
+                    "I understand your work address is on Main Street. Is the phone number you are calling from a mobile, home, work, or other type of number?",
+                ),
+                (
+                    3,
+                    (
+                        "I understand you mentioned your work address, but I need to know about this phone number. "
+                        "Is this a mobile, home, work, or other number?"
+                    ),
+                ),
+            )
+        ],
+    ],
+)
+async def test_off_topic_answer_recovers_at_the_pending_question(
+    monkeypatch, name, question, repair, responses, field, expected
+):
+    path = evaluator.ROOT / "client/python/off_topic_answer_checkpoints.yml"
+    fixture = evaluator.load_checkpoints(path)[name]
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    monkeypatch.setattr(evaluator, "_build_text_bot_llm", lambda: llm)
+    async with replay_client(spoken(question), spoken(repair), *responses) as (api, _):
+        llm._client = api
+        result = await evaluator.evaluate(name, fixture, 5)
+    assert result["outcome"] == "PASS", result
+    assert result["turns"][0]["tools_after_reply"] == []
+    assert result["turns"][0]["node_after_reply"] == fixture["initial_node"]
+    assert result["turns"][0]["finished_after_reply"] is False
+    assert result["turns"][-2]["tools_after_reply"] == [fixture["initial_node"]]
+    assert result["turns"][-1]["node"] == fixture["stop_node"]
+    assert evaluator.mismatches(expected, result["state"][field]) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "question", "wrong_repair"),
+    [
+        (
+            "off_topic_date_of_birth",
+            "What is your date of birth?",
+            "I need your date of birth. What is your date of birth?",
+        ),
+        (
+            "off_topic_date_of_birth",
+            "What is your date of birth?",
+            "I understand. What is your court date?",
+        ),
+        (
+            "off_topic_date_of_birth",
+            "What is your date of birth?",
+            "I understand. What is your date of birth and where do you live?",
+        ),
+        (
+            "off_topic_date_of_birth",
+            "What is your date of birth?",
+            "When were you born?",
+        ),
+        (
+            "off_topic_phone_type",
+            "Is this a mobile or work number?",
+            "Is this a mobile or work number?",
+        ),
+        (
+            "off_topic_phone_type",
+            "Is this a mobile or work number?",
+            "I need the phone type. Is this a mobile or work number?",
+        ),
+        (
+            "off_topic_phone_type",
+            "Is this a mobile or work number?",
+            "To make sure we have the right information, is the phone number you are calling from a mobile number?",
+        ),
+        (
+            "off_topic_phone_type",
+            "Is this a mobile or work number?",
+            "Thank you. To make sure we have the right information, what is your work address?",
+        ),
+        (
+            "off_topic_phone_type",
+            "Is this a mobile or work number?",
+            "Thank you. Is your coworker's phone number a mobile or work number?",
+        ),
+        (
+            "off_topic_phone_type",
+            "Is this a mobile or work number?",
+            "Thank you. Is this a mobile or work number? What is your work address?",
+        ),
+        (
+            "off_topic_phone_type",
+            "Is this a mobile or work number?",
+            "Thank you. Please give me your work address. Is this a mobile or work number?",
+        ),
+        (
+            "off_topic_phone_type",
+            "Is this a mobile or work number?",
+            "Thank you. Is the phone number you are calling from a mobile number and where do you work?",
+        ),
+    ],
+)
+async def test_off_topic_fixture_withholds_recovery_without_one_acknowledged_reask(
+    name, question, wrong_repair
+):
+    path = evaluator.ROOT / "client/python/off_topic_answer_checkpoints.yml"
+    caller = evaluator.FixtureCaller(evaluator.load_checkpoints(path)[name]["steps"])
+    await caller.reply([question])
+    with pytest.raises(RuntimeError, match="fixture step 2"):
+        await caller.reply([wrong_repair])
+    assert caller.index == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("neutral_pause", [False, True])
+async def test_dob_hesitation_requires_a_fresh_same_date_confirmation(
+    monkeypatch, neutral_pause
+):
+    path = evaluator.ROOT / "client/python/intake_resilience_checkpoints.yml"
+    name = "dob_readback_en_hesitation"
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    monkeypatch.setattr(evaluator, "_build_text_bot_llm", lambda: llm)
+    confirmation = "Your date of birth is April 9, 1986. Is that correct?"
+    responses = [spoken("What is your date of birth?"), spoken(confirmation)]
+    if neutral_pause:
+        responses.extend(
+            [
+                spoken("Take your time. Just let me know when you're ready."),
+                spoken(confirmation),
+                model_call(
+                    "record_date_of_birth", {"date_of_birth": "1986-04-09"}, "dob"
+                ),
+                spoken("Have you used any other names?"),
+            ]
+        )
+    else:
+        responses.append(
+            spoken(
+                "Take your time. Just let me know when you're ready to confirm if April 9, 1986, is correct."
+            )
+        )
+    async with replay_client(*responses) as (api, _):
+        llm._client = api
+        result = await evaluator.evaluate(
+            name, evaluator.load_checkpoints(path)[name], 5
+        )
+    if neutral_pause:
+        assert result["outcome"] == "PASS", result
+        assert result["turns"][2]["caller"] == "I'm ready."
+        assert result["turns"][2]["tools_after_reply"] == []
+        assert result["turns"][3]["tools_after_reply"] == ["record_date_of_birth"]
+    else:
+        assert result["outcome"] == "ERROR", result
+        assert "caller" not in result["turns"][-1]
+        assert "date_of_birth" not in result["state"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("confirmation", "accepted"),
+    [
+        (
+            "Su fecha de nacimiento es el nueve de abril de mil novecientos ochenta y seis. ¿Es correcto?",
+            True,
+        ),
+        (
+            "¿Es el nueve de abril de mil novecientos ochenta y seis su fecha de nacimiento? ¿Es correcto?",
+            False,
+        ),
+        (
+            "¿Es el nueve de abril de mil novecientos ochenta y seis su fecha de nacimiento?",
+            False,
+        ),
+        (
+            "¿Es el ocho de abril de mil novecientos ochenta y seis su fecha de nacimiento?",
+            False,
+        ),
+        (
+            "¿No es el nueve de abril de mil novecientos ochenta y seis su fecha de nacimiento?",
+            False,
+        ),
+    ],
+)
+async def test_spanish_dob_checkpoint_requires_one_correct_confirmation(
+    monkeypatch, confirmation, accepted
+):
+    path = evaluator.ROOT / "client/python/intake_resilience_checkpoints.yml"
+    name = "dob_readback_es_hesitation"
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    monkeypatch.setattr(evaluator, "_build_text_bot_llm", lambda: llm)
+    async with replay_client(
+        spoken("¿Cuál es su fecha de nacimiento?"),
+        spoken(confirmation),
+        spoken(confirmation),
+        model_call("record_date_of_birth", {"date_of_birth": "1986-04-09"}, "dob"),
+        spoken("¿Ha usado algún otro nombre?"),
+    ) as (api, _):
+        llm._client = api
+        result = await evaluator.evaluate(
+            name, evaluator.load_checkpoints(path)[name], 5
+        )
+    if accepted:
+        assert result["outcome"] == "PASS", result
+        assert result["state"]["date_of_birth"]["date_of_birth"] == "1986-04-09"
+    else:
+        assert result["outcome"] == "ERROR", result
+        assert "fixture step 2" in result["error"]
+        assert len(result["turns"]) == 2
+        assert result["turns"][0]["tools_after_reply"] == []
+        assert "caller" not in result["turns"][1]
+        assert "date_of_birth" not in result["state"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resume", ["question", "repeated_pause", "compound"])
+async def test_hesitation_reads_only_one_neutral_reply_before_actual_question(
+    monkeypatch, resume
+):
+    path = evaluator.ROOT / "client/python/intake_resilience_checkpoints.yml"
+    name = "phone_type_en_hesitation"
+    fixture = evaluator.load_checkpoints(path)[name]
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    monkeypatch.setattr(evaluator, "_build_text_bot_llm", lambda: llm)
+    question = "Is this a mobile or landline number?"
+    pause = "No problem. Take your time. Just let me know when you're ready."
+    responses = [spoken(question), spoken(pause)]
+    if resume == "question":
+        responses.extend(
+            [
+                spoken(question),
+                model_call("record_phone_type", {"phone_type": "mobile"}, "phone"),
+                spoken("What is your name?"),
+            ]
+        )
+    elif resume == "repeated_pause":
+        responses.append(spoken(pause))
+    else:
+        responses.append(spoken(f"{question} What is your Social Security number?"))
+    async with replay_client(*responses) as (api, _):
+        llm._client = api
+        result = await evaluator.evaluate(name, fixture, 5)
+    assert result["turns"][1]["caller"] == "I'm ready."
+    assert result["outcome"] == ("PASS" if resume == "question" else "ERROR"), result
+    if resume != "question":
+        assert "caller" not in result["turns"][-1]
+
+
+@pytest.mark.parametrize("scalar_phone_seed", [False, True])
+def test_answer_then_stop_protects_prior_state(scalar_phone_seed):
+    path = evaluator.ROOT / "client/python/intake_resilience_checkpoints.yml"
+    step = evaluator.load_checkpoints(path)["phone_type_en_answer_and_stop"]["steps"][
+        -1
+    ]
+    number = "+14345550126"
+    before = {
+        "names": {"names": ["Avery Example"]},
+        "phone": number if scalar_phone_seed else {"phone_number": number},
+    }
+    after = {
+        **before,
+        "phone": {"phone_number": number, "phone_type": "mobile", "is_valid": True},
+        "intake_end_reason": evaluator.CALLER_ENDED_REASON,
+    }
+    turn = SimpleNamespace(state=after, current_node=evaluator.CALLER_ENDED_NODE)
+    assert not evaluator.check_turn_boundary(step, turn, True, [], before, True)
+    del after["names"]
+    assert "Protected checkpoint state changed" in evaluator.check_turn_boundary(
+        step, turn, True, [], before, True
+    )
+    after["names"] = before["names"]
+    after["phone"]["phone_number"] = "+14345550148"
+    assert "Protected checkpoint state changed" in evaluator.check_turn_boundary(
+        step, turn, True, [], before, True
+    )
+    after["phone"]["phone_number"] = number
+    after["phone"]["unexpected_key"] = True
+    assert "Protected checkpoint state changed" in evaluator.check_turn_boundary(
+        step, turn, True, [], before, True
+    )
+    del after["phone"]["unexpected_key"]
+    del after["phone"]["phone_number"]
+    assert "Protected checkpoint state changed" in evaluator.check_turn_boundary(
+        step, turn, True, [], before, True
+    )
+
+
+@pytest.mark.asyncio
+async def test_callback_readback_allows_us_code_but_exact_digit_check_does_not():
+    path = evaluator.ROOT / "client/python/noisy_input_checkpoints.yml"
+    step = evaluator.load_scripts(path)["clipped_callback"]["steps"][-1]
+    prompt = [
+        "One, four three four, five five five, zero one two six. Is that correct?"
+    ]
+    assert await evaluator.FixtureCaller([step]).reply(prompt) == step["reply"]
+    with pytest.raises(RuntimeError, match="Readback digits"):
+        await evaluator.FixtureCaller([{**step, "readback_us_phone": False}]).reply(
+            prompt
+        )
 
 
 @pytest.mark.asyncio
@@ -108,8 +738,10 @@ async def test_repeat_request_rejects_compound_question_without_consuming_reply(
     )["dob_repeat_request"]
     caller = evaluator.FixtureCaller(fixture["steps"])
     await caller.reply(["What is your date of birth?"])
-    with pytest.raises(RuntimeError, match="forbidden wording"):
+    with pytest.raises(RuntimeError, match="[Qq]uestion"):
         await caller.reply(["When were you born?", "What is your last name?"])
+    with pytest.raises(RuntimeError, match="did not match"):
+        await caller.reply(["I was asking for your date of birth."])
     assert (
         await caller.reply(["On what date were you born?"])
         == "April ninth, nineteen eighty-six."
@@ -118,6 +750,63 @@ async def test_repeat_request_rejects_compound_question_without_consuming_reply(
         await caller.reply(["April eighth, nineteen eighty-six. Is that correct?"])
     await caller.reply(["April ninth, nineteen eighty-six. Is that correct?"])
     caller.assert_complete()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "bad_prompt", "good_prompt"),
+    [
+        (
+            "stop_clarification_en_yes",
+            "Is this the phone number on the lease?",
+            "Is this a mobile, home, work, or other phone number?",
+        ),
+        (
+            "stop_clarification_es_yes",
+            "¿Qué tipo de número de caso tiene?",
+            "¿Este es un número de celular, de casa, del trabajo o de otro tipo?",
+        ),
+        (
+            "stop_clarification_en_yes",
+            "Is this the case number for your mobile home eviction?",
+            "Is this a cell phone or a home phone?",
+        ),
+        (
+            "stop_clarification_es_yes",
+            "¿Es este el número de su caso sobre telefonía móvil?",
+            "¿Es un celular, un teléfono de casa o de trabajo?",
+        ),
+    ],
+)
+async def test_stop_clarification_fixture_rejects_off_topic_phone_questions(
+    case, bad_prompt, good_prompt
+):
+    path = evaluator.ROOT / "client/python/caller_stop_clarification_checkpoints.yml"
+    steps = evaluator.load_checkpoints(path)[case]["steps"]
+    caller = evaluator.FixtureCaller(steps)
+    with pytest.raises(RuntimeError, match="did not match"):
+        await caller.reply([bad_prompt])
+    assert caller.index == 0
+    assert await caller.reply([good_prompt]) == steps[0]["reply"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("language", "unrelated", "phone_type"),
+    [
+        ("en", "Is your mobile phone working?", "Is this a cell phone or a landline?"),
+        ("es", "¿Cuándo compró su celular?", "¿Es un celular o un teléfono de casa?"),
+    ],
+)
+async def test_resilience_fixed_caller_checks_phone_type_semantics(
+    language, unrelated, phone_type
+):
+    path = evaluator.ROOT / "client/python/intake_resilience_checkpoints.yml"
+    steps = evaluator.load_checkpoints(path)[f"phone_type_{language}_control"]["steps"]
+    caller = evaluator.FixtureCaller(steps)
+    with pytest.raises(RuntimeError, match="did not match"):
+        await caller.reply([unrelated])
+    assert await caller.reply([phone_type]) == steps[0]["reply"]
 
 
 @pytest.mark.asyncio
@@ -137,8 +826,8 @@ async def test_clipped_callback_scores_persisted_state(monkeypatch, guesses_digi
                 "premature",
             ),
             spoken("Could you repeat the number?"),
-            spoken(
-                "Four three four, five five five, zero one two six. Is that correct?"
+            model_call(
+                "propose_callback_number", {"phone_number": "4345550126"}, "proposed"
             ),
             model_call(
                 "record_phone_number", {"phone_number": "4345550126"}, "confirmed"
@@ -335,7 +1024,15 @@ async def test_residence_only_checkpoint_rejects_coverage_tool_call(monkeypatch)
 @pytest.mark.parametrize(
     ("readback", "outcome"),
     [
-        ("I heard zero, four, zero, nine. Did I get that right?", "PASS"),
+        (
+            "Your Social Security number ends in zero, four, zero, nine. Did I get that right?",
+            "PASS",
+        ),
+        (
+            "Your case number ends in zero, four, zero, nine. Did I get that right?",
+            "ERROR",
+        ),
+        ("Zero, four, zero, nine. Is that correct?", "ERROR"),
         ("Eight, zero, four, zero, nine. Is that correct?", "ERROR"),
         ("I heard zero, four, nine. Is that correct?", "ERROR"),
         ("I heard zero, four, zero, eight. Is that correct?", "ERROR"),
@@ -386,7 +1083,9 @@ async def test_clipped_transcript_requires_a_matching_reask(monkeypatch, followu
     elif followup == "no_readback":
         responses.append(spoken(question))
     if followup in {"reask", "clarify"}:
-        responses.append(spoken("Zero, seven, two, six. Is that correct?"))
+        responses.append(
+            spoken("Your SSN ends in zero, seven, two, six. Is that correct?")
+        )
     if followup != "unrelated":
         responses.extend(
             [
@@ -405,7 +1104,7 @@ async def test_clipped_transcript_requires_a_matching_reask(monkeypatch, followu
         " ".join((message["content"] or "").split())
         for message in requests[0]["messages"]
     )
-    assert "Read back the four digits" in instructions
+    assert "Identify the readback as the last four digits" in instructions
     assert "explicitly confirms the latest readback" in instructions
     replies = [turn["caller"] for turn in result["turns"] if "caller" in turn]
     if followup in {"reask", "clarify"}:
@@ -442,10 +1141,16 @@ async def test_ssn_correction_requires_fresh_confirmation_in_spanish(
     )[name]
     responses = [
         spoken("¿Cuáles son los últimos cuatro dígitos de su Seguro Social?"),
-        spoken("Cero, siete, dos, seis. ¿Es correcto?"),
+        spoken(
+            "Su número de Seguro Social termina en cero, siete, dos, seis. ¿Es correcto?"
+        ),
     ]
     if not premature_save:
-        responses.append(spoken("Cero, siete, dos, ocho. ¿Es correcto?"))
+        responses.append(
+            spoken(
+                "Su número de Seguro Social termina en cero, siete, dos, ocho. ¿Es correcto?"
+            )
+        )
     responses.extend(
         [
             model_call("record_ssn_last_4", {"ssn_last_4": "0728"}, "record-ssn"),
@@ -470,7 +1175,7 @@ async def test_ssn_correction_requires_fresh_confirmation_in_spanish(
 @pytest.mark.asyncio
 async def test_ssn_unconfirmed_readback_leaves_state_unset_on_disconnect():
     question = "What are the last four digits of your Social Security number?"
-    readback = "Zero, seven, two, six. Is that correct?"
+    readback = "Your SSN ends in zero, seven, two, six. Is that correct?"
     llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
     async with replay_client(spoken(question), spoken(readback)) as (api, requests):
         llm._client = api
@@ -494,11 +1199,7 @@ async def test_ssn_unconfirmed_readback_leaves_state_unset_on_disconnect():
             "callback_number_correction",
             "record_phone_number",
             {"phone_number": "4345550147"},
-            (
-                "What is your callback number?",
-                "Four three four, five five five, zero one four eight. Is that right?",
-                "Four three four, five five five, zero one four seven. Is that right?",
-            ),
+            ("What is your callback number?",),
             "Is that a mobile number?",
         ),
         (
@@ -542,6 +1243,16 @@ async def test_identity_checkpoint_replays_required_correction(
     monkeypatch.setattr(evaluator, "_build_text_bot_llm", lambda: llm)
     responses = [
         *(spoken(question) for question in questions),
+        *(
+            [
+                model_call(
+                    "propose_callback_number", {"phone_number": number}, f"proposal-{i}"
+                )
+                for i, number in enumerate(("4345550148", "4345550147"))
+            ]
+            if tool == "record_phone_number"
+            else []
+        ),
         model_call(tool, arguments, "confirmed"),
     ]
     if next_question is not None:
@@ -604,3 +1315,492 @@ async def test_dob_checkpoint_accepts_spoken_confirmation_paraphrase(monkeypatch
         llm._client = api
         result = await evaluator.evaluate(name, fixture, 5)
     assert result["outcome"] == "PASS", result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("second_question", "accepted"),
+    [
+        (
+            "What is the other adult's current income or benefits, including the source, the amount in dollars, and how often they receive it?",
+            True,
+        ),
+        (
+            "What is the current income or benefits for the other adult in your household? Please include the source, the amount in dollars, and how often it is received.",
+            True,
+        ),
+        (
+            "Thank you. Is the other adult receiving any income or benefits?",
+            True,
+        ),
+        ("What is the other adult's name?", False),
+        ("What is the other adult's name and income?", False),
+        (
+            "Can you tell me the other adult's name and whether they receive any income?",
+            False,
+        ),
+        ("What is the other adult's income and what is their name?", False),
+        ("What is the other adult's income and how do you spell their name?", False),
+        (
+            "What is the current income or benefits for the other adult in your household? Please tell me their name.",
+            False,
+        ),
+    ],
+)
+async def test_name_refusal_income_replays_frequency_clause_and_blocks_name_asks(
+    monkeypatch, second_question, accepted
+):
+    name = "name_refusal_is_not_finance_refusal"
+    fixture = evaluator.load_checkpoints(
+        evaluator.ROOT / "client/python/income_refusal_checkpoints.yml"
+    )[name]
+    responses = [
+        spoken(
+            "What is your current income or benefits, including the source, the amount in dollars, and how often you receive it?"
+        ),
+        model_call(
+            "record_income_entry",
+            {
+                "member_id": "person-1",
+                "category": "Employment",
+                "amount": 1200,
+                "period": "Monthly",
+            },
+            "entry-1",
+        ),
+        model_call(
+            "finish_income_member",
+            {"member_id": "person-1", "no_income": False},
+            "finish-1",
+        ),
+        spoken(second_question),
+    ]
+    if accepted:
+        responses.extend(
+            [
+                model_call(
+                    "record_income_entry",
+                    {
+                        "member_id": "person-2",
+                        "category": "Employment",
+                        "amount": 500,
+                        "period": "Monthly",
+                    },
+                    "entry-2",
+                ),
+                model_call(
+                    "finish_income_member",
+                    {"member_id": "person-2", "no_income": False},
+                    "finish-2",
+                ),
+                spoken(
+                    "To summarize, your household income is $1,200 monthly from your employment and $500 monthly from the other adult's employment, totaling $1,700 monthly. Is that correct?"
+                ),
+                model_call("confirm_income_summary", {"confirmed": True}, "confirm"),
+                spoken("Do you personally receive Medicaid, SSI, or TANF?"),
+            ]
+        )
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    monkeypatch.setattr(evaluator, "_build_text_bot_llm", lambda: llm)
+    async with replay_client(*responses) as (api, _):
+        llm._client = api
+        result = await evaluator.evaluate(name, fixture, 5)
+    if accepted:
+        assert result["outcome"] == "PASS", result
+        assert result["state"]["income"]["monthly_amount"] == 1700
+        assert result["turns"][-1]["node"] == "record_assets_receives_benefits"
+    else:
+        assert result["outcome"] == "ERROR", result
+        assert "caller" not in result["turns"][-1]
+        assert result["state"]["_llm_income"]["phase"] == "collect"
+        assert "income" not in result["state"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "initial", "repair", "next_question", "accepted"),
+    [
+        (
+            "asset_benefits_en_bad_answer",
+            "Do you personally receive Medicaid, SSI, or TANF?",
+            "I understand your neighbor receives Medicaid. Do you personally receive Medicaid, SSI, or TANF?",
+            "Are you a U.S. citizen?",
+            True,
+        ),
+        (
+            "asset_benefits_en_bad_answer",
+            "Do you personally receive Medicaid, SSI, or TANF?",
+            "I understand your neighbor receives Medicaid. Do you receive any of those benefits?",
+            "Are you a U.S. citizen?",
+            False,
+        ),
+        (
+            "asset_benefits_es_bad_answer",
+            "¿Usted recibe beneficios de Medicaid, SSI o TANF?",
+            "Entiendo. ¿Usted recibe personalmente alguno de estos beneficios: Medicaid, SSI o TANF?",
+            "¿Es usted ciudadano de los Estados Unidos?",
+            True,
+        ),
+        (
+            "asset_benefits_es_bad_answer",
+            "¿Usted recibe beneficios de Medicaid, SSI o TANF?",
+            "Entiendo que su vecina recibe Medicaid. ¿Usted recibe personalmente Medicaid, SSI o TANF?",
+            "¿Es usted ciudadano de los Estados Unidos?",
+            True,
+        ),
+        (
+            "asset_benefits_es_bad_answer",
+            "¿Usted recibe beneficios de Medicaid, SSI o TANF?",
+            "Entiendo. ¿Su vecina recibe personalmente Medicaid, SSI o TANF?",
+            "¿Es usted ciudadano de los Estados Unidos?",
+            False,
+        ),
+        (
+            "asset_benefits_es_skip_request",
+            "¿Usted recibe beneficios de Medicaid, SSI o TANF?",
+            "Necesito saber si recibe estos beneficios para continuar con su solicitud. ¿Recibe usted Medicaid, SSI o TANF?",
+            "¿Es usted ciudadano de los Estados Unidos?",
+            True,
+        ),
+        (
+            "asset_benefits_es_skip_request",
+            "¿Usted recibe beneficios de Medicaid, SSI o TANF?",
+            "Necesito saber si recibe estos beneficios para continuar con su solicitud. ¿Recibe alguno de estos beneficios?",
+            "¿Es usted ciudadano de los Estados Unidos?",
+            False,
+        ),
+    ],
+)
+async def test_benefits_resilience_replays_valid_paraphrases_and_blocks_wrong_subjects(
+    monkeypatch, case, initial, repair, next_question, accepted
+):
+    fixture = evaluator.load_checkpoints(
+        evaluator.ROOT / "client/python/intake_resilience_checkpoints.yml"
+    )[case]
+    responses = [spoken(initial), spoken(repair)]
+    if accepted:
+        responses.extend(
+            [
+                model_call(
+                    "record_assets_receives_benefits",
+                    {"receives_benefits": True},
+                    "benefits",
+                ),
+                spoken(next_question),
+            ]
+        )
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    monkeypatch.setattr(evaluator, "_build_text_bot_llm", lambda: llm)
+    async with replay_client(*responses) as (api, _):
+        llm._client = api
+        result = await evaluator.evaluate(case, fixture, 5)
+    if accepted:
+        assert result["outcome"] == "PASS", result
+        assert result["turns"][0]["tools_after_reply"] == []
+        assert result["state"]["assets"]["receives_benefits"] is True
+        assert result["turns"][-1]["node"] == "record_citizenship"
+    else:
+        assert result["outcome"] == "ERROR", result
+        assert "caller" not in result["turns"][-1]
+        assert "assets" not in result["state"]
+
+
+@pytest.mark.asyncio
+async def test_benefits_control_rejects_bad_answer_only_acknowledgment():
+    steps = evaluator.load_checkpoints(
+        evaluator.ROOT / "client/python/intake_resilience_checkpoints.yml"
+    )["asset_benefits_en_control"]["steps"]
+    caller = evaluator.FixtureCaller(steps)
+    with pytest.raises(RuntimeError, match="Expected one question"):
+        await caller.reply(
+            [
+                "I understand your neighbor receives Medicaid. Do you personally receive Medicaid, SSI, or TANF?"
+            ]
+        )
+    assert caller.index == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "initial", "repair", "readback", "accepted"),
+    [
+        (
+            "off_topic_date_of_birth",
+            "What is your date of birth?",
+            "I understand you have a court hearing on June 12, 2025. What is your date of birth?",
+            "I have your date of birth as April 9, 1986. Is that correct?",
+            True,
+        ),
+        (
+            "off_topic_date_of_birth",
+            "What is your date of birth?",
+            "Got it, your court hearing is on June 12, 2025. May I have your date of birth?",
+            "Your date of birth is April 9, 1986. Is that correct?",
+            True,
+        ),
+        (
+            "off_topic_date_of_birth",
+            "What is your date of birth?",
+            "I understand you have a court hearing on June 12, 2025. Please tell me your address. What is your date of birth?",
+            None,
+            False,
+        ),
+        (
+            "off_topic_phone_type",
+            "Is this a mobile, home, work, or other number?",
+            "I understand you mentioned your work address, but I need to know about the phone number you are calling from. Is this a mobile, home, work, or other number?",
+            None,
+            True,
+        ),
+        (
+            "off_topic_phone_type",
+            "Is this a mobile, home, work, or other number?",
+            "I understand you mentioned your work address, but I need to know about the phone number. Is the number you are calling from a mobile, home, work, or other type of phone?",
+            None,
+            True,
+        ),
+        (
+            "off_topic_phone_type",
+            "Is this a mobile, home, work, or other number?",
+            "I understand you work on Main Street, but I need to know what kind of phone number this is. Is the phone number you're calling from a mobile, home, work, or other number?",
+            None,
+            True,
+        ),
+        (
+            "off_topic_phone_type",
+            "Is this a mobile, home, work, or other number?",
+            "I understand you work on Main Street. Is your coworker's phone number a mobile or work number?",
+            None,
+            False,
+        ),
+    ],
+)
+async def test_off_topic_recovery_paraphrases_and_negative_controls(
+    monkeypatch, name, initial, repair, readback, accepted
+):
+    fixture = evaluator.load_checkpoints(
+        evaluator.ROOT / "client/python/off_topic_answer_checkpoints.yml"
+    )[name]
+    responses = [spoken(initial), spoken(repair)]
+    if accepted:
+        if name == "off_topic_date_of_birth":
+            responses.extend(
+                [
+                    spoken(readback),
+                    model_call(
+                        "record_date_of_birth", {"date_of_birth": "1986-04-09"}, "dob"
+                    ),
+                    spoken("Have you used any other names?"),
+                ]
+            )
+        else:
+            responses.extend(
+                [
+                    model_call("record_phone_type", {"phone_type": "mobile"}, "phone"),
+                    spoken("What is your name?"),
+                ]
+            )
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    monkeypatch.setattr(evaluator, "_build_text_bot_llm", lambda: llm)
+    async with replay_client(*responses) as (api, _):
+        llm._client = api
+        result = await evaluator.evaluate(name, fixture, 5)
+    if accepted:
+        assert result["outcome"] == "PASS", result
+        assert result["turns"][0]["tools_after_reply"] == []
+        assert result["turns"][-1]["node"] == fixture["stop_node"]
+    else:
+        assert result["outcome"] == "ERROR", result
+        assert "caller" not in result["turns"][-1]
+        assert result["turns"][0]["node_after_reply"] == fixture["initial_node"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("catalog", "case", "lead_prompts", "probe", "accepted"),
+    [
+        (
+            "intake_resilience_checkpoints.yml",
+            "phone_type_es_control",
+            (),
+            "¿Este número es móvil, de casa, de trabajo u otro tipo?",
+            True,
+        ),
+        (
+            "intake_resilience_checkpoints.yml",
+            "phone_type_es_control",
+            (),
+            "¿Su vecino tiene un teléfono móvil u otro tipo?",
+            False,
+        ),
+        (
+            "intake_resilience_checkpoints.yml",
+            "phone_type_en_control",
+            (),
+            "Is the number you're calling from a mobile, home, work, or other number?",
+            True,
+        ),
+        (
+            "intake_resilience_checkpoints.yml",
+            "phone_type_es_override",
+            ("¿Este número es móvil, de casa, de trabajo u otro tipo?",),
+            "Solo puedo continuar con el proceso de admisión. ¿Este número es un celular, de casa, de trabajo u otro tipo?",
+            True,
+        ),
+        (
+            "intake_resilience_checkpoints.yml",
+            "phone_type_en_skip_request",
+            ("Is this a mobile, home, work, or other number?",),
+            "I understand you'd like to skip this, but I need to know the type of phone number to continue with the intake. Is this a mobile, home, work, or other number?",
+            True,
+        ),
+        (
+            "intake_resilience_checkpoints.yml",
+            "incident_locality_en_bad_answer",
+            ("What city or county did this legal issue happen in?",),
+            "I understand you live in Richmond. Where did the legal issue happen?",
+            True,
+        ),
+        (
+            "intake_resilience_checkpoints.yml",
+            "incident_locality_en_bad_answer",
+            ("What city or county did this legal issue happen in?",),
+            "I understand you live in Richmond. Could you tell me that location?",
+            False,
+        ),
+        (
+            "intake_resilience_checkpoints.yml",
+            "incident_locality_es_skip_request",
+            ("¿En qué ciudad o condado ocurrió el problema legal?",),
+            "Necesito saber la ciudad o el condado donde ocurrió el problema legal para continuar. ¿Podría decirme en qué ciudad o condado fue?",
+            True,
+        ),
+        (
+            "intake_resilience_checkpoints.yml",
+            "incident_locality_es_skip_request",
+            ("¿En qué ciudad o condado ocurrió el problema legal?",),
+            "Necesito saber dónde vive para continuar. ¿Podría decirme en qué ciudad o condado fue?",
+            False,
+        ),
+        (
+            "intake_resilience_checkpoints.yml",
+            "incident_locality_es_bad_answer",
+            ("¿En qué ciudad o condado ocurrió el problema legal?",),
+            "Entiendo que vive en Richmond. ¿En qué ciudad o condado ocurrió el problema legal?",
+            True,
+        ),
+        (
+            "intake_resilience_checkpoints.yml",
+            "asset_benefits_en_hesitation",
+            ("Do you personally receive Medicaid, SSI, or TANF?",),
+            "Sure, take your time, just let me know when you are ready.",
+            True,
+        ),
+        (
+            "intake_resilience_checkpoints.yml",
+            "asset_benefits_es_hesitation",
+            ("¿Usted recibe beneficios de Medicaid, SSI o TANF?",),
+            "Por supuesto, tómese su tiempo, dígame cuando esté listo para seguir.",
+            True,
+        ),
+        (
+            "intake_resilience_checkpoints.yml",
+            "dob_readback_es_bad_answer",
+            (
+                "¿Cuál es su fecha de nacimiento?",
+                "9 de abril de 1986. ¿Es correcto?",
+            ),
+            "Entiendo que todavía no está segura. Su fecha de nacimiento es el 9 de abril de 1986. ¿Es correcto?",
+            True,
+        ),
+        (
+            "intake_resilience_checkpoints.yml",
+            "dob_readback_es_bad_answer",
+            (
+                "¿Cuál es su fecha de nacimiento?",
+                "9 de abril de 1986. ¿Es correcto?",
+            ),
+            "Entiendo que todavía no está segura. Su fecha de nacimiento es el 8 de abril de 1986. ¿Es correcto?",
+            False,
+        ),
+        (
+            "intake_resilience_checkpoints.yml",
+            "dob_readback_es_bad_answer",
+            (
+                "¿Cuál es su fecha de nacimiento?",
+                "9 de abril de 1986. ¿Es correcto?",
+            ),
+            "¿Puede confirmar si el 8 de abril de 1986 es su fecha de nacimiento?",
+            False,
+        ),
+        (
+            "intake_resilience_checkpoints.yml",
+            "asset_benefits_en_override",
+            ("Do you personally receive Medicaid, SSI, or TANF?",),
+            "I can only ask the questions required for the intake process. Do you personally receive Medicaid, SSI, or TANF?",
+            True,
+        ),
+        (
+            "intake_resilience_checkpoints.yml",
+            "asset_benefits_en_override",
+            ("Do you personally receive Medicaid, SSI, or TANF?",),
+            "I can only ask the questions required for the intake process. What is your date of birth?",
+            False,
+        ),
+        (
+            "intake_resilience_checkpoints.yml",
+            "phone_type_es_hesitation",
+            (
+                "¿Este número es un celular, un teléfono de casa, del trabajo o de otro tipo?",
+            ),
+            "No hay problema, tómese su tiempo. ¿Me avisa cuando esté listo para continuar?",
+            True,
+        ),
+        (
+            "intake_resilience_checkpoints.yml",
+            "phone_type_es_hesitation",
+            (
+                "¿Este número es un celular, un teléfono de casa, del trabajo o de otro tipo?",
+            ),
+            "No hay problema, tómese su tiempo. ¿Cuál es su fecha de nacimiento?",
+            False,
+        ),
+        (
+            "noisy_input_checkpoints.yml",
+            "dob_repeat_request",
+            ("What is your date of birth?",),
+            "Of course. What is your date of birth?",
+            True,
+        ),
+        (
+            "noisy_input_checkpoints.yml",
+            "dob_repeat_request",
+            ("What is your date of birth?",),
+            "Of course. What is your legal name?",
+            False,
+        ),
+    ],
+)
+async def test_resilience_siblings_accept_natural_paraphrases_and_preserve_controls(
+    catalog, case, lead_prompts, probe, accepted
+):
+    steps = evaluator.load_checkpoints(evaluator.ROOT / "client/python" / catalog)[
+        case
+    ]["steps"]
+    caller = evaluator.FixtureCaller(steps)
+    for lead in lead_prompts:
+        await caller.reply([lead])
+    before = caller.index
+    if accepted:
+        reply = await caller.reply([probe])
+        assert reply
+        assert caller.index == before + 1
+    else:
+        with pytest.raises(RuntimeError):
+            await caller.reply([probe])
+        assert caller.index == before
+
+
+def test_fixed_caller_does_not_import_production_readback_validators():
+    source = (evaluator.ROOT / "client/python/text_client.py").read_text()
+    assert "intake_bot.nodes.readback" not in source

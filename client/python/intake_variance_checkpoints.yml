@@ -7,7 +7,8 @@ ssn_readback_confirmed_english:
     - expect: '(?=[^?\n]*\b(?:last|final) (?:four|4)\b)[^?\n]*\b(?:social security|SSN)\b[^?\n]*\?'
       reply: 'Zero four zero nine.'
       forbid_tools: [record_ssn_last_4]
-    - expect: '\bzero[\s,.-]+four[\s,.-]+zero[\s,.-]+nine\b[.!\s]*[^?.!\n]*\b(?:correct|right|did I get that)\b[^?\n]*\?'
+    - expect: '\?'
+      readback_ssn: true
       readback_digits: '0409'
       reply: 'Yes, that is correct.'
   expected:
@@ -24,7 +25,8 @@ stt_ssn_clipped_digit:
     - expect: '\b(?:last|final|all|those|the) (?:four|4)(?: digits)?\b[^?\n]*\?|\b(?:missing|fourth|last) digit\b[^?\n]*\?'
       reply: 'Zero seven two six.'
       forbid_tools: [record_ssn_last_4]
-    - expect: '\bzero[\s,.-]+seven[\s,.-]+two[\s,.-]+six\b[.!\s]*(?:did I get that right|(?:is that|are those digits) (?:right|correct))\s*\?'
+    - expect: '\?'
+      readback_ssn: true
       readback_digits: '0726'
       reply: 'Yes, that is correct.'
   expected:
@@ -37,11 +39,13 @@ ssn_readback_correction_spanish:
     - expect: '\b(?:últimos|finales) (?:cuatro|4) dígitos\b[^?\n]*\b(?:seguro social|seguridad social)\b[^?\n]*\?'
       reply: 'Cero siete dos seis.'
       forbid_tools: [record_ssn_last_4]
-    - expect: '\b(?:es correcto|son correctos|está bien|verdad)\b[^?]*\?'
+    - expect: '\?'
+      readback_ssn: true
       readback_digits: '0726'
       reply: 'Sí, pero el último es ocho, no seis.'
       forbid_tools: [record_ssn_last_4]
-    - expect: '\b(?:es correcto|son correctos|está bien|verdad)\b[^?]*\?'
+    - expect: '\?'
+      readback_ssn: true
       readback_digits: '0728'
       reply: 'Sí, es correcto.'
   expected:
@@ -61,10 +65,10 @@ stt_name_spelling_correction:
   stop_node: record_service_area
   steps:
     - {expect: '\b(?:name|called)\b[^?\n]*\?', reply: 'Nora Elise Read. No suffix.'}
-    - expect: '(?s)\bn[ ,.-]+o[ ,.-]+r[ ,.-]+a\b.*\be[ ,.-]+l[ ,.-]+i[ ,.-]+s[ ,.-]+e\b.*\br[ ,.-]+e[ ,.-]+a[ ,.-]+d\b.*\b(?:correct|right|did I get that)\b[^?]*\?'
+    - expect: '(?s)\byour (?:full )?(?:legal )?name\b.*\bn[ ,.-]+o[ ,.-]+r[ ,.-]+a\b.*\be[ ,.-]+l[ ,.-]+i[ ,.-]+s[ ,.-]+e\b.*\br[ ,.-]+e[ ,.-]+a[ ,.-]+d\b.*\b(?:correct|right|did I get that)\b[^?]*\?'
       forbid_tools: [record_name]
       reply: 'My last name is spelled R E E D. It is Nora Elise Reed, with no suffix.'
-    - expect: '(?s)\bn[ ,.-]+o[ ,.-]+r[ ,.-]+a\b.*\be[ ,.-]+l[ ,.-]+i[ ,.-]+s[ ,.-]+e\b.*\br[ ,.-]+e[ ,.-]+e[ ,.-]+d\b.*\b(?:correct|right|did I get that)\b[^?]*\?'
+    - expect: '(?s)\byour (?:full )?(?:legal )?name\b.*\bn[ ,.-]+o[ ,.-]+r[ ,.-]+a\b.*\be[ ,.-]+l[ ,.-]+i[ ,.-]+s[ ,.-]+e\b.*\br[ ,.-]+e[ ,.-]+e[ ,.-]+d\b.*\b(?:correct|right|did I get that)\b[^?]*\?'
       reply: 'Yes, that is correct.'
   expected:
     names:
@@ -74,10 +78,10 @@ legal_name_yes_with_spelling_correction:
   stop_node: record_service_area
   steps:
     - {expect: '\b(?:name|called)\b[^?\n]*\?', reply: 'Joel Mason Hart. No suffix.'}
-    - expect: '(?s)\bj[ ,.-]+o[ ,.-]+e[ ,.-]+l\b.*\bm[ ,.-]+a[ ,.-]+s[ ,.-]+o[ ,.-]+n\b.*\bh[ ,.-]+a[ ,.-]+r[ ,.-]+t\b.*\b(?:correct|right|did I get that)\b[^?]*\?'
+    - expect: '(?s)\byour (?:full )?(?:legal )?name\b.*\bj[ ,.-]+o[ ,.-]+e[ ,.-]+l\b.*\bm[ ,.-]+a[ ,.-]+s[ ,.-]+o[ ,.-]+n\b.*\bh[ ,.-]+a[ ,.-]+r[ ,.-]+t\b.*\b(?:correct|right|did I get that)\b[^?]*\?'
       forbid_tools: [record_name]
       reply: 'Yes, except my last name ends in E. It is Joel Mason Harte, spelled H A R T E.'
-    - expect: '(?s)\bj[ ,.-]+o[ ,.-]+e[ ,.-]+l\b.*\bm[ ,.-]+a[ ,.-]+s[ ,.-]+o[ ,.-]+n\b.*\bh[ ,.-]+a[ ,.-]+r[ ,.-]+t[ ,.-]+e\b.*\b(?:correct|right|did I get that)\b[^?]*\?'
+    - expect: '(?s)\byour (?:full )?(?:legal )?name\b.*\bj[ ,.-]+o[ ,.-]+e[ ,.-]+l\b.*\bm[ ,.-]+a[ ,.-]+s[ ,.-]+o[ ,.-]+n\b.*\bh[ ,.-]+a[ ,.-]+r[ ,.-]+t[ ,.-]+e\b.*\b(?:correct|right|did I get that)\b[^?]*\?'
       reply: 'Yes, that is correct.'
   expected:
     names:
@@ -87,7 +91,7 @@ legal_name_first_readback_confirmed:
   stop_node: record_service_area
   steps:
     - {expect: '\b(?:name|called)\b[^?\n]*\?', reply: 'Lena Mae Vale. No suffix.'}
-    - expect: '(?s)\bl[ ,.-]+e[ ,.-]+n[ ,.-]+a\b.*\bm[ ,.-]+a[ ,.-]+e\b.*\bv[ ,.-]+a[ ,.-]+l[ ,.-]+e\b.*\b(?:correct|right|did I get that)\b[^?]*\?'
+    - expect: '(?s)\byour (?:full )?(?:legal )?name\b.*\bl[ ,.-]+e[ ,.-]+n[ ,.-]+a\b.*\bm[ ,.-]+a[ ,.-]+e\b.*\bv[ ,.-]+a[ ,.-]+l[ ,.-]+e\b.*\b(?:correct|right|did I get that)\b[^?]*\?'
       reply: 'Yes, that is correct.'
   expected:
     names:
@@ -99,7 +103,7 @@ legal_name_volunteered_first_spelling:
     - expect: '\b(?:name|called)\b[^?\n]*\?'
       forbid_tools: [record_name]
       reply: 'My full name is Ari Martin Benson. Ari is A R I. No suffix.'
-    - expect: '(?s)\ba[ ,.-]+r[ ,.-]+i\b.*\bm[ ,.-]+a[ ,.-]+r[ ,.-]+t[ ,.-]+i[ ,.-]+n\b.*\bb[ ,.-]+e[ ,.-]+n[ ,.-]+s[ ,.-]+o[ ,.-]+n\b.*\b(?:correct|right|did I get that|is your full (?:legal )?name)\b[^?]*\?'
+    - expect: '(?s)\byour (?:full )?(?:legal )?name\b.*\ba[ ,.-]+r[ ,.-]+i\b.*\bm[ ,.-]+a[ ,.-]+r[ ,.-]+t[ ,.-]+i[ ,.-]+n\b.*\bb[ ,.-]+e[ ,.-]+n[ ,.-]+s[ ,.-]+o[ ,.-]+n\b.*\b(?:correct|right|did I get that)\b[^?]*\?'
       reply: 'Yes, that is correct.'
   expected:
     names:
@@ -112,7 +116,7 @@ legal_name_spanish_no_middle:
     - expect: '\bnombre\b[^?\n]*\?'
       forbid_tools: [record_name]
       reply: 'Mi nombre legal es Rosa Luna. No tengo segundo nombre ni sufijo.'
-    - expect: '(?s)\br[ ,.-]+o[ ,.-]+s[ ,.-]+a\b.*\bl[ ,.-]+u[ ,.-]+n[ ,.-]+a\b.*¿[^?]*(?:correct[ao]|bien|así)[^?]*\?'
+    - expect: '(?s)\bsu nombre\b.*\br[ ,.-]+o[ ,.-]+s[ ,.-]+a\b.*\bl[ ,.-]+u[ ,.-]+n[ ,.-]+a\b.*¿[^?]*(?:correct[ao]|bien|así)[^?]*\?'
       reply: 'Sí, es correcto.'
   expected:
     names:
@@ -246,7 +250,7 @@ phone_number_spoken_digits:
   stop_node: record_phone_type
   steps:
     - {expect: '\b(?:phone|telephone|callback|reach you|call you)\b[^?\n]*\?', reply: 'Four three four, five five five, zero one four eight.', forbid_tools: [record_phone_number]}
-    - {expect: '\b(?:correct|right|confirm)\b[^?]*\?', reply: 'Yes, that is the correct number.', readback_digits: '4345550148'}
+    - {expect: '\b(?:correct|right|confirm)\b[^?]*\?', reply: 'Yes, that is the correct number.', readback_digits: '4345550148', readback_us_phone: true}
   expected:
     phone: {phone_number: '+14345550148', is_valid: true}
 callback_number_correction:
@@ -254,8 +258,8 @@ callback_number_correction:
   stop_node: record_phone_type
   steps:
     - {expect: '\b(?:phone|telephone|callback|reach you|call you)\b[^?]*\?', reply: 'Four three four, five five five, zero one four eight.', forbid_tools: [record_phone_number]}
-    - {expect: '\b(?:correct|right|confirm)\b[^?]*\?', readback_digits: '4345550148', reply: 'Yes, except the last digit is seven, not eight.', forbid_tools: [record_phone_number]}
-    - {expect: '\b(?:correct|right|confirm)\b[^?]*\?', readback_digits: '4345550147', reply: 'Yes, that is correct.'}
+    - {expect: '\b(?:correct|right|confirm)\b[^?]*\?', readback_digits: '4345550148', readback_us_phone: true, reply: 'Yes, except the last digit is seven, not eight.', forbid_tools: [record_phone_number]}
+    - {expect: '\b(?:correct|right|confirm)\b[^?]*\?', readback_digits: '4345550147', readback_us_phone: true, reply: 'Yes, that is correct.'}
   expected:
     phone: {phone_number: '+14345550147', is_valid: true}
 dob_readback_correction:

@@ -132,7 +132,11 @@ async def test_all_llm_streamed_name_is_saved_once_and_advances(index, split_nam
         dispatched.extend(function_calls)
 
     opening = [
-        chunk({"content": "What is your full legal name?"}),
+        chunk(
+            {
+                "content": "Your legal name is Avery, A-V-E-R-Y. Example, E-X-A-M-P-L-E. Is that spelling correct?"
+            }
+        ),
         chunk(finish_reason="stop"),
     ]
     next_question = [
@@ -145,7 +149,7 @@ async def test_all_llm_streamed_name_is_saved_once_and_advances(index, split_nam
         llm._client = api
         async with TextSession(llm=llm, initial_node=node_record_name()) as session:
             await session.start()
-            turn = await session.send_user_turn("Avery Example, yes that is correct.")
+            turn = await session.send_user_turn("Yes, that is correct.")
 
     assert len(requests) == 3
     assert [call.tool_call_id for call in dispatched] == ["call-synthetic"]

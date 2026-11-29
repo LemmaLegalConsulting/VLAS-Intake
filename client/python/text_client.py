@@ -9,6 +9,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
@@ -29,7 +30,6 @@ from test_manager import TestRunner
 
 from intake_bot.bot import _build_conversational_llm, open_case_classifier
 from intake_bot.nodes.nodes import NodeDependencies
-from intake_bot.nodes.readback import readback_digits
 from intake_bot.nodes.validator import IntakeValidator
 from intake_bot.services.dialpad import SMS
 from intake_bot.services.gemma_classifier import ClarificationExchange, Matched
@@ -59,6 +59,296 @@ class Caller(Protocol):
     async def reply(self, assistant_text: Sequence[str]) -> str: ...
 
 
+_JOINED_QUESTION = re.compile(
+    r"(?:\b(?:and|also|y|además)\s+|[;:]\s*)"
+    r"(?:what|which|who|where|when|why|"
+    r"how(?!\s+(?:often|frequently)\s+(?:(?:you|they|he|she)\s+(?:receive|get|earn|are paid)|(?:it(?:['’]s| is)|they(?:['’]re| are))\s+(?:received|paid))\b)|"
+    r"(?:do|are|can|could|would) you|is (?:this|that|your)|"
+    r"(?:(?:please|i (?:need|want) you to) )?(?:(?:tell|give|show) me|(?:state|provide|confirm|share) your)|"
+    r"qu[eé]|cu[aá]l(?:es)?|d[oó]nde|cu[aá]ndo|c[oó]mo|qui[eé]n|tiene|recibe|puede|es su|"
+    r"(?:por favor[,]? )?(?:d[ií]game|deme|ind[ií]queme|conf[ií]rmeme))\b",
+    re.IGNORECASE,
+)
+
+
+_NEUTRAL_QUESTION_PREFACE = re.compile(
+    r"(?:thank you|thanks|okay|ok|all right|got it|sure|of course|certainly|"
+    r"i understand|no problem|take your time|"
+    r"(?:i['’]m )?sorry(?:, i (?:didn['’]t quite (?:get|catch) that|(?:can['’]t|cannot) do that))?|"
+    r"(?:i['’]m sorry, )?i can only (?:continue(?: with (?:the|your) intake(?: process)?)?|"
+    r"ask(?: the)? questions(?: (?:required|needed) for (?:the|your) intake(?: process)?| to collect information for (?:the|your) intake(?: process)?)?|"
+    r"collect (?:information|facts) for (?:the|your) intake(?: process)?|"
+    r"help(?: you)? with (?:the|your) intake(?: process)?)|"
+    r"gracias|entiendo|comprendo|bien|de acuerdo|claro|por supuesto|no hay problema|t[oó]mese su tiempo|"
+    r"(?:lo siento, )?solo puedo (?:continuar(?: con (?:el proceso de admisi[oó]n|su solicitud))?|"
+    r"hacer(?: las)? preguntas(?: (?:necesarias|requeridas) para (?:el proceso de admisi[oó]n|su solicitud)| para (?:recopilar informaci[oó]n para )?(?:el proceso de admisi[oó]n|su solicitud))?|"
+    r"recopilar (?:informaci[oó]n|datos) para (?:el proceso de admisi[oó]n|su solicitud)|"
+    r"ayudar(?:le)? con (?:el proceso de admisi[oó]n|su solicitud))|"
+    r"lo siento(?:, no puedo hacer eso)?|disculpe)",
+    re.IGNORECASE,
+)
+
+
+_PHONE_KIND_EN = (
+    r"(?:a |an )?(?:(?:mobile|cell(?:ular)?|landline|home|work|office|other(?: type)?)"
+    r"(?: phone(?: number)?| number)?|other type of (?:phone(?: number)?|number))"
+)
+_PHONE_KIND_LIST_EN = rf"{_PHONE_KIND_EN}(?:(?:,? or |, ){_PHONE_KIND_EN})*"
+_PHONE_KIND_ES = (
+    r"(?:un |una )?(?:n[uú]mero (?:de )?)?(?:tel[eé]fono )?(?:de (?:su |un |una )?|del )?"
+    r"(?:m[oó]vil|celular|fijo|casa|domicilio|trabajo|otro tipo)"
+)
+_PHONE_KIND_LIST_ES = rf"{_PHONE_KIND_ES}(?:(?:,? [ou] |, ){_PHONE_KIND_ES})*"
+_PHONE_TYPE_QUESTION = re.compile(
+    rf"is the (?:phone )?number you(?:['’]re| are) calling from {_PHONE_KIND_LIST_EN}|"
+    rf"(?:is (?:this|that|it)(?: (?:phone )?number)?|is your (?:phone )?number) "
+    rf"{_PHONE_KIND_LIST_EN}|"
+    r"what (?:type|kind) of (?:phone(?: number)?|number) (?:is (?:this|it|that)|do you use)|"
+    rf"(?:(?:este|ese) (?:n[uú]mero )?es|es(?: (?:este|ese)(?: n[uú]mero)?)?|el n[uú]mero (?:desde el que|del que) llama es) "
+    rf"{_PHONE_KIND_LIST_ES}|"
+    r"qu[eé] tipo de (?:n[uú]mero de )?tel[eé]fono (?:es(?: este)?|usa|tiene)|"
+    r"es un tel[eé]fono que (?:(?:puede llevar|lleva) (?:con usted|consigo)|lleva) "
+    r"(?:a todas partes|fuera de casa)(?:, como un celular)?(?:,? o (?:es )?un tel[eé]fono fijo(?: de casa)?)?",
+    re.IGNORECASE,
+)
+
+
+_CALLER_DIGITS = {
+    word: str(value)
+    for words in (
+        "zero one two three four five six seven eight nine",
+        "cero uno dos tres cuatro cinco seis siete ocho nueve",
+    )
+    for value, word in enumerate(words.split())
+}
+_CALLER_DIGIT_PAT = rf"(?:[0-9]|{'|'.join(_CALLER_DIGITS)})"
+_CALLER_SSN_VALUE = rf"(?P<digits>{_CALLER_DIGIT_PAT}(?: {_CALLER_DIGIT_PAT}){{3}})"
+_CALLER_SSN_CONFIRM = re.compile(
+    r"(?:(?:thank you|thanks|gracias|okay|ok|bien|de acuerdo) )*"
+    r"(?:(?:just to confirm|to confirm|(?:solo )?para confirmar) )?"
+    r"(?:(?:the )?(?:last|final) (?:four|4) digits of your (?:social security number|ssn) (?:are|were)|"
+    r"your (?:social security number|ssn) ends in|"
+    r"(?:los )?(?:ultimos|finales) (?:cuatro|4) digitos de su (?:numero de )?(?:seguro|seguridad) social son|"
+    r"su (?:numero de )?(?:seguro|seguridad) social termina en) "
+    rf"{_CALLER_SSN_VALUE} "
+    r"(?:is (?:that|this|it) (?:right|correct|accurate)|did i get (?:that|it)(?: right| correct)?|"
+    r"are (?:those|these)(?: digits)? (?:right|correct)|(?:es|esta) (?:eso )?(?:correct[oa]s?|bien|cierto)|"
+    r"son correctos|es asi|verdad|correct[oa]?|right)"
+)
+_CALLER_SSN_DIRECT_Q = re.compile(
+    r"(?:(?:thank you|thanks|gracias|okay|ok|bien|de acuerdo) )*"
+    r"(?:(?:just to confirm|to confirm|(?:solo )?para confirmar) )?"
+    r"(?:are (?:the )?(?:last|final) (?:four|4) digits of your (?:social security number|ssn)|"
+    r"son (?:los )?(?:ultimos|finales) (?:cuatro|4) digitos de su (?:numero de )?(?:seguro|seguridad) social) "
+    rf"{_CALLER_SSN_VALUE}"
+)
+_CALLER_CALLBACK_NUM = (
+    rf"\+?\(?\b(?:[0-9]+|{'|'.join(_CALLER_DIGITS)})\b"
+    rf"(?:[-+().,\s]+\b(?:[0-9]+|{'|'.join(_CALLER_DIGITS)})\b)*\)?"
+)
+_CALLER_CALLBACK_ASSERT = re.compile(
+    r"(?:(?:your (?:(?:call ?back|phone|telephone) )?number (?:is|was)|"
+    r"i (?:have|heard|wrote down)(?: your (?:(?:call ?back|phone|telephone) )?number as)?|"
+    r"you said(?: your (?:(?:call ?back|phone|telephone) )?number (?:is|was))?|"
+    r"su n[uú]mero(?: de tel[eé]fono)? es|"
+    r"tengo(?: su n[uú]mero(?: de tel[eé]fono)?(?: como)?)?) )?"
+    rf"(?P<number>{_CALLER_CALLBACK_NUM})",
+    re.IGNORECASE,
+)
+_CALLER_CALLBACK_Q = re.compile(
+    r"(?:(?:just to confirm|to confirm|(?:solo )?para confirmar),?\s+)?"
+    r"(?:is your (?:(?:call ?back|phone|telephone) )?number[, ]+|"
+    r"(?:can|could) you(?: please)? confirm (?:that )?your (?:(?:call ?back|phone|telephone) )?number is |"
+    r"es su n[uú]mero(?: de tel[eé]fono)?[, ]+|"
+    r"(?:podr[ií]a |puede )?confirm(?:arme|ar|a|e)(?: si| que)? su n[uú]mero(?: de tel[eé]fono)? es )"
+    rf"(?P<number>{_CALLER_CALLBACK_NUM})(?:\s+(?:correct|right|accurate))?",
+    re.IGNORECASE,
+)
+_CALLER_CALLBACK_NEG = re.compile(
+    r"\b(?:old|previous|do not use|don't use|no use|anterior|viejo|antiguo|changing from|switching from)\b",
+    re.IGNORECASE,
+)
+_CALLER_INCIDENT_SUBJ_EN = (
+    r"(?:the|this|your) (?:(?:legal )?(?:issue|problem|incident)|events?)"
+)
+_CALLER_INCIDENT_SUBJ_ES = r"(?:(?:el|la|este|esta|su) )?(?:problema|incidente|asunto|situacion|hechos?)(?: legal(?:es)?)?"
+_CALLER_INCIDENT_Q = re.compile(
+    rf"(?:(?:where(?: exactly)?|(?:in )?(?:what|which) (?:city|county|locality|place)(?: or (?:city|county))?) "
+    rf"did (?:it|this|that|{_CALLER_INCIDENT_SUBJ_EN}) (?:happen|occur|take place)(?: in)?|"
+    rf"(?:what|which) is the (?:city|county|locality|place)(?: or (?:city|county))? where {_CALLER_INCIDENT_SUBJ_EN} (?:happened|occurred|took place)|"
+    rf"(?:can|could) you (?:please )?tell me (?:where(?: exactly)?|(?:in )?(?:what|which) (?:city|county|locality|place)(?: or (?:city|county))?|the (?:city|county|locality|place)(?: or (?:city|county))? where) "
+    rf"(?:it|this|that|{_CALLER_INCIDENT_SUBJ_EN}) (?:happened|occurred|took place)(?: in)?|"
+    rf"(?:(?:podria|puede) (?:por favor )?decirme(?: por favor)? )?(?:donde|en que (?:ciudad|condado|localidad|lugar)(?: o (?:ciudad|condado))?) "
+    rf"(?:(?:ocurrio|sucedio|paso|tuvo lugar)(?: (?:{_CALLER_INCIDENT_SUBJ_ES}|eso))?|(?:{_CALLER_INCIDENT_SUBJ_ES}|eso) (?:ocurrio|sucedio|paso|tuvo lugar))|"
+    rf"(?:podria|puede) (?:por favor )?decirme(?: por favor)? (?:el|la) (?:ciudad|condado|localidad|lugar)(?: o (?:ciudad|condado))? donde "
+    rf"(?:(?:ocurrio|sucedio|paso|tuvo lugar)(?: (?:{_CALLER_INCIDENT_SUBJ_ES}|eso))?|(?:{_CALLER_INCIDENT_SUBJ_ES}|eso) (?:ocurrio|sucedio|paso|tuvo lugar)))"
+)
+_CALLER_INCIDENT_REF_Q = re.compile(
+    r"(?:(?:can|could) you (?:please )?tell me (?:(?:that|the) (?:location|place)|(?:what|which) (?:city|county|locality|place)(?: or (?:city|county))? it was in)"
+    r"(?: or would you prefer to say you don t know)?|"
+    r"podria decirme (?:(?:el|ese) lugar|esa informacion|el nombre de (?:la ciudad(?: o (?:el )?condado)?|el condado)|"
+    r"en que (?:ciudad|condado|localidad|lugar)(?: o (?:ciudad|condado))? fue))"
+)
+_CALLER_INCIDENT_REF_CTX = re.compile(
+    rf"(?:(?:i understand(?: you d| you would)? like to skip this but )?"
+    rf"i need to know (?:the (?:city|county|locality|place)(?: or (?:city|county))? )?where (?:it|{_CALLER_INCIDENT_SUBJ_EN}) (?:happened|occurred|took place)"
+    r"(?: to (?:see if we can help|continue(?: with the intake)?))?|"
+    r"(?:i m sorry )?i can only ask about (?:the location of )?the (?:legal issue|incident)|"
+    rf"(?:entiendo que desea saltar esta pregunta pero )?"
+    rf"necesito saber (?:en que (?:ciudad|condado|localidad|lugar)(?: o (?:ciudad|condado))?|la ciudad o el condado donde|donde) "
+    rf"(?:(?:ocurrio|sucedio|paso|tuvo lugar)(?: (?:{_CALLER_INCIDENT_SUBJ_ES}|eso))?|(?:{_CALLER_INCIDENT_SUBJ_ES}|eso) (?:ocurrio|sucedio|paso|tuvo lugar))"
+    r"(?: para continuar(?: con su solicitud)?)?)"
+)
+_CALLER_INCIDENT_RESIDENCE = re.compile(
+    r"\b(?:live|lived|living|home|residence|viv[eoia]\w*|vivienda|hogar|domicilio)\b"
+)
+
+
+def _caller_fold_words(text: str) -> str:
+    ascii_text = (
+        unicodedata.normalize("NFKD", text.casefold())
+        .encode("ascii", "ignore")
+        .decode()
+    )
+    return " ".join(re.findall(r"[a-z0-9]+", ascii_text))
+
+
+def _caller_readback_digits(text: str) -> str:
+    cleaned = re.sub(
+        r"\b(?:last (?:four|4)|[úu]ltimos (?:cuatro|4))\b", "", text.casefold()
+    )
+    return "".join(
+        _CALLER_DIGITS.get(token, token)
+        for token in re.findall(r"\w+", cleaned)
+        if token in _CALLER_DIGITS or token.isdigit()
+    )
+
+
+def _caller_ssn_readback_digits(question: str) -> str:
+    if not question.rstrip().endswith("?") or question.count("?") != 1:
+        return ""
+    words = _caller_fold_words(question)
+    match = _CALLER_SSN_CONFIRM.fullmatch(words) or _CALLER_SSN_DIRECT_Q.fullmatch(
+        words
+    )
+    return _caller_readback_digits(match["digits"]) if match else ""
+
+
+def _caller_callback_readback_digits(question: str) -> str:
+    question = question.strip()
+    if not question.endswith("?") or question.count("?") != 1:
+        return ""
+    clauses = [
+        clause.strip()
+        for clause in re.split(r"(?<![0-9])\.|\.(?![0-9])|[!;¿\n]", question[:-1])
+        if clause.strip()
+    ]
+    if not clauses:
+        return ""
+    last = clauses[-1]
+    if match := _CALLER_CALLBACK_Q.fullmatch(last):
+        intro, number = clauses[:-1], match["number"]
+    elif re.fullmatch(
+        r"(?:is (?:that|this|it) (?:right|correct|accurate|(?:the correct|your) (?:(?:call ?back|phone|telephone) )?number)|"
+        r"did i get (?:that|it)(?: right| correct)?|(?:es|est[aá]) (?:eso )?(?:correct[oa]|bien|cierto)|"
+        r"es (?:ese|este) su n[uú]mero(?: de tel[eé]fono)?|correct[oa]?|right)",
+        last,
+        re.IGNORECASE,
+    ):
+        if len(clauses) < 2:
+            return ""
+        match = _CALLER_CALLBACK_ASSERT.fullmatch(clauses[-2])
+        if not match:
+            return ""
+        intro, number = clauses[:-2], match["number"]
+    else:
+        return ""
+    if any(_CALLER_CALLBACK_NEG.search(clause) for clause in intro):
+        return ""
+    return _caller_readback_digits(number)
+
+
+def _caller_is_incident_location_question(text: str) -> bool:
+    if not text.rstrip().endswith("?") or text.count("?") != 1:
+        return False
+    clauses = [
+        words
+        for part in re.split(r"[.!;¿\n]", text)
+        if (words := _caller_fold_words(part))
+    ]
+    if not clauses:
+        return False
+    question = clauses[-1]
+    if _CALLER_INCIDENT_RESIDENCE.search(question):
+        return False
+    if _CALLER_INCIDENT_Q.fullmatch(question):
+        explicit = re.search(
+            rf"\b(?:{_CALLER_INCIDENT_SUBJ_EN}|{_CALLER_INCIDENT_SUBJ_ES})\b", question
+        )
+        return bool(explicit) or all(
+            not _CALLER_INCIDENT_RESIDENCE.search(clause) for clause in clauses[:-1]
+        )
+    return bool(
+        len(clauses) > 1
+        and _CALLER_INCIDENT_REF_Q.fullmatch(question)
+        and _CALLER_INCIDENT_REF_CTX.fullmatch(clauses[-2])
+        and not any(_CALLER_INCIDENT_RESIDENCE.search(c) for c in clauses[:-1])
+    )
+
+
+def _recovery_question(text: str, acknowledgment: str, purpose: str) -> str | None:
+    text = text.strip()
+    if not text.endswith("?") or text.count("?") != 1 or _JOINED_QUESTION.search(text):
+        return None
+    # Consume one acknowledgment and at most one fixture-bounded purpose clause.
+    boundary = r"[.,!\n]\s*"
+    preface = rf"(?:{acknowledgment}){boundary}"
+    if purpose:
+        preface += rf"(?:(?:{purpose}){boundary})?"
+    if match := re.match(preface, text, re.IGNORECASE):
+        return text[match.end() :]
+    return None
+
+
+def _single_question_clause(
+    text: str,
+    allowed_preface: str,
+    allowed_acknowledgment: str = "",
+    allowed_suffix: str = "",
+) -> tuple[str, bool] | None:
+    # Accept one question; any text after '?' must match allowed_suffix. Before
+    # it, accept only neutral acknowledgment or fixture-defined context.
+    text = text.rstrip()
+    if text.count("?") != 1 or _JOINED_QUESTION.search(text):
+        return None
+    head, tail = text.split("?", 1)
+    tail = tail.strip()
+    if tail and (
+        not allowed_suffix or not re.fullmatch(allowed_suffix, tail, re.IGNORECASE)
+    ):
+        return None
+    clauses = [
+        piece.strip(" ,\t\r")
+        for piece in re.split(r"(?<![0-9])\.|\.(?![0-9])|[!;¿\n]", head)
+        if piece.strip(" ,\t\r")
+    ]
+    if not clauses:
+        return None
+    has_context = False
+    for clause in clauses[:-1]:
+        if _NEUTRAL_QUESTION_PREFACE.fullmatch(clause) or (
+            allowed_acknowledgment
+            and re.fullmatch(allowed_acknowledgment, clause, re.IGNORECASE)
+        ):
+            continue
+        if not allowed_preface or not re.fullmatch(
+            allowed_preface, clause, re.IGNORECASE
+        ):
+            return None
+        has_context = True
+    return f"{clauses[-1]}?", has_context
+
+
 class FixtureCaller:
     """Fixed replies with question assertions; never invents a caller fallback."""
 
@@ -71,13 +361,65 @@ class FixtureCaller:
         candidate = self.index
         while candidate < len(self.steps):
             step = self.steps[candidate]
-            if re.search(step["expect"], content, re.IGNORECASE):
-                if (expected := step.get("readback_digits")) and readback_digits(
-                    content
-                ) != expected:
-                    raise RuntimeError(
-                        f"Readback digits did not match fixture step {candidate + 1}"
+            question = ""
+            acknowledgment = step.get("recovery_acknowledgment")
+            if acknowledgment:
+                question = (
+                    _recovery_question(
+                        content, acknowledgment, step.get("recovery_purpose", "")
                     )
+                    or ""
+                )
+                match = question and re.fullmatch(
+                    step["expect"], question, re.IGNORECASE
+                )
+            else:
+                match = re.search(step["expect"], content, re.IGNORECASE)
+            if match and (
+                not step.get("incident_location_question")
+                or _caller_is_incident_location_question(content)
+            ):
+                if not acknowledgment and (
+                    step.get("single_question") or step.get("phone_type_question")
+                ):
+                    parsed = _single_question_clause(
+                        content,
+                        step.get("question_preface", ""),
+                        step.get("question_acknowledgment", ""),
+                        step.get("question_suffix", ""),
+                    )
+                    if parsed is None:
+                        raise RuntimeError(
+                            f"Expected one question at fixture step {candidate + 1}"
+                        )
+                    question, has_context = parsed
+                    if not re.search(step["expect"], question, re.IGNORECASE) and not (
+                        has_context
+                        and (contextual := step.get("contextual_question"))
+                        and re.fullmatch(contextual, question, re.IGNORECASE)
+                    ):
+                        raise RuntimeError(
+                            f"Question did not match fixture step {candidate + 1} independently of its preface"
+                        )
+                if step.get("phone_type_question"):
+                    phone_question = question.removesuffix("?").strip()
+                    if not _PHONE_TYPE_QUESTION.fullmatch(phone_question):
+                        raise RuntimeError(
+                            f"Phone-type question did not match fixture step {candidate + 1}"
+                        )
+                if expected := step.get("readback_digits"):
+                    if step.get("readback_us_phone"):
+                        actual = _caller_callback_readback_digits(content)
+                        if actual == "1" + expected:
+                            actual = actual[1:]
+                    elif step.get("readback_ssn"):
+                        actual = _caller_ssn_readback_digits(content)
+                    else:
+                        actual = _caller_readback_digits(content)
+                    if actual != expected:
+                        raise RuntimeError(
+                            f"Readback digits did not match fixture step {candidate + 1}"
+                        )
                 if (pattern := step.get("reject")) and re.search(
                     pattern, content, re.IGNORECASE
                 ):

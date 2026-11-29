@@ -19,7 +19,7 @@ The production telephony path uses Daily PSTN dial-in. Local WebSocket testing d
   - Spanish stays on `flux-general-multi` with narrowed `[ES]` hints.
   - Flux owns turn boundaries via external start/stop strategies.
 - **Text-to-speech (TTS):** One Deepgram Flux TTS service uses `DEEPGRAM_TTS_VOICE` (English, default `flux-alexis-en`) and `DEEPGRAM_TTS_VOICE_ES` (Spanish, default `flux-carmen-es`). It speaks each opening question in its own voice and then uses the caller's selected voice for the rest of the call.
-- **Persistence & referrals:** LegalServer Core API v2 (`services/legalserver.py`) and Dialpad SMS (`services/dialpad.py`).
+- **Persistence & referrals:** LegalServer Core API v2 (`services/legalserver.py`) and Dialpad SMS (`services/dialpad.py`). Incomplete-call review notes require a creatable matter with a verified first and last name. Without one, unverified replies are retained in session state only, not sent to LegalServer. At the SSN step, an unconfirmed answer is not submitted in a structured field, note, or raw reply; the `ssn` field is populated only after a caller-owned SSN last-four readback is explicitly confirmed (matching DOB, phone, and name readback confirmation). Other intake steps are not screened for voluntarily disclosed identifiers.
 
 ## Intake-bot control flow diagram
 
@@ -214,6 +214,8 @@ uv run python scripts/summarize_all_llm_run.py logs/intake-checkpoints
 Checkpoint fixture catalogs in `client/python/`:
 
 - `intake_checkpoints.yml`
+- `caller_stop_clarification_checkpoints.yml` — ambiguous stop requests with fixed yes/no replies in the sequential text runner, in English and Spanish. On a phone call, where prompt playout and speech onset cannot be verified, the bot instead asks the caller to say “Please hang up” / “Cuelgue, por favor” to end the call, or “No” to continue.
+- `off_topic_answer_checkpoints.yml` — DOB and phone-type recovery after a caller answers a different question. Check that the active step and saved state do not change, that a brief acknowledgment precedes one relevant re-ask, and that the subsequent on-topic answer saves and advances intake.
 - `income_refusal_checkpoints.yml`
 - `income_edge_checkpoints.yml`
 - `income_followup_checkpoints.yml`
