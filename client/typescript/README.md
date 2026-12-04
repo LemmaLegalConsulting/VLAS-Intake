@@ -4,6 +4,8 @@ This typescript client enables manual testing of the local websocket server with
 
 ## Setup
 
+Use Node.js 26 or newer.
+
 1. Run the root websocket server. See the main [README](../../README).
 
 2. Navigate to the `client/typescript` directory:
