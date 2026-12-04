@@ -10,6 +10,8 @@ import os
 import shutil
 import subprocess
 import sys
+import warnings
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -234,18 +236,13 @@ def test_federal_poverty_scale_via_production_loader():
     assert "poverty_increment" in data
     assert "poverty_level_update_year" in data
 
-    from datetime import date
-
-    today = date.today()
+    current_year = date.today().year
     year = int(data["poverty_level_update_year"])
-    assert year >= today.year, (
-        f"Poverty scale year {year} is behind {today.year}. "
-        f"Update federal_poverty_scale.json before December 1."
-    )
-    if today.month >= 12 and today.day >= 1:
-        assert year >= today.year + 1, (
-            f"Poverty scale year {year} must already advance to {today.year + 1} "
-            f"after December 1. Update federal_poverty_scale.json."
+    if year < current_year:
+        warnings.warn(
+            f"Federal poverty scale is from {year}. Check whether HHS has published "
+            f"the {current_year} guidelines and update federal_poverty_scale.json when available.",
+            stacklevel=2,
         )
 
 

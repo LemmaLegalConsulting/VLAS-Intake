@@ -128,7 +128,7 @@ flowchart TD
 
 ## Federal Poverty Scale
 
-The Federal Poverty Scale data is static and must be updated annually. `src/intake_bot/data/federal_poverty_scale.json` comes from [docassemble-PovertyScale](https://github.com/SuffolkLITLab/docassemble-PovertyScale/blob/main/docassemble/PovertyScale/data/sources/federal_poverty_scale.json).
+The Federal Poverty Scale data is static and must be updated annually. `src/intake_bot/data/federal_poverty_scale.json` comes from [docassemble-PovertyScale](https://github.com/SuffolkLITLab/docassemble-PovertyScale/blob/main/docassemble/PovertyScale/data/sources/federal_poverty_scale.json). Starting in January, the deployment test warns if the bundled data is from an earlier year. Check the [published HHS poverty guidelines](https://aspe.hhs.gov/topics/poverty-economic-mobility/poverty-guidelines) and update the file once the new guidelines are available.
 
 ## Development
 
