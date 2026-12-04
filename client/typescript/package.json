@@ -12,7 +12,7 @@
   "license": "ISC",
   "description": "",
   "devDependencies": {
-    "@types/node": "^22.13.1",
+    "@types/node": "^26.6.11",
     "@types/protobufjs": "^6.0.0",
     "@vitejs/plugin-react-swc": "^3.7.2",
     "typescript": "^7.0.2",
