@@ -15,7 +15,7 @@
     "@types/node": "^22.13.1",
     "@types/protobufjs": "^6.0.0",
     "@vitejs/plugin-react-swc": "^3.7.2",
-    "typescript": "^5.7.3",
+    "typescript": "^7.0.2",
     "vite": "^6.0.2",
     "vite-plugin-singlefile": "^2.3.0"
   },
