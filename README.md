@@ -250,7 +250,7 @@ uv run python -m scripts.benchmark_mantle_gemma --region us-east-2 \
 
 ## Debugging & Observability
 
-- **Pipecat Tail:** Set `ENABLE_TAIL_RUNNER=true` (in-console) or `ENABLE_TAIL_OBSERVER=true` (standalone `pipecat tail`).
+- **Pipecat Tail (local development):** Set `ENABLE_TAIL_RUNNER=true` to add Tail 1.0's `TailWorker` to the bot's runner. The dashboard opens in the bot terminal; without a terminal, Tail serves it at `ws://localhost:9292`. For a separate dashboard terminal, set only `ENABLE_TAIL_OBSERVER=true` and run `uv run pipecat tail` while a call is active. Use one mode at a time (runner mode takes precedence). Tail can show call transcripts and LLM context; use test calls only.
 - **Pipecat Whisker:** Set `ENABLE_WHISKER=true` and connect via [https://whisker.pipecat.ai/](https://whisker.pipecat.ai/) (through ngrok on port `9090`) or a local Whisker UI.
 - **Reference Docs:**
   - [Bedrock Mantle notes](docs/research/pipecat-bedrock-mantle.md)

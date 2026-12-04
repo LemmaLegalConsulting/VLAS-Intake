@@ -1230,7 +1230,7 @@ dev = [
     { name = "fastapi", specifier = ">=0.141.1" },
     { name = "pipecat-ai", extras = ["websocket"], specifier = ">=1.17.0,<2" },
     { name = "pipecat-ai-cli", specifier = ">=1.3.0" },
-    { name = "pipecat-ai-tail", specifier = ">=0.0.5" },
+    { name = "pipecat-ai-tail", specifier = ">=1.0.0,<2" },
     { name = "pipecat-ai-whisker", specifier = ">=2.0.1" },
     { name = "pytest", specifier = ">=9.1.1" },
     { name = "pytest-asyncio", specifier = ">=1.4.0" },
@@ -2234,18 +2234,19 @@ wheels = [
 
 [[package]]
 name = "pipecat-ai-tail"
-version = "0.0.5"
+version = "1.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
+    { name = "loguru" },
     { name = "pipecat-ai" },
+    { name = "pydantic" },
     { name = "textual" },
-    { name = "textual-plotext" },
     { name = "typer" },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a8/72/a093082c19affdc1707bec5079bd3fbe7298e006ae0595c5a8a8a0a349ec/pipecat_ai_tail-0.0.5.tar.gz", hash = "sha256:68515b120be2e49fe25b3632a12345c1b68af66eae76dcb99b151af168403570", size = 1550649, upload-time = "2026-03-31T01:10:22.233Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/db/d3/d27e9c4231fdadd63a721ef943293622484f95bdd2573a079e9499f24fcb/pipecat_ai_tail-1.0.0.tar.gz", hash = "sha256:dfc9dc32d5a00e7810e4e77623f68704c93f803e779f86851c7ca1680a32c664", size = 6177139, upload-time = "2026-11-24T02:46:11.359Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/85/18/d5d14b802136732cf458b7e57bda873aa39233cda169664cf09a4abf32e9/pipecat_ai_tail-0.0.5-py3-none-any.whl", hash = "sha256:c29e350b58e3ee1084cf14ec28e039feaebf5a15f1bae89ca1b08b648bc6efa7", size = 24254, upload-time = "2026-03-31T01:10:20.954Z" },
+    { url = "https://files.pythonhosted.org/packages/6e/86/ce0d13b102ca8082399e0dfe1e8f86ea21e8f8800f767ff3dab194e74403/pipecat_ai_tail-1.0.0-py3-none-any.whl", hash = "sha256:b2236376a124058adf7bf0f412811f18a902d394666af1b0cf9de5edac6090a4", size = 153040, upload-time = "2026-11-24T02:46:09.974Z" },
 ]
 
 [[package]]
@@ -2307,15 +2308,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/71/18/0b0d99f5bf164f04a7a9534c3dbdbe4d5fd2b382667685ad40c192c4d3d1/platformdirs-4.14.8.tar.gz", hash = "sha256:96893d686e84e9e6f358a9ea41a8de544df66dbf2ba6cda250e7dc73acf85b9b", size = 87203, upload-time = "2026-11-20T08:14:52.63Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/5b/be/373cc7341f53bfd3acba3e5db62433fd960a45fcf73ad64a5f4d27e74910/platformdirs-4.14.8-py3-none-any.whl", hash = "sha256:1e34af590de4d978631b751eb2202f2fee4497537a17c1720b12fcf57b331392", size = 94267, upload-time = "2026-11-20T08:14:51.306Z" },
-]
-
-[[package]]
-name = "plotext"
-version = "5.3.2"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/c9/d7/f75f397af966fe252d0d34ffd3cae765317fce2134f925f95e7d6725d1ce/plotext-5.3.2.tar.gz", hash = "sha256:52d1e932e67c177bf357a3f0fe6ce14d1a96f7f7d5679d7b455b929df517068e", size = 61967, upload-time = "2024-09-24T15:13:37.728Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/f6/1e/12fe7c40cd2099a1f454518754ed229b01beaf3bbb343127f0cc13ce6c22/plotext-5.3.2-py3-none-any.whl", hash = "sha256:394362349c1ddbf319548cfac17ca65e6d5dfc03200c40dfdc0503b3e95a2283", size = 64047, upload-time = "2024-09-24T15:13:36.296Z" },
 ]
 
 [[package]]
@@ -3202,19 +3194,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/a2/30/38b615f7d4b16f6fdd73e4dcd8913e2d880bbb655e68a076e3d91181a7ee/textual-6.2.1.tar.gz", hash = "sha256:4699d8dfae43503b9c417bd2a6fb0da1c89e323fe91c4baa012f9298acaa83e1", size = 1570645, upload-time = "2025-10-01T16:11:24.467Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/c5/93/02c7adec57a594af28388d85da9972703a4af94ae1399542555cd9581952/textual-6.2.1-py3-none-any.whl", hash = "sha256:3c7190633cd4d8bfe6049ae66808b98da91ded2edb85cef54e82bf77b03d2a54", size = 710702, upload-time = "2025-10-01T16:11:22.161Z" },
-]
-
-[[package]]
-name = "textual-plotext"
-version = "1.0.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "plotext" },
-    { name = "textual" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/9a/b0/e4e0f38df057db778252db0dd2c08522d7222b8537b6a0181d797b9044bd/textual_plotext-1.0.1.tar.gz", hash = "sha256:836f53a3316756609e194129a35c2875638e7958c261f541e0a794f7c98011be", size = 16489, upload-time = "2024-11-30T19:25:56.625Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/35/53/fba7da208f9d3f59254413660fa0aa6599f2aca806f3ae356670455fd4ea/textual_plotext-1.0.1-py3-none-any.whl", hash = "sha256:6b6bfd00b29f121ddf216eaaf9bdac9d688ed72f40028484d279a10cbbb169ed", size = 16558, upload-time = "2024-11-30T19:25:32.208Z" },
 ]
 
 [[package]]

@@ -698,8 +698,11 @@ class StateContextFlowManager(FlowManager):
     ) -> None:
         self._active_answer_handlers = {}
         node_config = prepare_node(node_config, self.state)
-        if isinstance(self._llm, AllLLMService):
-            self._llm._intake_language = self.state.get("language", {}).get(
+        # FlowManager's bare LLMService annotation defaults to the base adapter,
+        # but its runtime value can use a concrete adapter like OpenAI's.
+        llm = cast(object, self._llm)
+        if isinstance(llm, AllLLMService):
+            llm._intake_language = self.state.get("language", {}).get(
                 "language", "English"
             )
         if node_id == case_type.ISSUE_NODE:
@@ -1128,6 +1131,10 @@ class AllLLMService(OpenAILLMService):
     def _observe_response_text(self, text: str) -> None:
         self.uncommitted_response_text += text
 
+    def _remember_rejected_response_text(self) -> None:
+        if self.uncommitted_response_text:
+            self.rejected_response_text = self.uncommitted_response_text
+
     async def run_function_calls(self, function_calls) -> None:
         calls = list(function_calls)
         self._response_dispatched = bool(calls)
@@ -1216,8 +1223,7 @@ class AllLLMService(OpenAILLMService):
                     )
                     else type(error).__name__
                 )
-                if self.uncommitted_response_text:
-                    self.rejected_response_text = self.uncommitted_response_text
+                self._remember_rejected_response_text()
                 if isinstance(error, OpenAIAPIError):
                     logger.warning(
                         "AllLLM response rejected: attempt={} reason={} status={} detail={}",
@@ -1262,6 +1268,12 @@ class AllLLMService(OpenAILLMService):
         )
         await super()._push_llm_text(message)
 
+    def _finish_markup_buffering(self) -> str:
+        buffer = self._markup_buffer
+        self._markup_context = None
+        self._markup_buffer = ""
+        return buffer
+
     async def _process_response_attempt(self, context: LLMContext) -> None:
         case_tool = _app_owned_case_tool(context)
         self._markup_context = context
@@ -1274,9 +1286,7 @@ class AllLLMService(OpenAILLMService):
             )
             await super()._process_context(context)
         finally:
-            buffer = self._markup_buffer
-            self._markup_context = None
-            self._markup_buffer = ""
+            buffer = self._finish_markup_buffering()
 
         if case_tool and self._response_dispatched:
             return  # The interaction layer owns the only spoken question here.
@@ -1546,9 +1556,10 @@ async def run_bot(
             ]
         )
 
+        enable_tail_worker = ev_is_true("ENABLE_TAIL_RUNNER")
         observers: list[Any] = []
-        if ev_is_true("ENABLE_TAIL_OBSERVER"):
-            from pipecat_tail.observer import TailObserver
+        if not enable_tail_worker and ev_is_true("ENABLE_TAIL_OBSERVER"):
+            from pipecat_tail import TailObserver
 
             observers.append(TailObserver())
 
@@ -1800,19 +1811,16 @@ async def run_bot(
                     )
 
         try:
-            if ev_is_true("ENABLE_TAIL_RUNNER"):
-                from pipecat_tail.runner import TailRunner
+            runner = WorkerRunner(handle_sigint=handle_sigint, force_gc=True)
+            if enable_tail_worker:
+                from pipecat_tail import TailWorker
 
-                runner = TailRunner(force_gc=True)
-                if whisker_server is not None:
-                    await runner.add_workers(whisker_server)
-                await cast(Any, runner).run(worker)
+                await runner.add_workers(worker, TailWorker(worker))
             else:
-                runner = WorkerRunner(handle_sigint=handle_sigint, force_gc=True)
                 await runner.add_workers(worker)
-                if whisker_server is not None:
-                    await runner.add_workers(whisker_server)
-                await runner.run()
+            if whisker_server is not None:
+                await runner.add_workers(whisker_server)
+            await runner.run()
         finally:
             flow_manager._interrupt_opening_tts()
             pending_tasks = [

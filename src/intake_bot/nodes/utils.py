@@ -53,8 +53,8 @@ def _safe_validation_location(location: tuple[object, ...]) -> str:
     for part in location:
         if isinstance(part, int):
             parts.append("[]")
-        elif part in _SAFE_VALIDATION_LOCATION_PARTS:
-            parts.append(str(part))
+        elif isinstance(part, str) and part in _SAFE_VALIDATION_LOCATION_PARTS:
+            parts.append(part)
         else:
             parts.append("<key>")
     return ".".join(parts) or "<root>"

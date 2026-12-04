@@ -208,30 +208,41 @@ async def test_run_bot_whisker_starts_and_shuts_down_cleanly(monkeypatch, offlin
 
 
 @pytest.mark.asyncio
-async def test_run_bot_tail_runner_receives_pipeline_worker(monkeypatch, offline_bot):
-    import pipecat_tail.runner as tail_runner_mod
-    from pipecat.workers.runner import WorkerRunner
+@pytest.mark.parametrize("mode", ["runner", "observer", "both"])
+async def test_run_bot_tail_reports_pipeline_lifecycle(monkeypatch, offline_bot, mode):
+    import pipecat_tail
+    from pipecat_tail.sink import CallbackSink
 
-    seen: dict[str, object] = {}
+    real_tail_worker = pipecat_tail.TailWorker
+    real_tail_observer = pipecat_tail.TailObserver
+    messages = []
 
-    class StubTailRunner(WorkerRunner):
-        def __init__(self, *, force_gc: bool = False, **kwargs):
-            seen["force_gc"] = force_gc
-            super().__init__(handle_sigint=False, force_gc=force_gc)
+    async def record_message(message):
+        messages.append(message)
 
-        async def run(self, worker=None, *, auto_end: bool = True):
-            seen["worker"] = worker
-            if worker is not None:
-                await self.add_workers(worker)
-            await super().run(auto_end=auto_end)
+    def headless_tail_worker(worker):
+        assert mode != "observer"
+        return real_tail_worker(worker, sink=CallbackSink(record_message))
 
-    monkeypatch.setenv("ENABLE_TAIL_RUNNER", "true")
-    monkeypatch.setattr(tail_runner_mod, "TailRunner", StubTailRunner)
+    def headless_tail_observer():
+        assert mode == "observer", "Runner mode already attaches a Tail observer"
+        return real_tail_observer(sink=CallbackSink(record_message))
+
+    if mode in {"runner", "both"}:
+        monkeypatch.setenv("ENABLE_TAIL_RUNNER", "true")
+    if mode in {"observer", "both"}:
+        monkeypatch.setenv("ENABLE_TAIL_OBSERVER", "true")
+    monkeypatch.setattr(pipecat_tail, "TailWorker", headless_tail_worker)
+    monkeypatch.setattr(pipecat_tail, "TailObserver", headless_tail_observer)
 
     await _check_session_cleanup(monkeypatch, offline_bot, "completion", False)
 
-    assert seen["force_gc"] is True
-    assert seen["worker"] is offline_bot.worker
+    assert [
+        message["type"]
+        for message in messages
+        if message.get("worker") == offline_bot.worker.name
+        and message["type"] in {"tail-pipeline-started", "tail-pipeline-finished"}
+    ] == ["tail-pipeline-started", "tail-pipeline-finished"]
 
 
 class _EndFrameDrainBlocked(AssertionError):
@@ -267,7 +278,9 @@ async def _check_session_cleanup(
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
     sock.listen()
-    config = uvicorn.Config(app, log_level="info", ws="websockets", lifespan="on")
+    config = uvicorn.Config(
+        app, log_level="info", ws="websockets-sansio", lifespan="on"
+    )
     host = uvicorn.Server(config)
     serving = asyncio.create_task(host.serve(sockets=[sock]))
     client = None
