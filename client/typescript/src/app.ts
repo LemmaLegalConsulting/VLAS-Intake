@@ -30,8 +30,8 @@ class MetadataWebSocketTransport extends WebSocketTransport {
         this.metadata = metadata;
     }
 
-    initializeWebsocket() {
-        const websocket = super.initializeWebsocket();
+    override initializeWebsocket(url?: string) {
+        const websocket = super.initializeWebsocket(url);
         websocket.on('open', () => {
             websocket.send(JSON.stringify(this.metadata));
         });
