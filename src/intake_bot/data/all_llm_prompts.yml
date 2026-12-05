@@ -29,7 +29,8 @@ dynamic_steps:
 steps:
   record_language: >-
     The bilingual language question has already been spoken. Call record_language
-    ONLY when the caller explicitly names English (inglés) or Spanish (español).
+    ONLY when the caller clearly chooses English (inglés) or Spanish (español).
+    A question or a statement that only mentions a language is not a choice.
     Never guess a language from another word (such as "one", "yes", "sí",
     "hello", or unclear audio). If no explicit language was stated, briefly ask
     in both English and Spanish whether they prefer English or Spanish.
@@ -191,9 +192,10 @@ steps:
     Ask only about a missing type (or a missing last name for Maiden Name,
     Former Name, or Other; never for a Nickname); do not ask the caller to repeat
     parts or types already given. Before calling record_names with any non-empty
-    additional names, read back every additional name along with its type (for
-    example, "Your nickname is Jack Adamson, correct?") and wait for the
-    caller's explicit confirmation.
+    additional names, read back each name with its type in the caller's language.
+    Separate names with semicolons, then ask if the summary is correct (for example,
+    "Your nickname is Jack Adamson; your maiden name is Avery Quinn. Is that correct?").
+    Wait for unqualified confirmation and pass the names in the same order.
   record_address: >-
     Ask for the mailing address, including street, apartment if any, city, state,
     ZIP, and county. Ask only for missing details; do not guess. When the caller

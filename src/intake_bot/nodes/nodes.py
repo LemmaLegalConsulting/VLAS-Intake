@@ -42,6 +42,7 @@ from intake_bot.models.intake_flow_result import (
     SSNLast4Result,
     Status,
 )
+from intake_bot.models.intake_names import fold_name, normalize_additional_names
 from intake_bot.models.validator import (
     Address,
     AdverseParties,
@@ -1454,14 +1455,6 @@ def _collapse_spelled_name(value: str, *, min_letters: int = 3) -> str:
     return stripped
 
 
-def _fold_name_for_match(value: str) -> str:
-    decomposed = unicodedata.normalize("NFD", value.strip())
-    decomposed = decomposed.replace("n\u0303", "ñ").replace("N\u0303", "Ñ")
-    return "".join(
-        char for char in decomposed if not unicodedata.combining(char)
-    ).casefold()
-
-
 async def propose_legal_name(
     flow_manager: FlowManager,
     first: str,
@@ -1516,7 +1509,7 @@ async def propose_legal_name(
         ]
         folded_tokens: set[str] = set()
         for part in proposed_parts:
-            folded_part = _fold_name_for_match(part)
+            folded_part = fold_name(part.strip()).casefold()
             for piece in (folded_part, *re.split(r"[\s\-–—]+", folded_part)):
                 if piece:
                     folded_tokens.add(piece)
@@ -1527,13 +1520,12 @@ async def propose_legal_name(
             if not isinstance(raw_spelling, str) or not raw_spelling.strip():
                 continue
             spelled = _collapse_spelled_name(raw_spelling, min_letters=2)
-            spelled_letters = "".join(
-                ch for ch in _fold_name_for_match(spelled) if ch.isalpha()
-            )
+            folded_spelling = fold_name(spelled.strip()).casefold()
+            spelled_letters = "".join(ch for ch in folded_spelling if ch.isalpha())
             if not spelled_letters:
                 continue
             if (
-                _fold_name_for_match(spelled) not in folded_tokens
+                folded_spelling not in folded_tokens
                 and spelled_letters not in folded_tokens
             ):
                 full_name = " ".join(proposed_parts)
@@ -2674,24 +2666,7 @@ async def record_names(
         existing_names = []
         if "names" in flow_manager.state and "names" in flow_manager.state["names"]:
             existing_names = flow_manager.state["names"]["names"]
-        legal_last = (
-            existing_names[0].get("last", "")
-            if existing_names and isinstance(existing_names[0], dict)
-            else ""
-        )
-        normalized_names = []
-        for entry in names:
-            if (
-                isinstance(entry, dict)
-                and entry.get("type") == NameTypeValue.NICKNAME.value
-                and not str(entry.get("last") or "").strip()
-                and isinstance(legal_last, str)
-                and legal_last.strip()
-            ):
-                normalized_names.append({**entry, "last": legal_last})
-            else:
-                normalized_names.append(entry)
-        all_names = existing_names + normalized_names
+        all_names = existing_names + normalize_additional_names(names, existing_names)
         names_validated = CallerNames.model_validate(all_names)
     except ValidationError as e:
         cleaned_error = clean_pydantic_error_message(e)

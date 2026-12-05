@@ -1052,10 +1052,12 @@ def _party_step(state: dict[str, Any]):
             ],
         )
     opening = (
-        "The optional-details stage is complete. Read back every party in party_draft with ALL recorded details: "
-        "full name (including any middle name and suffix) or organization name, any recorded phone number as separate digits "
-        "(e.g. 5 0 9 6 3 0 5 8 5 5) along with its phone type if recorded, and any recorded date of birth with the month by name "
-        "and full year (e.g. September 21, 1989). Ask whether this list and those details are complete and correct. "
+        "Read back every party in draft order in the caller's language. Separate parties with semicolons. "
+        "For each, give the full name (including middle name and suffix) or organization, then any phone type "
+        "(say 'phone' if unknown) and number as separate digits, then any date of birth after 'born' or 'fecha de nacimiento'. "
+        "Give the month by name and the full year. Example: 'Sarah Marshall, mobile 5 0 9 6 3 0 5 8 5 5, born September 21, 1989; "
+        "Sam Wilson, home 4 3 4 5 5 5 0 1 0 0. Is the list complete and correct?' "
+        "In Spanish end with '¿Es completa y correcta la lista?' Wait for unqualified confirmation. "
         "If confirmed, call finish_adverse_parties(confirmed=true). Do not ask who is on the other side again. "
         "If the caller identifies another party, record that new party. For a correction to an existing party use correct_party. "
         if draft["parties"]

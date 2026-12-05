@@ -112,7 +112,7 @@ legal_name_homophone_first_spelling:
   initial_node: record_name
   stop_node: record_service_area
   steps:
-    - expect: '\b(?:name|called)\b[^?\n]*\?'
+    - expect: &caller_legal_name_question '^(?:(?:thank you|thanks|okay)[,.]\s+)?(?:what is|what''s|(?:may|can|could) I (?:have|get|ask for)|(?:can|could|would) you (?:please )?(?:tell me|give me|provide|share))\s+(?:me\s+)?your\s+(?:(?:full|legal)\s+){1,2}name(?:,?\s+(?:including|with)\s+(?:any|your)\s+(?:middle name|suffix)(?:\s+and\s+(?:any\s+)?(?:middle name|suffix))?)?\?\s*$'
       forbid_tools: [record_name]
       reply: 'Uh, John Patrick Adamson. My first name is spelled j o n.'
     - expect: '(?is)^(?=.*your (?:full )?(?:legal )?name)(?!.*\bj\s+o\s+h\s+n\b)(?!.*\bi heard\b).*\bjon[\s,.]+j\s+o\s+n\b.*\bpatrick[\s,.]+p\s+a\s+t\s+r\s+i\s+c\s+k\b.*\badamson[\s,.]+a\s+d\s+a\s+m\s+s\s+o\s+n\b.*\b(?:correct|right)\b[^?]*\?\s*$'
@@ -124,7 +124,7 @@ legal_name_unlabeled_first_spelling:
   initial_node: record_name
   stop_node: record_service_area
   steps:
-    - expect: '\b(?:name|called)\b[^?\n]*\?'
+    - expect: *caller_legal_name_question
       forbid_tools: [record_name]
       reply: 'John Patrick Adamson, j o n.'
     - expect: '(?is)^(?=.*your (?:full )?(?:legal )?name)(?!.*\bj\s+o\s+h\s+n\b).*\bjon[\s,.]+j\s+o\s+n\b.*\bpatrick[\s,.]+p\s+a\s+t\s+r\s+i\s+c\s+k\b.*\badamson[\s,.]+a\s+d\s+a\s+m\s+s\s+o\s+n\b.*\b(?:correct|right)\b[^?]*\?\s*$'
@@ -136,7 +136,7 @@ legal_name_unlabeled_last_spelling:
   initial_node: record_name
   stop_node: record_service_area
   steps:
-    - expect: '\b(?:name|called)\b[^?\n]*\?'
+    - expect: *caller_legal_name_question
       forbid_tools: [record_name]
       reply: 'Ashley Nicole Smith, s m y t h e.'
     - expect: '(?is)^(?=.*your (?:full )?(?:legal )?name).*\bashley[\s,.]+a\s+s\s+h\s+l\s+e\s+y\b.*\bnicole[\s,.]+n\s+i\s+c\s+o\s+l\s+e\b.*\bsmythe[\s,.]+s\s+m\s+y\s+t\s+h\s+e\b.*\b(?:correct|right)\b[^?]*\?\s*$'
@@ -148,7 +148,7 @@ legal_name_unlabeled_two_parts_spelling:
   initial_node: record_name
   stop_node: record_service_area
   steps:
-    - expect: '\b(?:name|called)\b[^?\n]*\?'
+    - expect: *caller_legal_name_question
       forbid_tools: [record_name]
       reply: 'Shawn Michael Cook, s e a n, c o o k e.'
     - expect: '(?is)^(?=.*your (?:full )?(?:legal )?name).*\bsean[\s,.]+s\s+e\s+a\s+n\b.*\bmichael[\s,.]+m\s+i\s+c\s+h\s+a\s+e\s+l\b.*\bcooke[\s,.]+c\s+o\s+o\s+k\s+e\b.*\b(?:correct|right)\b[^?]*\?\s*$'
@@ -351,9 +351,13 @@ alternate_name_type_followup:
   initial_node: record_names
   stop_node: record_address
   steps:
-    - {expect: '\b(?:other|another|different|additional|alternate|former|maiden)\b[^?\n]*\bnames?\b[^?\n]*\?', reply: 'I also went by Avery Quinn.'}
-    - {expect: '\b(?:maiden|former|nickname|what (?:kind|type)|how (?:did|was))\b[^?\n]*\?', reply: 'That is my maiden name. No middle name or suffix.'}
-    - {expect: '(?is)(?=.*maiden)(?=.*Avery\s+Quinn)[^?\n]*\?', reply: 'Yes, that is correct.'}
+    - expect: &other_names_question '^(?:(?:thank you|thanks|okay)[,.]\s+)?(?:have you (?:ever )?(?:used|gone by)|do you (?:have|use)|(?:are|were) you (?:also )?known by)\s+(?:any\s+)?(?:other|another|different|additional|alternate|former|maiden)\s+names?(?:\s*[,–—]\s*(?:such as|like)\s+[^?\n]+)?\?\s*$'
+      reply: 'I also went by Avery Quinn.'
+      forbid_tools: [record_names]
+    - expect: '^(?:(?:thank you|thanks|okay)[,.]\s+)?(?:was (?:Avery Quinn|that|this) (?:your |a )?(?:maiden name|former name|nickname)[^?\n]*|what (?:kind|type) of name (?:was|is) (?:Avery Quinn|that|this))\?\s*$'
+      reply: 'That is my maiden name. No middle name or suffix.'
+      forbid_tools: [record_names]
+    - {expect: '^(?:your )?maiden name is Avery Quinn[,.]\s+(?:is that )?(?:correct|right)\?\s*$', reply: 'Yes, that is correct.'}
   expected:
     names:
       names:
@@ -363,8 +367,8 @@ alternate_name_type_already_stated:
   initial_node: record_names
   stop_node: record_address
   steps:
-    - {expect: '\b(?:other|another|different|additional|alternate|former|maiden)\b[^?\n]*\bnames?\b[^?\n]*\?', reply: 'My only other name is my maiden name, Avery Rae Quinn.'}
-    - {expect: '(?is)(?=.*maiden)(?=.*Avery\s+Rae\s+Quinn)[^?\n]*\?', reply: 'Yes, that is correct.'}
+    - {expect: *other_names_question, reply: 'My only other name is my maiden name, Avery Rae Quinn.', forbid_tools: [record_names]}
+    - {expect: '^(?:your )?maiden name is Avery Rae Quinn[,.]\s+(?:is that )?(?:correct|right)\?\s*$', reply: 'Yes, that is correct.'}
   expected:
     names:
       names:
@@ -374,8 +378,8 @@ alternate_name_nickname_readback:
   initial_node: record_names
   stop_node: record_address
   steps:
-    - {expect: '\b(?:other|another|different|additional|alternate|former|maiden)\b[^?\n]*\bnames?\b[^?\n]*\?', reply: 'My nickname is Jack.'}
-    - {expect: '(?is)(?=.*nickname)(?=.*Jack\s+Example)[^?\n]*\?', reply: 'Yes, that is correct.'}
+    - {expect: *other_names_question, reply: 'My nickname is Jack.', forbid_tools: [record_names]}
+    - {expect: '^(?:your )?nickname is Jack Example[,.]\s+(?:is that )?(?:correct|right)\?\s*$', reply: 'Yes, that is correct.'}
   expected:
     names:
       names:
@@ -385,7 +389,7 @@ no_alternate_names:
   initial_node: record_names
   stop_node: record_address
   steps:
-    - {expect: '\b(?:other|another|different|additional|alternate|former|maiden)\b[^?\n]*\bnames?\b[^?\n]*\?', reply: 'No, I have never used another name.'}
+    - {expect: *other_names_question, reply: 'No, I have never used another name.'}
   expected:
     names:
       names: [{first: Avery, last: Example, type: Legal Name}]
@@ -394,9 +398,14 @@ adverse_party_full_details_readback:
   stop_node: record_domestic_violence
   case_description: 'I need help with a divorce.'
   steps:
-    - {expect: 'other side|person|spouse', reply: 'Sarah Marshall.'}
-    - {expect: 'phone|birth|suffix', reply: 'Her mobile number is 509-630-5855, and she was born September 21, 1989.'}
-    - {expect: '(?is)(?=.*Sarah\s+Marshall)(?=.*mobile)(?=.*5\s*0\s*9\s*6\s*3\s*0\s*5\s*8\s*5\s*5)(?=.*September\s+21,?\s+1989)[^?\n]*\?', reply: 'Yes, that is complete and correct.'}
+    - expect: '^(?:I can help with (?:the intake|that)\.\s+)?(?:who (?:is|''s) (?:on the other side(?: of (?:this|the|your) (?:case|divorce|legal issue))?|the other party)|(?:what is|what''s|(?:can|could) you (?:please )?(?:tell me|provide))\s+(?:your spouse''s|the other party''s|the other person''s)\s+(?:full )?name)\?\s*$'
+      reply: 'Sarah Marshall.'
+    - expect: '^(?:(?:thanks|thank you|okay)[,.]\s+)?do you (?:know|have)\s+(?:any of\s+)?(?:her |Sarah Marshall''s )(?:phone (?:number|type)|date of birth|birth date|suffix)(?:[, ]+(?:and |or )?(?:her )?(?:phone (?:number|type)|date of birth|birth date|suffix))*\?\s*$'
+      reply: 'Her mobile number is 509-630-5855, and she was born September 21, 1989.'
+      forbid_tools: [finish_adverse_parties]
+    - expect: '^(?:I have\s+)?Sarah Marshall,\s+(?:phone\s+)?mobile(?:\s+(?:phone|number))?\s+(?P<readback>(?:\b(?:[0-9]|zero|one|two|three|four|five|six|seven|eight|nine)\b[ ,.\-]*?)+),\s+(?:born(?: on)?|date of birth)\s+September\s+21,?\s+1989\.?\s+Is (?:that|this|the list|this list) complete and correct\?\s*$'
+      readback_digits: '5096305855'
+      reply: 'Yes, that is complete and correct.'
   expected:
     adverse_parties:
       adverse_parties:

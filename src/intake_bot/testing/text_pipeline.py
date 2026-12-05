@@ -434,7 +434,9 @@ class TextSession:
             initial_node = self._initial_node or node_start()
             await self.flow_manager.initialize(initial_node)
             self._node_set_event.clear()
-            if initial_node.get("respond_immediately", True):
+            if self._terminal_event.is_set():
+                await self._wait_for_end()
+            elif initial_node.get("respond_immediately", True):
                 await asyncio.wait_for(
                     self._assistant_response.wait(), timeout=self._flush_timeout_secs
                 )
@@ -510,16 +512,18 @@ class TextSession:
             await asyncio.gather(flush_task, terminal_task, return_exceptions=True)
             raise
 
+    async def _wait_for_end(self) -> None:
+        # A flush probe can be stranded if EndFrame finishes the worker first.
+        await asyncio.wait_for(
+            self.output.end_received.wait(), self._flush_timeout_secs
+        )
+
     async def _flush(self) -> None:
         if (
             self.flow_manager.current_node == CALLER_ENDED_NODE
             or self._terminal_event.is_set()
         ):
-            # Wait on the actual EndFrame, not a flush probe that can be
-            # stranded if the worker finishes before the probe returns.
-            await asyncio.wait_for(
-                self.output.end_received.wait(), self._flush_timeout_secs
-            )
+            await self._wait_for_end()
             return
         previous_signature: tuple | None = None
         stable_polls = 0
@@ -527,15 +531,11 @@ class TextSession:
         for _ in range(max_polls):
             if self.finished:
                 if self._terminal_event.is_set():
-                    await asyncio.wait_for(
-                        self.output.end_received.wait(), self._flush_timeout_secs
-                    )
+                    await self._wait_for_end()
                 return
             flushed = await self._wait_flush_or_terminal()
             if flushed is None:
-                await asyncio.wait_for(
-                    self.output.end_received.wait(), self._flush_timeout_secs
-                )
+                await self._wait_for_end()
                 return
             if not flushed:
                 if self.finished:

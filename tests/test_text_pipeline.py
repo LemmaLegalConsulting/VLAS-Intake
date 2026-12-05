@@ -16,6 +16,7 @@ from pipecat.processors.aggregators.llm_context import LLMContext
 from intake_bot.bot import AllLLMService
 from intake_bot.nodes.nodes import (
     NodeDependencies,
+    node_complete_intake,
     node_record_address,
     node_record_domestic_violence,
     node_record_language,
@@ -23,6 +24,7 @@ from intake_bot.nodes.nodes import (
     node_record_names,
     node_record_service_area,
 )
+from intake_bot.services.legalserver import _intake_review_text
 from intake_bot.telemetry import get_telemetry
 from intake_bot.testing.text_pipeline import (
     ScriptedFunctionCall,
@@ -1084,3 +1086,68 @@ async def test_all_llm_language_reask_uses_bilingual_scripted_frames():
 
     assert done.state["language"] == {"language": "English"}
     assert done.current_node == "record_phone_number"
+
+
+@pytest.mark.asyncio
+async def test_terminal_initial_node_returns_its_farewell():
+    async with TextSession(
+        llm=ScriptedLLMService([]), initial_node=node_complete_intake()
+    ) as session:
+        turn = await session.start()
+        assert session.finished
+        assert len(turn.assistant_text) == 1
+        assert "goodbye" in turn.assistant_text[0].casefold()
+
+
+@pytest.mark.asyncio
+async def test_language_final_answer_inference_does_not_replay_chooser():
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    prose = [
+        chunk({"content": "Which language would you prefer?"}),
+        chunk(finish_reason="stop"),
+    ]
+    async with replay_client(prose) as (api, requests):
+        llm._client = api
+        async with TextSession(llm=llm, initial_node=node_record_language()) as session:
+            await session.start()
+            turn = await session.send_user_turn("One. Please hang up.")
+            assert session.finished
+    assert len(requests) == 1
+    assert len(turn.assistant_text) == 1
+    assert "goodbye" in turn.assistant_text[0].casefold()
+
+
+@pytest.mark.asyncio
+async def test_stop_retains_an_additional_name_without_committing_it():
+    llm = ScriptedLLMService(
+        [
+            ScriptedLLMResponse(text="Have you used any other names?"),
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall(
+                    name="record_names",
+                    arguments={
+                        "names": [
+                            {"first": "Avery", "last": "Quinn", "type": "Maiden Name"}
+                        ]
+                    },
+                )
+            ),
+        ]
+    )
+    legal_name = {"first": "Avery", "last": "Example", "type": "Legal Name"}
+    async with TextSession(llm=llm, initial_node=node_record_names()) as session:
+        session.flow_manager.state["names"] = {"names": [legal_name]}
+        await session.start()
+        turn = await session.send_user_turn(
+            "My maiden name is Avery Quinn. Please hang up."
+        )
+        assert session.finished
+    assert turn.state["caller_unconfirmed_answer"] == {
+        "step": "record_names",
+        "reply": "My maiden name is Avery Quinn.",
+    }
+    assert turn.state["names"] == {"names": [legal_name]}
+    assert (
+        "Unverified caller reply (record_names): My maiden name is Avery Quinn."
+        in _intake_review_text(turn.state)
+    )

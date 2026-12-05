@@ -13,6 +13,7 @@ from intake_bot.caller_stop import (
     is_readback_assent,
     normalize_readback_assent,
 )
+from intake_bot.models.intake_names import fold_name, normalize_additional_names
 from intake_bot.services.reference_data import non_va_state_name
 
 _DIGITS = {
@@ -459,9 +460,6 @@ def _confirmed_callback_digits(messages: Sequence[object]) -> str:
     return ""
 
 
-READBACK_TOOLS = {"record_date_of_birth", "record_ssn_last_4", "record_phone_number"}
-
-
 def readback_error(
     tool: str, arguments: Mapping[str, object], messages: Sequence[object]
 ) -> str | None:
@@ -576,12 +574,6 @@ def _name_read_back(question: str, args: Mapping[str, object]) -> bool:
     if not question or args.get("nickname"):
         return False
 
-    def fold_name(text: str) -> str:
-        # Allow accent variation, but ñ is a distinct letter in the spelling.
-        decomposed = unicodedata.normalize("NFD", text)
-        decomposed = decomposed.replace("n\u0303", "ñ").replace("N\u0303", "Ñ")
-        return "".join(char for char in decomposed if not unicodedata.combining(char))
-
     # The prompt reads each part as a word, then spells it with spaces (also
     # accepting commas or hyphens). Check each pair in order, including the
     # exact number of spelled parts.
@@ -615,14 +607,17 @@ _ADDRESS_UNIT = r"(?:apt|apartment|apartamento|suite|unit|unidad|numero) "
 _ADDRESS_STATE = {"virginia": "va", "v a": "va"}
 
 
-def _address_words(text: str) -> str:
-    # Normalize spelling and punctuation, not numbers or whole address guesses.
+def _normalized_words(text: str) -> str:
     ascii_text = (
         unicodedata.normalize("NFKD", text.casefold())
         .encode("ascii", "ignore")
         .decode()
     )
-    return " ".join(re.findall(r"[a-z0-9]+", ascii_text.replace("#", " unit ")))
+    return " ".join(re.findall(r"[a-z0-9]+", ascii_text))
+
+
+def _address_words(text: str) -> str:
+    return _normalized_words(text.replace("#", " unit "))
 
 
 def _address_read_back(question: str, args: Mapping[str, object]) -> bool:
@@ -941,46 +936,128 @@ def final_service_area_location(
     return None
 
 
-_PARTY_PHONE_TYPE_WORDS = {
-    "mobile": r"\b(?:mobile|cell(?:ular)?|m[oó]vil|celular)\b",
-    "home": r"\b(?:home|landline|casa|fijo)\b",
-    "business": r"\b(?:business|work|office|trabajo|oficina|negocio)\b",
-    "fax": r"\bfax\b",
+_PARTY_PHONE_LABELS = {
+    "mobile": r"mobile|cell(?:ular)?|movil|celular",
+    "home": r"home|landline|casa|fijo|de casa",
+    "business": r"business|work|office|trabajo|oficina|negocio|de trabajo",
+    "fax": r"fax",
 }
-_ADDITIONAL_NAME_TYPE_WORDS = {
-    "Nickname": r"\b(?:nickname|nick name|apodo|sobrenombre)\b",
-    "Maiden Name": r"\b(?:maiden|soltera)\b",
-    "Former Name": r"\b(?:former|previous|anterior|previo)\b",
-    "Other": r"\b(?:other|otro)\b",
-    "Legal Name": r"\blegal\b",
+_ADDITIONAL_NAME_LABELS = {
+    "Nickname": r"nickname|nick name|apodo|sobrenombre",
+    "Maiden Name": r"maiden name|(?:nombre|apellido) de soltera",
+    "Former Name": r"former name|previous name|nombre (?:anterior|previo)",
+    "Other": r"other name|otro nombre",
+    "Legal Name": r"legal name|nombre legal",
 }
-_SUMMARY_CONFIRMATION = re.compile(
-    r"^(?:yes|yeah|yep|yup|sure|correct|right|that'?s right|that is right|"
-    r"that'?s correct|that is correct|si|correcto|cierto|es correcto|esta bien|"
-    r"de acuerdo|claro|vale|ok|okay)\b"
+_SUMMARY_ASSENT = re.compile(
+    r"(?:(?:yes|si) )?(?:(?:that(?:'s| is)|it(?:'s| is)|es|esta) )?"
+    r"(?:complete and correct|correct and complete|complet[oa] y correct[oa]|correct[oa] y complet[oa])"
 )
-_SUMMARY_CORRECTION = re.compile(
-    r"\b(?:except|actually|instead|wrong|incorrect[oa]?|change|not|pero|sino|cambio)\b"
+_PARTY_SUMMARY_ASSENT = re.compile(
+    r"(?:yes )?(?:that(?:'s| is) the complete and correct list|"
+    r"that(?:'s| is) (?:right|correct) there are no other parties)|"
+    r"(?:si )?(?:esa es la lista completa y correcta|es correct[oa] no hay otras partes)"
+)
+_PARTY_FOLLOWUP_TAG = re.compile(
+    r" is (?:that|this) (?:right|correct) and is there (?:anyone else|another party)$"
+)
+_PARTY_FOLLOWUP_ASSENT = re.compile(
+    r"yes (?:and )?(?:nobody else|no one else|there (?:is nobody|are no other parties))"
+)
+_SUMMARY_TAG = re.compile(
+    r"(?:is (?:that|this|it|(?:this|the) list) (?:complete and correct|correct and complete)|"
+    r"(?:es|esta) (?:la lista )?(?:complet[oa] y correct[oa]|correct[oa] y complet[oa])(?: (?:esta|la) lista)?|"
+    r"is (?:the|this) list (?:right|correct)|es (?:esta|la) lista correct[oa]|"
+    rf"{_NEUTRAL_CONFIRMATION_TAG})$"
 )
 
 
-def _is_summary_confirmation(answer: str) -> bool:
-    if is_readback_assent(answer):
-        return True
-    normalized = normalize_readback_assent(answer)
-    return bool(
-        _SUMMARY_CONFIRMATION.match(normalized)
-        and not _SUMMARY_CORRECTION.search(normalized)
+def _summary_words(text: str) -> str:
+    return " ".join(re.findall(r"\w+", fold_name(text).casefold()))
+
+
+def _confirmed_summary_rows(
+    messages: Sequence[object], *, party_list: bool = False
+) -> list[str]:
+    exchange = _latest_readback_exchange(messages)
+    if exchange is None:
+        return []
+    question, answer = exchange
+    # A separate clause per record keeps details attached to their owner.
+    # Preserve semicolons until after splitting, then match each entire row.
+    text = question.rstrip().removesuffix("?")
+    rows = [_summary_words(part) for part in text.split(";")]
+    rows[0] = re.sub(r"^(?:thank you|thanks|okay|ok|gracias|bien) ", "", rows[0])
+    if party_list and (followup := _PARTY_FOLLOWUP_TAG.search(rows[-1])):
+        # A bare yes is ambiguous when a compound question also asks whether
+        # there is anyone else. Require assent and an explicit negative.
+        if not _PARTY_FOLLOWUP_ASSENT.fullmatch(answer):
+            return []
+        rows[-1] = rows[-1][: followup.start()]
+        return rows
+    if not (
+        is_readback_assent(answer)
+        or _SUMMARY_ASSENT.fullmatch(answer)
+        or (party_list and _PARTY_SUMMARY_ASSENT.fullmatch(answer))
+    ):
+        return []
+    tag = _SUMMARY_TAG.search(rows[-1])
+    if tag is None or tag.start() == 0 or rows[-1][tag.start() - 1] != " ":
+        return []
+    rows[-1] = rows[-1][: tag.start()].rstrip()
+    if party_list:
+        rows[-1] = rows[-1].removesuffix(" is the complete list")
+    return rows
+
+
+def _full_name_words(record: Mapping[str, object]) -> str:
+    return _summary_words(
+        " ".join(
+            value
+            for field in ("first", "middle", "last", "suffix")
+            if isinstance(value := record.get(field), str)
+        )
     )
 
 
-def _question_contains_words(question_words: str, text: object) -> bool:
-    if not isinstance(text, str) or not text.strip():
-        return True
-    target = _address_words(text)
-    if not target:
-        return True
-    return f" {target} " in f" {question_words} "
+def _party_summary_pattern(party: Mapping[str, Any]) -> str:
+    org = party.get("organization_name")
+    name = (
+        _summary_words(org)
+        if isinstance(org, str) and org.strip()
+        else _full_name_words(party)
+    )
+    pattern = rf"(?:(?:i have|tengo(?: a)?|party|parte|the other party is) )?{re.escape(name)}"
+    for phone in party.get("phones") or ():
+        digits = _normalize_us_phone_digits(
+            re.sub(r"[^0-9]", "", str(phone.get("number", "")))
+        )
+        if not digits:
+            return r"(?!)"
+        phone_type = _PARTY_PHONE_LABELS.get(str(phone.get("type") or "").casefold())
+        label = (
+            rf"(?:(?:phone|telefono) )?(?:{phone_type})(?: (?:phone|number|telefono))?"
+            if phone_type
+            else r"(?:phone(?: number)?|telephone|telefono|numero de telefono)"
+        )
+        spoken_digits = " ".join(
+            rf"(?:{digit}|{'|'.join(word for word, value in _DIGITS.items() if value == digit)})"
+            for digit in digits
+        )
+        pattern += rf" (?:and |y )?{label} {spoken_digits}"
+    if dob := party.get("dob"):
+        try:
+            parsed = date.fromisoformat(dob)
+        except (ValueError, TypeError):
+            return r"(?!)"
+        phrases = {
+            " (?:de )?".join(map(re.escape, phrase.split(" ")))
+            if lang == "es"
+            else re.escape(phrase)
+            for lang, phrase in _iter_date_phrases(parsed)
+        }
+        pattern += rf" (?:and |y )?(?:born(?: on)?|date of birth|birthday|fecha de nacimiento|nacio|nacid[oa]) (?:el )?(?:{'|'.join(sorted(phrases))})"
+    return pattern
 
 
 def adverse_parties_readback_error(
@@ -989,66 +1066,18 @@ def adverse_parties_readback_error(
     """Ensure every adverse party and all recorded details were read back and confirmed."""
     if not parties:
         return None
-    exchange = _latest_readback_exchange(messages)
-    if not exchange or not _is_summary_confirmation(exchange[1]):
-        return (
-            "Nothing saved. Before calling finish_adverse_parties, read back every party "
-            "in party_draft with all recorded details (full name, phone number digits and "
-            "type if known, date of birth, and suffix) and wait for the caller to confirm."
-        )
-    question = exchange[0]
-    question_words = _address_words(question)
-    question_digits = readback_digits(question)
-    date_text = _date_words(question)
-    for party in parties:
-        org = party.get("organization_name")
-        if isinstance(org, str) and org.strip():
-            if not _question_contains_words(question_words, org):
-                return (
-                    f"Nothing saved. Read back {org} and all recorded details before "
-                    "asking the caller to confirm."
-                )
-        else:
-            for field in ("first", "middle", "last", "suffix"):
-                if not _question_contains_words(question_words, party.get(field)):
-                    return (
-                        "Nothing saved. Read back every party's full recorded name "
-                        "(including middle name and suffix) before finishing."
-                    )
-        for phone in party.get("phones") or ():
-            if not isinstance(phone, Mapping):
-                continue
-            digits = _normalize_us_phone_digits(
-                re.sub(r"\D", "", str(phone.get("number", "")))
-            )
-            if digits and digits not in question_digits:
-                return (
-                    "Nothing saved. Read back every party's recorded phone number as "
-                    "separate digits before asking the caller to confirm."
-                )
-            phone_type = str(phone.get("type") or "").casefold()
-            if phone_type in _PARTY_PHONE_TYPE_WORDS and not re.search(
-                _PARTY_PHONE_TYPE_WORDS[phone_type], question, re.IGNORECASE
-            ):
-                return (
-                    "Nothing saved. Include the recorded phone type when reading back "
-                    "the party's phone number."
-                )
-        dob_value = party.get("dob")
-        if isinstance(dob_value, str) and dob_value.strip():
-            try:
-                dob = date.fromisoformat(dob_value)
-            except ValueError:
-                return (
-                    "Nothing saved. Read back the party's date of birth before asking "
-                    "the caller to confirm."
-                )
-            if not any(phrase in date_text for _, phrase in _iter_date_phrases(dob)):
-                return (
-                    "Nothing saved. Read back the party's date of birth with the month "
-                    "by name and full year before asking the caller to confirm."
-                )
-    return None
+    rows = _confirmed_summary_rows(messages, party_list=True)
+    if len(rows) == len(parties) and all(
+        re.fullmatch(_party_summary_pattern(party), row)
+        for party, row in zip(parties, rows, strict=True)
+    ):
+        return None
+    return (
+        "Nothing saved. Read back each party in draft order: full name, then phone type "
+        "(or 'phone') and separate digits, then 'born' and the full date with month by name, "
+        "only where recorded. Separate parties with semicolons. Ask 'Is the list complete "
+        "and correct?' in the caller's language and wait for explicit confirmation."
+    )
 
 
 def additional_names_readback_error(
@@ -1059,63 +1088,33 @@ def additional_names_readback_error(
     """Ensure non-empty additional names and their types were read back and confirmed."""
     if not names:
         return None
-    exchange = _latest_readback_exchange(messages)
-    if not exchange or not _is_summary_confirmation(exchange[1]):
-        return (
-            "Nothing saved. Before calling record_names with additional names, read back "
-            "each name and its type (for example, 'Your nickname is Jack Adamson, correct?') "
-            "and wait for explicit confirmation."
+
+    def matches(item: object, row: str) -> bool:
+        if not isinstance(item, Mapping) or not all(
+            isinstance(field := item.get(key), str) and field.strip()
+            for key in ("first", "last", "type")
+        ):
+            return False
+        label = _ADDITIONAL_NAME_LABELS.get(item["type"])
+        return bool(
+            label
+            and re.fullmatch(
+                rf"(?:(?:your|su) )?(?:{label}) (?:(?:is|was|es|era) )?{re.escape(_full_name_words(item))}",
+                row,
+            )
         )
-    question = exchange[0]
-    question_words = _address_words(question)
-    default_last = (
-        existing_names[0].get("last", "")
-        if existing_names and isinstance(existing_names[0], Mapping)
-        else ""
+
+    normalized = normalize_additional_names(names, existing_names)
+    rows = _confirmed_summary_rows(messages)
+    if len(rows) == len(normalized) and all(
+        matches(item, row) for item, row in zip(normalized, rows, strict=True)
+    ):
+        return None
+    return (
+        "Nothing saved. Read back each name with its type (for example, 'Your nickname "
+        "is Jack Adamson'). Separate names with semicolons and pass them in the same order. "
+        "Ask 'Is that correct?' in the caller's language and wait for explicit confirmation."
     )
-    for item in names:
-        name_type = item.get("type")
-        if (
-            not isinstance(name_type, str)
-            or name_type not in _ADDITIONAL_NAME_TYPE_WORDS
-        ):
-            return (
-                "Nothing saved. Read back each additional name with its type and wait "
-                "for confirmation."
-            )
-        if not re.search(
-            _ADDITIONAL_NAME_TYPE_WORDS[name_type], question, re.IGNORECASE
-        ):
-            return (
-                "Nothing saved. State the name type (such as nickname or maiden name) "
-                "when reading back the additional name for confirmation."
-            )
-        first = item.get("first")
-        last = item.get("last")
-        if (
-            name_type == "Nickname"
-            and (not isinstance(last, str) or not last.strip())
-            and isinstance(default_last, str)
-            and default_last.strip()
-        ):
-            last = default_last
-        if (
-            not isinstance(first, str)
-            or not first.strip()
-            or not isinstance(last, str)
-            or not last.strip()
-        ):
-            return (
-                "Nothing saved. Each additional name requires a first name and last "
-                "name (for non-nickname types) before confirming."
-            )
-        for value in (first, item.get("middle"), last, item.get("suffix")):
-            if not _question_contains_words(question_words, value):
-                return (
-                    "Nothing saved. Read back the full additional name and its type, "
-                    "then wait for explicit confirmation."
-                )
-    return None
 
 
 _LANGUAGE_ALIASES = {
@@ -1124,26 +1123,44 @@ _LANGUAGE_ALIASES = {
     "spanish": "Spanish",
     "espanol": "Spanish",
 }
-_LANGUAGE_NEGATION = (
-    r"(?:not|no|never|neither|ni|don t|do not|can t|cannot|no hablo|no entiendo)"
+_LANGUAGE_NAME = r"english|ingles|spanish|espanol"
+_LANGUAGE_CHOICE = re.compile(
+    r"(?:(?:yes|si|hello|hola|hi|uh|um|eh|actually|perdon|mejor|please|por favor) )*"
+    r"(?:(?:i )?(?:would like|would prefer|d like|d prefer|prefer|want|choose|ll take)(?: to (?:continue|speak))? |"
+    r"(?:prefiero|quiero|elijo)(?: (?:seguir|continuar|hablar))? |(?:let s|podemos) (?:continue|continuar) )?"
+    rf"(?:(?:in|en) )?(?P<language>{_LANGUAGE_NAME})(?: (?:is fine|works|please|por favor|gracias|thank you))*"
+)
+_LANGUAGE_CONTRAST = re.compile(r"[,;]|\b(?:but|pero|actually|mejor|perdon)\b")
+_LANGUAGE_BACKGROUND = re.compile(
+    rf"(?:(?:i )?(?:(?:do not|don t|cannot|can t) )?(?:speak|understand)|(?:no )?(?:hablo|entiendo)) (?:{_LANGUAGE_NAME})"
 )
 
 
-def _positive_language_mentions(text: str) -> set[str]:
-    words = _address_words(text)
-    if not words:
-        return set()
-    cleaned = re.sub(
-        rf"\b{_LANGUAGE_NEGATION}\s+(?:(?:speak|want|prefer|prefiero|hablo)\s+)?"
-        r"(?:in\s+|en\s+)?(?:english|ingles|spanish|espanol)\b",
-        " ",
-        words,
-    )
-    mentioned: set[str] = set()
-    for token in cleaned.split():
-        if canonical := _LANGUAGE_ALIASES.get(token):
-            mentioned.add(canonical)
-    return mentioned
+def _explicit_language_choice(text: str) -> str | None:
+    if "?" in text or "¿" in text:
+        return None
+    words = _normalized_words(text)
+    if choice := _LANGUAGE_CHOICE.fullmatch(words):
+        return _LANGUAGE_ALIASES[choice["language"]]
+    parts = [
+        part
+        for raw in _LANGUAGE_CONTRAST.split(text.casefold())
+        if (part := _normalized_words(raw))
+    ]
+    if len(parts) < 2 or not all(
+        _LANGUAGE_BACKGROUND.fullmatch(part) for part in parts[:-1]
+    ):
+        # An explicit self-correction can replace an earlier named choice.
+        correction = re.split(
+            r"\b(?:actually|mejor|perd[oó]n)\b", text, flags=re.IGNORECASE
+        )
+        if len(correction) != 2 or not _LANGUAGE_CHOICE.fullmatch(
+            _normalized_words(correction[0])
+        ):
+            return None
+    if choice := _LANGUAGE_CHOICE.fullmatch(parts[-1]):
+        return _LANGUAGE_ALIASES[choice["language"]]
+    return None
 
 
 def language_choice_error(language: object, messages: Sequence[object]) -> str | None:
@@ -1153,11 +1170,11 @@ def language_choice_error(language: object, messages: Sequence[object]) -> str |
             "Nothing saved. Ask in both English and Spanish whether the caller "
             "prefers English or Spanish."
         )
-    target = _LANGUAGE_ALIASES.get(_address_words(language))
+    target = _LANGUAGE_ALIASES.get(_normalized_words(language))
     if target is None:
         return None
 
-    caller_replies: list[str] = []
+    latest_reply = ""
     for msg in reversed(messages):
         if not isinstance(msg, dict):
             continue
@@ -1173,15 +1190,11 @@ def language_choice_error(language: object, messages: Sequence[object]) -> str |
                 ("Confirmed intake facts", "Active intake step:")
             )
         ):
-            if (prefix := answer_before_caller_stop(content)) is not None:
-                content = prefix
-            caller_replies.append(content)
+            prefix = answer_before_caller_stop(content)
+            latest_reply = content if prefix is None else prefix
+            break
 
-    mentioned: set[str] = set()
-    for reply in caller_replies:
-        mentioned.update(_positive_language_mentions(reply))
-
-    if mentioned != {target}:
+    if _explicit_language_choice(latest_reply) != target:
         return (
             "Nothing saved. The caller did not explicitly choose English or Spanish. "
             "Ask in both English and Spanish whether they want English or Spanish."
@@ -1189,22 +1202,51 @@ def language_choice_error(language: object, messages: Sequence[object]) -> str |
     return None
 
 
+def transition_readback_error(
+    name: str,
+    arguments: Mapping[str, object],
+    messages: Sequence[object],
+    state: Mapping[str, Any],
+) -> str | None:
+    """Validate confirmations for both ordinary commits and final answers."""
+    if name == "record_language":
+        return language_choice_error(arguments.get("language"), messages)
+    if name == "record_phone_number":
+        if not pending_callback_confirmed(messages, state):
+            return "Nothing saved. Propose the complete callback number and wait for confirmation."
+        return None
+    if name == "finish_adverse_parties" and arguments.get("confirmed") is True:
+        parties = state.get("_llm_parties", {}).get("parties", [])
+        return adverse_parties_readback_error(parties, messages)
+    if name == "record_names":
+        names = arguments.get("names")
+        if isinstance(names, Sequence) and not isinstance(names, str):
+            return additional_names_readback_error(
+                names, state.get("names", {}).get("names", []), messages
+            )
+    return readback_error(name, arguments, messages)
+
+
 def final_answer_error(
     name: str,
     arguments: Mapping[str, object],
     messages: Sequence[object],
     answer: str,
+    state: Mapping[str, Any],
     *,
     from_clarification: bool = False,
 ) -> str | None:
     """Reject plausible-looking final arguments not supported by the transcript."""
-    if name in READBACK_TOOLS:
-        field = name.removeprefix("record_")
-        if not arguments.get(field) and not _REFUSAL.fullmatch(answer):
-            return "No explicit refusal or confirmed value"
-        return readback_error(name, arguments, messages)
-    if name == "record_name" and not _confirmed_name(messages, arguments):
-        return "Submitted name did not match a confirmed readback of the caller's legal name"
+    if error := transition_readback_error(name, arguments, messages, state):
+        return error
+    if (
+        name in {"record_date_of_birth", "record_ssn_last_4"}
+        and not arguments.get(name.removeprefix("record_"))
+        and not _REFUSAL.fullmatch(answer)
+    ):
+        return "No explicit refusal or confirmed value"
+    if name == "record_name" and arguments.get("nickname"):
+        return "Submitted nickname did not match a confirmed readback"
     if name == "record_phone_type" and not _phone_type_answer(
         arguments.get("phone_type"), answer
     ):

@@ -149,7 +149,7 @@ def test_phone_number_assent_cannot_verify_another_identity_field(
             {"role": "assistant", "content": question},
             {"role": "user", "content": reply},
         ]
-        assert (final_answer_error(tool, args, messages, reply) is None) == can_save
+        assert (final_answer_error(tool, args, messages, reply, {}) is None) == can_save
 
 
 @pytest.mark.parametrize(
@@ -1418,7 +1418,7 @@ def test_pending_callback_confirmed_checks_exact_prompt_and_assent(
                 }
             ],
             "I have Franklin Properties LLC, business phone 4 3 4 5 5 5 0 1 0 0. Is that complete and correct?",
-            "Yes.",
+            "Yes, that is correct. There are no other parties.",
             True,
         ),
         (
@@ -1429,6 +1429,12 @@ def test_pending_callback_confirmed_checks_exact_prompt_and_assent(
                 }
             ],
             "I have Franklin Properties LLC. Is that complete and correct?",
+            "Yes.",
+            False,
+        ),
+        (
+            [{"first": "Sarah", "last": "Marshall"}],
+            "The other party is Sarah Marshall. Is that correct, and is there anyone else?",
             "Yes.",
             False,
         ),
@@ -1447,6 +1453,36 @@ def test_adverse_parties_readback_error_checks_all_recorded_details(
     assert (error is None) is expected_accepted
 
 
+@pytest.mark.parametrize("swapped", [False, True])
+def test_adverse_party_readback_keeps_each_phone_with_its_owner(swapped):
+    from intake_bot.nodes.readback import adverse_parties_readback_error
+
+    first_number = "5 0 9 6 3 0 5 8 5 5"
+    second_number = "4 3 4 5 5 5 0 1 0 0"
+    parties = [
+        {
+            "first": "Sarah",
+            "last": "Marshall",
+            "phones": [{"number": first_number, "type": "mobile"}],
+        },
+        {
+            "first": "Sam",
+            "last": "Wilson",
+            "phones": [{"number": second_number, "type": "home"}],
+        },
+    ]
+    if swapped:
+        first_number, second_number = second_number, first_number
+    messages = [
+        {
+            "role": "assistant",
+            "content": f"I have Sarah Marshall, mobile {first_number}; Sam Wilson, home {second_number}. Is the list complete and correct?",
+        },
+        {"role": "user", "content": "Yes, that is the complete and correct list."},
+    ]
+    assert (adverse_parties_readback_error(parties, messages) is not None) == swapped
+
+
 def test_adverse_parties_readback_error_skips_empty_list():
     from intake_bot.nodes.readback import adverse_parties_readback_error
 
@@ -1457,6 +1493,30 @@ def test_adverse_parties_readback_error_skips_empty_list():
     ("names", "question", "reply", "expected_accepted"),
     [
         ([], "Have you used any other names?", "No.", True),
+        (
+            [
+                {"first": "Jack", "last": "Adamson", "type": "Nickname"},
+                {"first": "Morgan", "last": "Reed", "type": "Maiden Name"},
+            ],
+            "Your nickname is Jack Adamson; your maiden name is Morgan Reed. Is that correct?",
+            "Yes.",
+            True,
+        ),
+        (
+            [
+                {"first": "Jack", "last": "Adamson", "type": "Nickname"},
+                {"first": "Morgan", "last": "Reed", "type": "Maiden Name"},
+            ],
+            "Your maiden name is Jack Adamson; your nickname is Morgan Reed. Is that correct?",
+            "Yes.",
+            False,
+        ),
+        (
+            [{"first": "Jack", "last": "Adamson", "type": "Nickname"}],
+            "Your nickname is Jack Adamson, correct?",
+            "Yes, Jack Adams.",
+            False,
+        ),
         (
             [{"first": "Jack", "last": "", "type": "Nickname"}],
             "Your nickname is Jack Adamson, correct?",
@@ -1523,6 +1583,12 @@ def test_additional_names_readback_error_checks_name_and_type(
         ("Spanish", "Español por favor.", True),
         ("Spanish", "I don't speak English, Spanish please.", True),
         ("Spanish", "English, please.", False),
+        ("English", "Is English available?", False),
+        ("English", "Do you speak English?", False),
+        ("English", "I studied English.", False),
+        ("Spanish", "I speak English but prefer Spanish.", True),
+        ("Spanish", "English, actually Spanish please.", True),
+        ("Spanish", "Hablo inglés, pero prefiero español.", True),
     ],
 )
 def test_language_choice_error_requires_explicit_language_name(

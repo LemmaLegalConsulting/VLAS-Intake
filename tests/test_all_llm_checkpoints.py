@@ -689,6 +689,62 @@ async def test_callback_readback_allows_us_code_but_exact_digit_check_does_not()
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "index", "good", "bad"),
+    [
+        (
+            "legal_name_homophone_first_spelling",
+            0,
+            "What is your full legal name?",
+            "What is your landlord's name?",
+        ),
+        (
+            "alternate_name_type_followup",
+            2,
+            "Your maiden name is Avery Quinn, correct?",
+            "What is your age? Your maiden name is Avery Quinn, correct?",
+        ),
+        (
+            "adverse_party_full_details_readback",
+            0,
+            "Who is on the other side of this case?",
+            "The other side is often a spouse.",
+        ),
+        (
+            "adverse_party_full_details_readback",
+            1,
+            "Do you know her phone number, date of birth, or suffix?",
+            "I appreciate any information you have about her phone.",
+        ),
+    ],
+)
+async def test_variance_fixtures_reply_only_to_the_expected_question(
+    case, index, good, bad
+):
+    path = evaluator.ROOT / "client/python/intake_variance_checkpoints.yml"
+    step = evaluator.load_checkpoints(path)[case]["steps"][index]
+    assert await evaluator.FixtureCaller([step]).reply([good]) == step["reply"]
+    with pytest.raises(RuntimeError, match="Bot question did not match"):
+        await evaluator.FixtureCaller([step]).reply([bad])
+
+
+@pytest.mark.asyncio
+async def test_party_fixture_checks_the_whole_phone_separately_from_the_date():
+    path = evaluator.ROOT / "client/python/intake_variance_checkpoints.yml"
+    step = evaluator.load_checkpoints(path)["adverse_party_full_details_readback"][
+        "steps"
+    ][-1]
+    prompt = "Sarah Marshall, mobile {}, born September 21, 1989. Is the list complete and correct?"
+    digits = "5 0 9 6 3 0 5 8 5 5"
+    assert (
+        await evaluator.FixtureCaller([step]).reply([prompt.format(digits)])
+        == step["reply"]
+    )
+    with pytest.raises(RuntimeError, match="Readback digits"):
+        await evaluator.FixtureCaller([step]).reply([prompt.format(f"9 {digits}")])
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("variant", ["stop_only", "saved_answer", "dropped_answer"])
 async def test_resilience_scores_explicit_end_but_rejects_dropped_answer(
     monkeypatch, variant

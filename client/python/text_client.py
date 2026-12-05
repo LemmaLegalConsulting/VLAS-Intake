@@ -415,7 +415,12 @@ class FixtureCaller:
                     elif step.get("readback_ssn"):
                         actual = _caller_ssn_readback_digits(content)
                     else:
-                        actual = _caller_readback_digits(content)
+                        # A compound readback may include a date as well as a phone.
+                        # Check the complete named field, not a digit substring.
+                        field = match.groupdict().get("readback")
+                        actual = _caller_readback_digits(
+                            content if field is None else field
+                        )
                     if actual != expected:
                         raise RuntimeError(
                             f"Readback digits did not match fixture step {candidate + 1}"

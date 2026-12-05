@@ -12,6 +12,7 @@ from typing import ClassVar
 from loguru import logger
 from pipecat.frames.frames import (
     FunctionCallFromLLM,
+    InterruptionFrame,
     LLMContextFrame,
     TTSSpeakFrame,
     TTSStoppedFrame,
@@ -412,6 +413,14 @@ class _PendingStop:
     delivered_before_turn: bool = False
 
 
+class TransitionStopInterruptionFrame(InterruptionFrame):
+    """Clear a queued intake question before a stop heard during transition."""
+
+
+class _TransitionStopContext(LLMContext):
+    """Control only: the caller has not heard the next question yet."""
+
+
 class CallerStopTurn:
     """Own the call-ending decision and capture only eligible final-answer proposals."""
 
@@ -436,6 +445,30 @@ class CallerStopTurn:
         self.resume_scripted_prompt: Callable[[], Awaitable[bool]] | None = None
         self._sequential_text = False
         self.is_spanish: Callable[[], bool] = lambda: False
+
+    async def forward_transition_stop(self, llm: FrameProcessor, text: str) -> None:
+        """Claim a finalized explicit stop even when turn aggregation is muted."""
+        if (
+            self.ending
+            or self.settle is None
+            or answer_before_caller_stop(text) is None
+        ):
+            return
+        self.ending = True
+        self._pending = None
+        # Claim before emitting the interrupt so a concurrent model response
+        # cannot dispatch more tools or speak. Settle on the normal LLM queue.
+        await llm.push_frame(TransitionStopInterruptionFrame())
+        frame = LLMContextFrame(_TransitionStopContext())
+        frame.interruptible = False
+        await llm.queue_frame(frame)
+
+    async def maybe_resume_scripted_prompt(self) -> bool:
+        return (
+            not self.ending
+            and self.resume_scripted_prompt is not None
+            and await self.resume_scripted_prompt()
+        )
 
     def use_sequential_text(self, user: FrameProcessor, output: FrameProcessor) -> None:
         # Only TextSession ties delivery to the next caller turn. Audio output
@@ -523,6 +556,9 @@ class CallerStopTurn:
         context: LLMContext,
         infer: Callable[[LLMContext], Awaitable[None]],
     ) -> None:
+        if isinstance(context, _TransitionStopContext):
+            await self._finish(context, "", infer)
+            return
         if self.ending:
             return
         text = self._latest_user(context)
@@ -563,10 +599,7 @@ class CallerStopTurn:
                     await self._finish(context, pending.answer, infer)
             elif _KEEP_CALL_OPEN.fullmatch(text.strip()) or pending.repeated:
                 self._pending = None
-                if (
-                    self.resume_scripted_prompt is not None
-                    and await self.resume_scripted_prompt()
-                ):
+                if await self.maybe_resume_scripted_prompt():
                     return
                 if self.speak is not None and (
                     question := self._question_to_resume(context)

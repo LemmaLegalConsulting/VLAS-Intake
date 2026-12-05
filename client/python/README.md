@@ -42,7 +42,7 @@ Use `--only stt_ssn_clipped_digit` to run just the clipped-digit case. These fix
 - Keep clarification **required** when information is missing or ambiguous. An unexpected question, or reaching the stop node without consuming a required step, fails the run.
 - Set `optional: true` only when both paths are valid. For example, `phone_number_spoken_digits` allows the bot to either record the spoken 10-digit number immediately or confirm it first; both paths must save the normalized number. Optional steps can be skipped, but the runner does not support arbitrary branching or loops.
 - Match likely paraphrases without accepting unrelated questions, and use `expected` to check the saved facts, not just whether the bot moved on.
-- Use `readback_digits` (a quoted string) alongside `expect` when confirming a digit sequence. It checks all digits in the turn, not just a matching suffix.
+- Use `readback_digits` (a quoted string) alongside `expect` when confirming a digit sequence. It checks all digits in the turn, not just a matching suffix. For a compound readback, capture the entire field in an `expect` group named `readback` to check its digits separately.
 - Use `forbid_tools` on a step to reject named tool calls made in response to that step’s reply. Use `expected_after` to check state immediately after the reply, including when a rejected tool call is harmless but a successful write would be wrong. Use `expect_final` and `reject_final` to check wording on the stop-node turn (for example, distinguish unresolved coverage from a denial).
 
 ### Confirmation and clarification coverage

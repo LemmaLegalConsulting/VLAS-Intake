@@ -25,10 +25,10 @@ from pipecat.workers.runner import WorkerRunner
 
 from intake_bot.bot import (
     AllLLMService,
-    NodeTransitionMuteStrategy,
     StateContextFlowManager,
     build_context_aggregator,
 )
+from intake_bot.call_audio import NodeTransitionMuteStrategy
 from intake_bot.caller_stop import StopClarificationSpeakFrame
 from intake_bot.nodes import nodes as nodes_module
 from intake_bot.nodes.nodes import (
@@ -45,6 +45,15 @@ from intake_bot.testing.text_pipeline import (
 from tests.fixtures.tool_stream import chunk, replay_client
 from tests.test_all_llm_income_transitions import spoken
 from tests.test_flux_tts import ENGLISH, SPANISH, FakeFluxTTS
+
+
+class OfflineAudioOutput(BaseOutputTransport):
+    async def start(self, frame):
+        await super().start(frame)
+        await self.set_transport_ready(frame)
+
+    async def write_audio_frame(self, frame):
+        return True
 
 
 @pytest.mark.asyncio
@@ -95,13 +104,9 @@ async def test_audio_clarification_requires_explicit_stop_regardless_of_delivery
             else:
                 await super()._transport_send_json(message)
 
-    class PausedOutput(BaseOutputTransport):
+    class PausedOutput(OfflineAudioOutput):
         prompt_seq = 0
         scripted_text = ""
-
-        async def start(self, frame):
-            await super().start(frame)
-            await self.set_transport_ready(frame)
 
         async def write_audio_frame(self, frame):
             if self.prompt_seq == 1 and not first_prompt_chunk_sent.is_set():
@@ -248,11 +253,7 @@ async def test_caller_goodbye_audio_drains_before_end_even_if_interrupted():
             yield TTSAudioRawFrame(chunk * 2, rate, 1, context_id=context_id)
             yield TTSStoppedFrame(context_id=context_id)
 
-    class RecordingOutput(BaseOutputTransport):
-        async def start(self, frame):
-            await super().start(frame)
-            await self.set_transport_ready(frame)
-
+    class RecordingOutput(OfflineAudioOutput):
         async def write_audio_frame(self, frame):
             if not frame.interruptible:
                 playback_started.set()
@@ -435,15 +436,18 @@ async def test_language_resume_task_done_callback_retrieves_unexpected_exception
 
 
 @pytest.mark.asyncio
-async def test_node_transition_mute_drops_trailing_speech_until_bot_speaks():
+@pytest.mark.parametrize("stop_in_gap", [False, True])
+async def test_node_transition_mute_filters_answers_but_not_explicit_stops(stop_in_gap):
     ready = asyncio.Event()
     dv_spoke = asyncio.Event()
     release_household_audio = asyncio.Event()
     household_speaking = asyncio.Event()
     trailing_processed = asyncio.Event()
     household_answer_arrived = asyncio.Event()
+    ended = asyncio.Event()
     bot_utterances = 0
     user_messages: list[str] = []
+    audio_after_first_question: list[bool] = []
     rate = 8000
 
     class GatedFlux(FakeFluxTTS):
@@ -458,14 +462,12 @@ async def test_node_transition_mute_drops_trailing_speech_until_bot_speaks():
             else:
                 await super()._transport_send_json(message)
 
-    class AudioOutput(BaseOutputTransport):
-        async def start(self, frame):
-            await super().start(frame)
-            await self.set_transport_ready(frame)
-
+    class AudioOutput(OfflineAudioOutput):
         async def write_audio_frame(self, frame):
             if bot_utterances >= 2:
                 household_speaking.set()
+                if any(frame.audio):
+                    audio_after_first_question.append(frame.interruptible)
             return True
 
     tts = GatedFlux()
@@ -491,7 +493,7 @@ async def test_node_transition_mute_drops_trailing_speech_until_bot_speaks():
             ScriptedLLMResponse(text="Got it, thank you."),
         ]
     )
-    transition_mute = NodeTransitionMuteStrategy()
+    transition_mute = NodeTransitionMuteStrategy(llm, llm.caller_stop)
     context = build_context_aggregator(
         user_idle_timeout_secs=0,
         external_turn_stop_timeout_secs=0,
@@ -508,6 +510,10 @@ async def test_node_transition_mute_drops_trailing_speech_until_bot_speaks():
     @worker.event_handler("on_pipeline_started")
     async def started(_worker, _frame):
         ready.set()
+
+    @worker.event_handler("on_pipeline_finished")
+    async def finished(_worker, _frame):
+        ended.set()
 
     @output.event_handler("on_before_push_frame")
     async def track_output(_processor, frame):
@@ -564,12 +570,25 @@ async def test_node_transition_mute_drops_trailing_speech_until_bot_speaks():
             await asyncio.sleep(0.05)
             assert user_messages == ["No."]
 
-            # Once the next node starts speaking, barge-in works immediately.
-            release_household_audio.set()
-            await household_speaking.wait()
-            await say("One other adult.")
-            await household_answer_arrived.wait()
-            assert user_messages == ["No.", "One other adult."]
+            if stop_in_gap:
+                await say("Please hang up.")
+                while flow.current_node != "caller_ended_conversation":
+                    await asyncio.sleep(0.01)
+                release_household_audio.set()
+                await ended.wait()
+                assert user_messages == ["No."]
+                assert flow.state["intake_end_reason"] == "caller_ended"
+                assert audio_after_first_question
+                assert not any(
+                    audio_after_first_question
+                )  # Only the protected farewell played.
+            else:
+                # Once the next node starts speaking, barge-in works immediately.
+                release_household_audio.set()
+                await household_speaking.wait()
+                await say("One other adult.")
+                await household_answer_arrived.wait()
+                assert user_messages == ["No.", "One other adult."]
     finally:
         await runner.cancel(reason="test finished")
         await task
@@ -594,16 +613,8 @@ async def test_complete_intake_plays_farewell_and_ends_pipeline_without_reply():
             else:
                 await super()._transport_send_json(message)
 
-    class AudioOutput(BaseOutputTransport):
-        async def start(self, frame):
-            await super().start(frame)
-            await self.set_transport_ready(frame)
-
-        async def write_audio_frame(self, frame):
-            return True
-
     tts = FarewellFlux()
-    output = AudioOutput(
+    output = OfflineAudioOutput(
         TransportParams(
             audio_out_enabled=True, audio_out_sample_rate=rate, audio_out_10ms_chunks=2
         )
@@ -688,16 +699,8 @@ async def test_language_reask_switches_between_english_and_spanish_voices(monkey
                 elif spanish_count == 2:
                     reask_spanish_spoken.set()
 
-    class AudioOutput(BaseOutputTransport):
-        async def start(self, frame):
-            await super().start(frame)
-            await self.set_transport_ready(frame)
-
-        async def write_audio_frame(self, frame):
-            return True
-
     tts = RecordingFlux()
-    output = AudioOutput(
+    output = OfflineAudioOutput(
         TransportParams(
             audio_out_enabled=True, audio_out_sample_rate=rate, audio_out_10ms_chunks=2
         )
