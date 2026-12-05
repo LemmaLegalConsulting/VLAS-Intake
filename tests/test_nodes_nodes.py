@@ -30,6 +30,7 @@ from intake_bot.nodes.nodes import (
     node_record_language,
     node_start,
     propose_callback_number,
+    propose_legal_name,
     record_address,
     record_adverse_parties,
     record_assets_cash_accounts,
@@ -55,6 +56,7 @@ from intake_bot.nodes.nodes import (
     send_general_referral_and_end,
     system_phone_number,
 )
+from intake_bot.nodes.readback import legal_name_prompt, readback_error
 from intake_bot.nodes.validator import IntakeValidator
 from intake_bot.services.dialpad import REFERRAL
 from intake_bot.services.flux_stt import IntakeFluxSTTService
@@ -624,6 +626,128 @@ async def test_record_name_invalid(flow_manager):
     assert result["status"] == Status.ERROR
     assert "validating the `name`" in result["error"]
     assert next_node is None
+
+
+@pytest.mark.asyncio
+async def test_propose_legal_name_speaks_confirmed_readback_english_and_spanish(
+    flow_manager,
+):
+    result, next_node = await propose_legal_name(
+        flow_manager,
+        first="Jon",
+        middle="Patrick",
+        last="Adamson",
+        caller_spellings=["j o n"],
+    )
+    assert result == {
+        "status": "pending",
+        "first": "Jon",
+        "middle": "Patrick",
+        "last": "Adamson",
+        "suffix": "",
+    }
+    assert next_node is not None
+    assert next_node["name"] == "record_name"
+    spoken = next_node["post_context_actions"][0]["text"]
+    assert (
+        spoken
+        == "Your legal name is Jon, J O N. Patrick, P A T R I C K. Adamson, A D A M S O N. Is that spelling correct?"
+    )
+    assert (
+        readback_error(
+            "record_name",
+            {"first": "Jon", "middle": "Patrick", "last": "Adamson"},
+            [
+                {"role": "assistant", "content": spoken},
+                {"role": "user", "content": "Yes, that's right."},
+            ],
+        )
+        is None
+    )
+
+    flow_manager.state["language"] = {"language": "Spanish"}
+    es_result, es_next = await propose_legal_name(
+        flow_manager,
+        first="Ana",
+        middle="",
+        last="Peña",
+        caller_spellings=["p e ñ a"],
+    )
+    assert es_result["status"] == "pending"
+    assert es_next is not None
+    es_spoken = es_next["post_context_actions"][0]["text"]
+    assert es_spoken == "Su nombre legal es Ana, A N A. Peña, P E Ñ A. ¿Es correcto?"
+    assert (
+        readback_error(
+            "record_name",
+            {"first": "Ana", "middle": "", "last": "Peña"},
+            [
+                {"role": "assistant", "content": es_spoken},
+                {"role": "user", "content": "Sí, es correcto."},
+            ],
+        )
+        is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_propose_legal_name_rejects_unapplied_caller_spelling(flow_manager):
+    result, next_node = await propose_legal_name(
+        flow_manager,
+        first="John",
+        middle="Patrick",
+        last="Adamson",
+        caller_spellings=["j o n"],
+    )
+    assert result["status"] == "error"
+    assert "Jon" in result["error"]
+    assert next_node is None
+
+    # ñ must remain distinct from n.
+    result, next_node = await propose_legal_name(
+        flow_manager,
+        first="Ana",
+        middle="",
+        last="Pena",
+        caller_spellings=["p e ñ a"],
+    )
+    assert result["status"] == "error"
+    assert next_node is None
+
+
+@pytest.mark.asyncio
+async def test_propose_legal_name_collapses_spaced_part_and_matches_punctuated_names(
+    flow_manager,
+):
+    result, next_node = await propose_legal_name(
+        flow_manager,
+        first="j e f f r e y",
+        middle="",
+        last="O'Connor",
+        caller_spellings=["j e f f r e y", "o c o n n o r"],
+    )
+    assert result["status"] == "pending"
+    assert result["first"] == "Jeffrey"
+    assert next_node is not None
+    assert (
+        next_node["post_context_actions"][0]["text"]
+        == "Your legal name is Jeffrey, J E F F R E Y. O'Connor, O C O N N O R. Is that spelling correct?"
+    )
+
+    # Two-letter initials are preserved rather than collapsed into a single word.
+    initial_result, _ = await propose_legal_name(
+        flow_manager,
+        first="A J",
+        middle="",
+        last="Anne-Marie",
+        caller_spellings=["m a r i e"],
+    )
+    assert initial_result["status"] == "pending"
+    assert initial_result["first"] == "A J"
+    assert (
+        legal_name_prompt(first="A J", last="Smith")
+        == "Your legal name is A J, A J. Smith, S M I T H. Is that spelling correct?"
+    )
 
 
 @pytest.mark.asyncio
@@ -2630,6 +2754,53 @@ async def test_record_names_invalid_with_prior_name(flow_manager):
     assert result["status"] == Status.ERROR
     assert "validating the `names`" in result["error"]
     assert next_node is None
+
+
+@pytest.mark.asyncio
+async def test_record_names_nickname_defaults_last_name_and_non_nickname_requires_last(
+    flow_manager,
+):
+    """Nicknames default omitted last name to legal last name; Maiden/Former do not."""
+    flow_manager.state["names"] = {
+        "names": [
+            {
+                "first": "Jon",
+                "middle": "Patrick",
+                "last": "Adamson",
+                "type": "Legal Name",
+            }
+        ]
+    }
+
+    result, next_node = await record_names(
+        flow_manager,
+        [{"first": "Jack", "middle": "", "last": "", "suffix": "", "type": "Nickname"}],
+    )
+    assert isinstance(result, dict)
+    assert result["status"] == Status.SUCCESS
+    assert result["names"][1] == {
+        "first": "Jack",
+        "last": "Adamson",
+        "type": "Nickname",
+    }
+    assert next_node is not None
+    assert next_node["name"] == "record_address"
+
+    bad_result, bad_next = await record_names(
+        flow_manager,
+        [
+            {
+                "first": "Morgan",
+                "middle": "",
+                "last": "",
+                "suffix": "",
+                "type": "Maiden Name",
+            }
+        ],
+    )
+    assert isinstance(bad_result, dict)
+    assert bad_result["status"] == Status.ERROR
+    assert bad_next is None
 
 
 @pytest.mark.asyncio

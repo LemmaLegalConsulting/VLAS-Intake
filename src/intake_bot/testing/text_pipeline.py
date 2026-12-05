@@ -488,8 +488,33 @@ class TextSession:
             error=self._response_error,
         )
 
+    async def _wait_flush_or_terminal(self) -> bool | None:
+        flush_task = asyncio.create_task(
+            self.worker.flush_pipeline(timeout=self._flush_timeout_secs)
+        )
+        terminal_task = asyncio.create_task(self._terminal_event.wait())
+        try:
+            done, pending = await asyncio.wait(
+                {flush_task, terminal_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            if terminal_task in done or self._terminal_event.is_set():
+                return None
+            return flush_task.result()
+        except BaseException:
+            flush_task.cancel()
+            terminal_task.cancel()
+            await asyncio.gather(flush_task, terminal_task, return_exceptions=True)
+            raise
+
     async def _flush(self) -> None:
-        if self.flow_manager.current_node == CALLER_ENDED_NODE:
+        if (
+            self.flow_manager.current_node == CALLER_ENDED_NODE
+            or self._terminal_event.is_set()
+        ):
             # Wait on the actual EndFrame, not a flush probe that can be
             # stranded if the worker finishes before the probe returns.
             await asyncio.wait_for(
@@ -501,8 +526,18 @@ class TextSession:
         max_polls = max(20, int(self._flush_timeout_secs / 0.01))
         for _ in range(max_polls):
             if self.finished:
+                if self._terminal_event.is_set():
+                    await asyncio.wait_for(
+                        self.output.end_received.wait(), self._flush_timeout_secs
+                    )
                 return
-            if not await self.worker.flush_pipeline(timeout=self._flush_timeout_secs):
+            flushed = await self._wait_flush_or_terminal()
+            if flushed is None:
+                await asyncio.wait_for(
+                    self.output.end_received.wait(), self._flush_timeout_secs
+                )
+                return
+            if not flushed:
                 if self.finished:
                     return
                 raise TimeoutError("TextSession pipeline did not drain")

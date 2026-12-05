@@ -789,8 +789,17 @@ class WebsocketClientApp {
                     },
                     onMessageError: (error: RTVIMessage) =>
                         this.log(`Message error: ${JSON.stringify(error)}`),
-                    onError: (error: RTVIMessage) =>
-                        this.log(`Error: ${JSON.stringify(error)}`),
+                    onError: (error: RTVIMessage) => {
+                        const data = error.data as
+                            | { error?: string; message?: string }
+                            | undefined;
+                        const detail = data?.error ?? data?.message ?? '';
+                        if (detail === 'websocket connection closed. Code: 1000') {
+                            this.log('WebSocket closed cleanly (code 1000)');
+                            return;
+                        }
+                        this.log(`Error: ${JSON.stringify(error)}`);
+                    },
                 },
             };
             this.rtviClient = new PipecatClient(pcConfig);

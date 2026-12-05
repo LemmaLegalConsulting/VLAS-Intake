@@ -65,6 +65,10 @@ async def test_alternate_name_tool_advertises_fields_and_advances_to_address(ali
         chunk({"content": "Have you used another name?"}),
         chunk(finish_reason="stop"),
     ]
+    readback = [
+        chunk({"content": "Your maiden name is Avery Rae Sample, correct?"}),
+        chunk(finish_reason="stop"),
+    ]
     recorded = [
         chunk(
             {
@@ -84,17 +88,22 @@ async def test_alternate_name_tool_advertises_fields_and_advances_to_address(ali
         chunk({"content": "What is your mailing address?"}),
         chunk(finish_reason="stop"),
     ]
-    async with replay_client(opening, recorded, address) as (api, requests):
+    responses = [opening, *([readback] if aliases else []), recorded, address]
+    async with replay_client(*responses) as (api, requests):
         llm._client = api
         async with TextSession(llm=llm, initial_node=node_record_names()) as session:
             await session.start()
             turn = await session.send_user_turn(
                 "Avery Rae Sample, my maiden name." if aliases else "No."
             )
+            if aliases:
+                assert "names" not in turn.state
+                turn = await session.send_user_turn("Yes, that is correct.")
 
+    tool_request = requests[2 if aliases else 1]
     schema = next(
         t["function"]["parameters"]
-        for t in requests[1]["tools"]
+        for t in tool_request["tools"]
         if t["function"]["name"] == "record_names"
     )
     assert schema["required"] == ["names"]
@@ -134,7 +143,7 @@ async def test_all_llm_streamed_name_is_saved_once_and_advances(index, split_nam
     opening = [
         chunk(
             {
-                "content": "Your legal name is Avery, A-V-E-R-Y. Example, E-X-A-M-P-L-E. Is that spelling correct?"
+                "content": "Your legal name is Avery, A V E R Y. Example, E X A M P L E. Is that spelling correct?"
             }
         ),
         chunk(finish_reason="stop"),
@@ -984,3 +993,94 @@ async def test_text_session_handles_language_prompt():
     assert len(initial.assistant_text) == 2
     assert turn.state["language"] == {"language": "English"}
     assert turn.assistant_text
+
+
+@pytest.mark.asyncio
+async def test_language_guard_rejects_mistranscribed_non_language_reply():
+    llm = ScriptedLLMService(
+        [
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall(
+                    name="record_language",
+                    arguments={"language": "English"},
+                )
+            ),
+            ScriptedLLMResponse(
+                text="Would you like to continue in English or Spanish? ¿Le gustaría continuar en inglés o español?"
+            ),
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall(
+                    name="record_language",
+                    arguments={"language": "English"},
+                )
+            ),
+            ScriptedLLMResponse(text="Could you please provide your callback number?"),
+        ]
+    )
+
+    async with TextSession(
+        llm=llm,
+        initial_node=node_record_language(include_initial_greeting=True),
+        call_id="text-language-guard",
+    ) as session:
+        await session.start()
+        rejected = await session.send_user_turn("One.")
+        assert "language" not in rejected.state
+        assert rejected.current_node == "record_language"
+        accepted = await session.send_user_turn("English, please.")
+
+    assert accepted.state["language"] == {"language": "English"}
+    assert accepted.current_node == "record_phone_number"
+
+
+@pytest.mark.asyncio
+async def test_all_llm_language_reask_uses_bilingual_scripted_frames():
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    reask = [
+        chunk(
+            {
+                "content": (
+                    "I'm sorry, I didn't quite catch that. Would you like to continue "
+                    "in English or Spanish? / ¿Le gustaría continuar en inglés o español?"
+                )
+            }
+        ),
+        chunk(finish_reason="stop"),
+    ]
+    selected = [
+        chunk(
+            {
+                "tool_calls": [
+                    tool(
+                        0,
+                        id="lang-1",
+                        name="record_language",
+                        arguments=json.dumps({"language": "English"}),
+                    )
+                ]
+            }
+        ),
+        chunk(finish_reason="tool_calls"),
+    ]
+    phone = [
+        chunk({"content": "Could you please provide your callback number?"}),
+        chunk(finish_reason="stop"),
+    ]
+    async with replay_client(reask, selected, phone) as (api, _requests):
+        llm._client = api
+        async with TextSession(
+            llm=llm,
+            initial_node=node_record_language(),
+            call_id="text-language-reask-voices",
+        ) as session:
+            await session.start()
+            turn = await session.send_user_turn("so much.")
+            assert turn.assistant_text == (
+                "Would you like to continue in English or Spanish?",
+                "¿Le gustaría continuar en inglés o español?",
+            )
+            assert "language" not in turn.state
+            done = await session.send_user_turn("English, please.")
+
+    assert done.state["language"] == {"language": "English"}
+    assert done.current_node == "record_phone_number"

@@ -659,7 +659,7 @@ async def test_final_name_must_match_the_spelled_readback(surname):
     llm = ScriptedLLMService(
         [
             ScriptedLLMResponse(
-                text="Your legal name is Avery, A-V-E-R-Y. Example, E-X-A-M-P-L-E. Is that spelling correct?"
+                text="Your legal name is Avery, A V E R Y. Example, E X A M P L E. Is that spelling correct?"
             ),
             ScriptedLLMResponse(
                 function_call=ScriptedFunctionCall(

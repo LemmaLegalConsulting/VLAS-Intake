@@ -55,7 +55,7 @@ from intake_bot.models.validator import (
     NameTypeValue,
     PhoneTypeCaller,
 )
-from intake_bot.nodes.readback import callback_prompt
+from intake_bot.nodes.readback import callback_prompt, legal_name_prompt
 from intake_bot.nodes.utils import (
     clean_pydantic_error_message,
     convert_and_log_result,
@@ -666,7 +666,67 @@ def node_record_phone_type(phone_number: str | None = None) -> NodeConfig:
 
 
 def node_record_name() -> NodeConfig:
-    return _build_step_node("record_name", [record_name])
+    async def propose(args: FlowArgs, flow_manager: FlowManager):
+        return await propose_legal_name(
+            flow_manager,
+            first=args.get("first", ""),
+            middle=args.get("middle", ""),
+            last=args.get("last", ""),
+            suffix=args.get("suffix", ""),
+            caller_spellings=args.get("caller_spellings"),
+        )
+
+    return _build_step_node(
+        "record_name",
+        [
+            FlowsFunctionSchema(
+                name="propose_legal_name",
+                description=(
+                    "Speak a spelled-out legal name readback for caller confirmation "
+                    "without saving. Call this for every complete legal name or correction."
+                ),
+                properties={
+                    "caller_spellings": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": (
+                            "Copy verbatim each letter-by-letter spelling the caller "
+                            "gave for their legal name in this turn with spaces between "
+                            'letters (e.g. "b r i a n"). Empty list [] if none.'
+                        ),
+                    },
+                    "first": {
+                        "type": "string",
+                        "description": (
+                            "First name as a single word (not spaced letters), using "
+                            "the matching value from caller_spellings if applicable."
+                        ),
+                    },
+                    "middle": {
+                        "type": "string",
+                        "description": (
+                            "Middle name as a word (using the matching value from "
+                            'caller_spellings if applicable), or "" if absent.'
+                        ),
+                    },
+                    "last": {
+                        "type": "string",
+                        "description": (
+                            "Last name as a word (using the matching value from "
+                            "caller_spellings if applicable)."
+                        ),
+                    },
+                    "suffix": {
+                        "type": "string",
+                        "description": 'Name suffix (e.g. "Jr.", "III"), or "" if absent.',
+                    },
+                },
+                required=["caller_spellings", "first", "middle", "last"],
+                handler=propose,
+            ),
+            record_name,
+        ],
+    )
 
 
 def node_record_service_area() -> NodeConfig:
@@ -791,7 +851,10 @@ def node_record_names() -> NodeConfig:
                                     "type": "string",
                                     "description": 'Supplied middle name, or "" if absent.',
                                 },
-                                "last": {"type": "string"},
+                                "last": {
+                                    "type": "string",
+                                    "description": "Required for Maiden/Former/Other; for Nickname, defaults to legal last name if omitted.",
+                                },
                                 "suffix": {
                                     "type": "string",
                                     "description": 'Supplied suffix, or "" if absent.',
@@ -1375,6 +1438,138 @@ async def record_phone_type(
     )
     next_node = NodeConfig(node_record_name())
     return result, next_node
+
+
+def _collapse_spelled_name(value: str, *, min_letters: int = 3) -> str:
+    """Join spaced/hyphenated single-letter spellings like 'j e f f r e y' -> 'Jeffrey'."""
+    stripped = value.strip()
+    if not stripped:
+        return ""
+    tokens = [tok for tok in re.split(r"[\s,.\-–—]+", stripped) if tok]
+    if len(tokens) >= min_letters and all(
+        len(tok) == 1 and tok.isalpha() for tok in tokens
+    ):
+        joined = "".join(tokens)
+        return joined[0].upper() + joined[1:].lower()
+    return stripped
+
+
+def _fold_name_for_match(value: str) -> str:
+    decomposed = unicodedata.normalize("NFD", value.strip())
+    decomposed = decomposed.replace("n\u0303", "ñ").replace("N\u0303", "Ñ")
+    return "".join(
+        char for char in decomposed if not unicodedata.combining(char)
+    ).casefold()
+
+
+async def propose_legal_name(
+    flow_manager: FlowManager,
+    first: str,
+    middle: str,
+    last: str,
+    suffix: str = "",
+    caller_spellings: list[str] | None = None,
+):
+    """Prepare a new spelled-out legal name readback without recording the name."""
+    first = _collapse_spelled_name(first)
+    middle = _collapse_spelled_name(middle)
+    last = _collapse_spelled_name(last)
+    suffix = suffix.strip()
+    try:
+        validated = CallerName.model_validate(
+            {
+                "first": first,
+                "middle": middle,
+                "last": last,
+                "suffix": suffix,
+                "type": "Legal Name",
+            }
+        )
+    except ValidationError as e:
+        cleaned_error = clean_pydantic_error_message(e)
+        log_pydantic_validation_error("name", e)
+        return {
+            "status": "error",
+            "error": f"Ask for any missing or unclear part of the caller's legal name: {cleaned_error}.",
+        }, None
+
+    for part in (validated.first, validated.middle, validated.last, validated.suffix):
+        if part and (
+            any(char.isdecimal() for char in part)
+            or not any(char.isalpha() for char in part)
+        ):
+            return {
+                "status": "error",
+                "error": "Name parts must contain letters, not digits. Ask the caller to clarify their legal name.",
+            }, None
+
+    if isinstance(caller_spellings, list):
+        proposed_parts = [
+            part
+            for part in (
+                validated.first,
+                validated.middle,
+                validated.last,
+                validated.suffix,
+            )
+            if part
+        ]
+        folded_tokens: set[str] = set()
+        for part in proposed_parts:
+            folded_part = _fold_name_for_match(part)
+            for piece in (folded_part, *re.split(r"[\s\-–—]+", folded_part)):
+                if piece:
+                    folded_tokens.add(piece)
+                    letters_only = "".join(ch for ch in piece if ch.isalpha())
+                    if letters_only:
+                        folded_tokens.add(letters_only)
+        for raw_spelling in caller_spellings:
+            if not isinstance(raw_spelling, str) or not raw_spelling.strip():
+                continue
+            spelled = _collapse_spelled_name(raw_spelling, min_letters=2)
+            spelled_letters = "".join(
+                ch for ch in _fold_name_for_match(spelled) if ch.isalpha()
+            )
+            if not spelled_letters:
+                continue
+            if (
+                _fold_name_for_match(spelled) not in folded_tokens
+                and spelled_letters not in folded_tokens
+            ):
+                full_name = " ".join(proposed_parts)
+                return {
+                    "status": "error",
+                    "error": (
+                        f'Caller spelled "{spelled}", which is not used in "{full_name}". '
+                        f'Replace the matching name part with "{spelled}" and call '
+                        "propose_legal_name again (or ask which part it belongs to if "
+                        "it does not resemble any part)."
+                    ),
+                }, None
+
+    language = flow_manager.state.get("language", {}).get("language", "English")
+    question = legal_name_prompt(
+        first=validated.first,
+        middle=validated.middle or "",
+        last=validated.last,
+        suffix=validated.suffix or "",
+        language=language,
+    )
+    node = node_record_name()
+    return {
+        "status": "pending",
+        "first": validated.first,
+        "middle": validated.middle or "",
+        "last": validated.last,
+        "suffix": validated.suffix or "",
+    }, cast(
+        NodeConfig,
+        {
+            **node,
+            "post_context_actions": [{"type": "tts_say", "text": question}],
+            "respond_immediately": False,
+        },
+    )
 
 
 @convert_and_log_result("names")
@@ -2479,7 +2674,24 @@ async def record_names(
         existing_names = []
         if "names" in flow_manager.state and "names" in flow_manager.state["names"]:
             existing_names = flow_manager.state["names"]["names"]
-        all_names = existing_names + names
+        legal_last = (
+            existing_names[0].get("last", "")
+            if existing_names and isinstance(existing_names[0], dict)
+            else ""
+        )
+        normalized_names = []
+        for entry in names:
+            if (
+                isinstance(entry, dict)
+                and entry.get("type") == NameTypeValue.NICKNAME.value
+                and not str(entry.get("last") or "").strip()
+                and isinstance(legal_last, str)
+                and legal_last.strip()
+            ):
+                normalized_names.append({**entry, "last": legal_last})
+            else:
+                normalized_names.append(entry)
+        all_names = existing_names + normalized_names
         names_validated = CallerNames.model_validate(all_names)
     except ValidationError as e:
         cleaned_error = clean_pydantic_error_message(e)

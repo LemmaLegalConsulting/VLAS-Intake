@@ -2857,10 +2857,10 @@ async def test_pipeline_finished_omits_unconfirmed_ssn_from_legalserver(
             )
         )
         caller_readback = ScriptedLLMResponse(
-            text="Your legal name is Avery, A-V-E-R-Y. Example, E-X-A-M-P-L-E. Is that spelling correct?"
+            text="Your legal name is Avery, A V E R Y. Example, E X A M P L E. Is that spelling correct?"
         )
         landlord_readback = ScriptedLLMResponse(
-            text="The landlord's name is Avery, A-V-E-R-Y. Example, E-X-A-M-P-L-E. Is that spelling correct?"
+            text="The landlord's name is Avery, A V E R Y. Example, E X A M P L E. Is that spelling correct?"
         )
         responses = [ScriptedLLMResponse(text="What is your legal name?")]
         if ending == "wrong_person_name":
@@ -2871,7 +2871,7 @@ async def test_pipeline_finished_omits_unconfirmed_ssn_from_legalserver(
         responses = [
             ScriptedLLMResponse(text="¿Cuál es su nombre legal?"),
             ScriptedLLMResponse(
-                text="Su nombre legal es Ana, A-N-A, y Peña, P-E-Ñ-A. ¿Es correcto?"
+                text="Su nombre legal es Ana, A N A, y Peña, P E Ñ A. ¿Es correcto?"
             ),
             ScriptedLLMResponse(
                 function_call=ScriptedFunctionCall(

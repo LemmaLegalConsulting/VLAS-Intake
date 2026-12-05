@@ -1,7 +1,7 @@
 import asyncio
 import copy
 import uuid
-from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -26,6 +26,8 @@ from pipecat.flows.types import FlowsDirectFunctionWrapper, NodeEntered
 from pipecat.frames.frames import (
     BackgroundWorkFinishedFrame,
     BackgroundWorkStartedFrame,
+    BotStartedSpeakingFrame,
+    CancelFrame,
     EndFrame,
     ErrorFrame,
     Frame,
@@ -64,6 +66,7 @@ from pipecat.transports.daily.transport import (
 )
 from pipecat.turns.user_mute import (
     AlwaysUserMuteStrategy,
+    BaseUserMuteStrategy,
     FunctionCallUserMuteStrategy,
 )
 from pipecat.turns.user_start.external_user_turn_start_strategy import (
@@ -103,8 +106,11 @@ from intake_bot.nodes.nodes import (
 )
 from intake_bot.nodes.readback import (
     READBACK_TOOLS,
+    additional_names_readback_error,
+    adverse_parties_readback_error,
     final_answer_error,
     final_service_area_location,
+    language_choice_error,
     pending_callback_confirmed,
     readback_error,
 )
@@ -223,6 +229,79 @@ class _FinalAnswerFlow:
     worker: _FinalAnswerWorker = field(default_factory=_FinalAnswerWorker)
 
 
+def _terminal_static_farewell(node_config: NodeConfig) -> str | None:
+    """Return static farewell text when a terminal node plays TTS then ends."""
+    pre_actions = node_config.get("pre_actions") or []
+    post_actions = node_config.get("post_actions") or []
+    if (
+        node_config.get("respond_immediately") is not False
+        or node_config.get("functions")
+        or node_config.get("post_context_actions")
+        or len(pre_actions) != 1
+        or post_actions != [{"type": "end_conversation"}]
+    ):
+        return None
+    action = pre_actions[0]
+    if not isinstance(action, dict) or action.get("type") != "tts_say":
+        return None
+    text = action.get("text")
+    return text if isinstance(text, str) and text else None
+
+
+def _transition_readback_error(
+    name: str,
+    arguments: Mapping[str, Any],
+    messages: Sequence[object],
+    state: Mapping[str, Any],
+) -> str | None:
+    """Return an error when a readback-gated commit lacks caller confirmation."""
+    if name == "record_language":
+        return language_choice_error(arguments.get("language"), messages)
+    if name == "record_phone_number":
+        if not pending_callback_confirmed(messages, state):
+            return (
+                "Nothing saved. Propose the complete callback number and wait "
+                "for confirmation."
+            )
+        return None
+    if name == "finish_adverse_parties":
+        if arguments.get("confirmed") is not True:
+            return None
+        parties = state.get("_llm_parties", {}).get("parties", [])
+        return adverse_parties_readback_error(parties, messages)
+    if name == "record_names":
+        names = arguments.get("names")
+        if isinstance(names, Sequence) and not isinstance(names, str):
+            existing_names = state.get("names", {}).get("names", [])
+            return additional_names_readback_error(names, existing_names, messages)
+        return None
+    if name in READBACK_TOOLS or name == "record_name":
+        return readback_error(name, arguments, messages)
+    return None
+
+
+class NodeTransitionMuteStrategy(BaseUserMuteStrategy):
+    """Mute user input across node transitions until the bot begins speaking."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._muted = False
+
+    def arm(self) -> None:
+        self._muted = True
+
+    def disarm(self) -> None:
+        self._muted = False
+
+    async def process_frame(self, frame: Frame) -> bool:
+        await super().process_frame(frame)
+        if isinstance(
+            frame, (BotStartedSpeakingFrame, CancelFrame, EndFrame, ErrorFrame)
+        ):
+            self._muted = False
+        return self._muted
+
+
 class StateContextFlowManager(FlowManager):
     _transcript_handler: Any = None
     _telemetry: TelemetryRecorder | None = None
@@ -254,6 +333,7 @@ class StateContextFlowManager(FlowManager):
         self._language_resume_tasks: set[asyncio.Task[None]] = set()
         self._active_answer_handlers: dict[str, Any] = {}
         self._last_rejected_ending_source: object = None
+        self._transition_mute: NodeTransitionMuteStrategy | None = None
         stop: CallerStopTurn | None = getattr(self._llm, "caller_stop", None)
         if stop is not None:
             stop.settle = self._settle_caller_stop
@@ -348,6 +428,14 @@ class StateContextFlowManager(FlowManager):
                 properties = replace(
                     properties, on_context_updated=self._check_and_execute_transition
                 )
+                if (
+                    self._pending_transition
+                    and (transition_mute := getattr(self, "_transition_mute", None))
+                    is not None
+                ):
+                    # Arm before FunctionCallResultFrame reaches LLMUserAggregator so
+                    # FunctionCallUserMuteStrategy never drops mute before _set_node runs.
+                    transition_mute.arm()
                 await params.result_callback(result, properties=properties)
 
             if name in MODEL_ENDING_TOOLS:
@@ -384,17 +472,8 @@ class StateContextFlowManager(FlowManager):
                     properties=FunctionCallResultProperties(run_llm=False),
                 )
                 return
-            if name == "record_phone_number":
-                if not pending_callback_confirmed(messages, self.state):
-                    await grouped_result(
-                        {
-                            "status": "error",
-                            "error": "Nothing saved. Propose the complete callback number and wait for confirmation.",
-                        }
-                    )
-                    return
-            elif (name in READBACK_TOOLS or name == "record_name") and (
-                error := readback_error(name, params.arguments, messages)
+            if error := _transition_readback_error(
+                name, params.arguments, messages, self.state
             ):
                 await grouped_result({"status": "error", "error": error})
                 return
@@ -454,11 +533,22 @@ class StateContextFlowManager(FlowManager):
                 handler = None
             else:
                 arguments["location"] = location
-        if name == "record_phone_number":
-            if not handler or not pending_callback_confirmed(messages, self.state):
-                return "rejected", name
-        elif handler is None or final_answer_error(
-            name, arguments, messages, answer, from_clarification=from_clarification
+        if (
+            handler is None
+            or (
+                name
+                in {
+                    "record_language",
+                    "record_phone_number",
+                    "finish_adverse_parties",
+                    "record_names",
+                }
+                and _transition_readback_error(name, arguments, messages, self.state)
+                is not None
+            )
+            or final_answer_error(
+                name, arguments, messages, answer, from_clarification=from_clarification
+            )
         ):
             return "rejected", name
         status = await self._record_final_answer(
@@ -541,15 +631,9 @@ class StateContextFlowManager(FlowManager):
             (spoken,) = goodbye.pop("pre_actions")
             goodbye.pop("post_actions")
             await self.set_node_from_config(goodbye)
-            voice = self.state.get("tts_voice")
-            farewell = (
-                VoiceSpeakFrame(text=spoken["text"], voice=voice)
-                if self._opening_tts_prompts is not None and isinstance(voice, str)
-                else TTSSpeakFrame(spoken["text"])
+            await self.worker.queue_frames(
+                [self._build_farewell_frame(spoken["text"]), EndFrame()]
             )
-            # Pipecat carries this protection into the utterance's audio frames.
-            farewell.interruptible = False
-            await self.worker.queue_frames([farewell, EndFrame()])
 
     async def _record_final_answer(
         self,
@@ -676,6 +760,18 @@ class StateContextFlowManager(FlowManager):
             return True
         return False
 
+    def _build_farewell_frame(self, text: str) -> TTSSpeakFrame:
+        voice = self.state.get("tts_voice")
+        farewell = (
+            VoiceSpeakFrame(text=text, voice=voice)
+            if getattr(self, "_opening_tts_prompts", None) is not None
+            and isinstance(voice, str)
+            else TTSSpeakFrame(text)
+        )
+        # Pipecat carries this protection into the utterance's audio frames.
+        farewell.interruptible = False
+        return farewell
+
     async def _set_node(
         self, node_id: str, node_config: NodeConfig, *, via: str | None = None
     ) -> None:
@@ -696,19 +792,47 @@ class StateContextFlowManager(FlowManager):
         if self._flow_context_ready_event is not None:
             self._flow_context_ready_event.clear()
 
+        transition_mute = getattr(self, "_transition_mute", None)
+        farewell_text = _terminal_static_farewell(node_config)
+        if farewell_text is not None:
+            if transition_mute is not None:
+                transition_mute.disarm()
+            # Install the terminal node without Flows' deferred post-action
+            # handler: FlowManager awaits pre_actions (tts_say) before
+            # registering post_actions, missing the first BotStoppedSpeakingFrame.
+            terminal_node = cast(
+                NodeConfig,
+                {**node_config, "pre_actions": [], "post_actions": []},
+            )
+            await super()._set_node(node_id, terminal_node, via=via)
+            await self.worker.queue_frames(
+                [self._build_farewell_frame(farewell_text), EndFrame()]
+            )
+            return
+
+        if via is not None and transition_mute is not None:
+            # Hold mute past FunctionCallResultFrame until the bot starts
+            # speaking the new prompt so trailing speech cannot leak across nodes.
+            transition_mute.arm()
+
         post_context_actions = cast(
             list[ActionConfig] | None, node_config.get("post_context_actions")
         )
-        if not post_context_actions:
-            await super()._set_node(node_id, node_config, via=via)
-            return
+        try:
+            if not post_context_actions:
+                await super()._set_node(node_id, node_config, via=via)
+                return
 
-        for action in post_context_actions:
-            self._register_action_from_config(action)
+            for action in post_context_actions:
+                self._register_action_from_config(action)
 
-        context_node = {**node_config, "pre_actions": []}
-        await super()._set_node(node_id, cast(NodeConfig, context_node), via=via)
-        await self._execute_actions(pre_actions=post_context_actions)
+            context_node = {**node_config, "pre_actions": []}
+            await super()._set_node(node_id, cast(NodeConfig, context_node), via=via)
+            await self._execute_actions(pre_actions=post_context_actions)
+        except Exception:
+            if transition_mute is not None:
+                transition_mute.disarm()
+            raise
 
     def _build_state_context_message(self) -> dict | None:
         return context_message(self.state)
@@ -994,10 +1118,13 @@ def build_context_aggregator(
     external_turn_stop_timeout_secs: float,
     strict_user_muting: bool = False,
     user_waiting_timeout_secs: float = 0,
+    transition_mute_strategy: NodeTransitionMuteStrategy | None = None,
 ) -> LLMContextAggregatorPair:
     """Build the shared user/assistant context pair for audio and text runtimes."""
     context = LLMContext()
     user_mute_strategies: list[Any] = [FunctionCallUserMuteStrategy()]
+    if transition_mute_strategy is not None:
+        user_mute_strategies.append(transition_mute_strategy)
     if strict_user_muting:
         user_mute_strategies.append(AlwaysUserMuteStrategy())
     return LLMContextAggregatorPair(
@@ -1271,12 +1398,21 @@ class AllLLMService(OpenAILLMService):
         finally:
             buffer = self._finish_markup_buffering()
 
+        language_step = "record_language" in _tools_by_name(context)
         if case_tool and self._response_dispatched:
             return  # The interaction layer owns the only spoken question here.
         if not buffer or (start := find_tool_markup_start(buffer, final=True)) is None:
             if case_tool:
                 await _dispatch_case_turn(self, context, case_tool)
             elif buffer:
+                # Re-asks on record_language must switch TTS voice between English
+                # and Spanish instead of reading Spanish in the English voice.
+                if (
+                    language_step
+                    and self.caller_stop.resume_scripted_prompt is not None
+                    and await self.caller_stop.resume_scripted_prompt()
+                ):
+                    return
                 await super()._push_llm_text(buffer)
             return
         if self._response_dispatched:
@@ -1285,7 +1421,7 @@ class AllLLMService(OpenAILLMService):
         if parsed is not None:
             name, arguments = parsed
             if name in _tools_by_name(context):
-                if start and not case_tool:
+                if start and not case_tool and not language_step:
                     await super()._push_llm_text(buffer[:start])
                 logger.info("AllLLM recovered unparsed tool-call markup for {}", name)
                 await self.run_function_calls(
@@ -1485,11 +1621,13 @@ async def run_bot(
             get_ev("EXTERNAL_TURN_STOP_TIMEOUT_SECS", "0.2")
         )
         waiting_timeout_secs = float(get_ev("USER_WAITING_TIMEOUT_SECS", "0"))
+        transition_mute_strategy = NodeTransitionMuteStrategy()
         context_aggregator = build_context_aggregator(
             user_idle_timeout_secs=resolved_user_idle_timeout_secs,
             user_waiting_timeout_secs=waiting_timeout_secs,
             external_turn_stop_timeout_secs=external_turn_stop_timeout_secs,
             strict_user_muting=strict_user_muting,
+            transition_mute_strategy=transition_mute_strategy,
         )
 
         logger.info(
@@ -1590,6 +1728,7 @@ async def run_bot(
         flow_manager.state["phone"] = caller_phone_number
         flow_manager.state["tts_voice"] = tts_voice
         flow_manager.state["_user_turn_started_count"] = 0
+        flow_manager._transition_mute = transition_mute_strategy
         llm_model = str(llm._settings.model)
         chat_target = getattr(llm, "_intake_chat_target", None)
         service_tier = chat_target.service_tier if chat_target is not None else None
@@ -1749,6 +1888,7 @@ async def run_bot(
         @worker.event_handler("on_pipeline_error")
         async def on_pipeline_error(worker, error):
             nonlocal _llm_error_count, _last_llm_error_time
+            transition_mute_strategy.disarm()
             error_name = type(error).__name__
             error_msg = str(error)
             logger.warning(

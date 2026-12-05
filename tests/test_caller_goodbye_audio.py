@@ -4,6 +4,7 @@ import asyncio
 
 import pytest
 from pipecat.frames.frames import (
+    BotStartedSpeakingFrame,
     InputAudioRawFrame,
     InterruptionFrame,
     ProposedUserStartedSpeakingFrame,
@@ -24,15 +25,26 @@ from pipecat.workers.runner import WorkerRunner
 
 from intake_bot.bot import (
     AllLLMService,
+    NodeTransitionMuteStrategy,
     StateContextFlowManager,
     build_context_aggregator,
 )
 from intake_bot.caller_stop import StopClarificationSpeakFrame
-from intake_bot.nodes.nodes import node_record_phone_type
-from intake_bot.testing.text_pipeline import ScriptedLLMResponse, ScriptedLLMService
-from tests.fixtures.tool_stream import replay_client
+from intake_bot.nodes import nodes as nodes_module
+from intake_bot.nodes.nodes import (
+    node_record_address,
+    node_record_domestic_violence,
+    node_record_language,
+    node_record_phone_type,
+)
+from intake_bot.testing.text_pipeline import (
+    ScriptedFunctionCall,
+    ScriptedLLMResponse,
+    ScriptedLLMService,
+)
+from tests.fixtures.tool_stream import chunk, replay_client
 from tests.test_all_llm_income_transitions import spoken
-from tests.test_flux_tts import FakeFluxTTS
+from tests.test_flux_tts import ENGLISH, SPANISH, FakeFluxTTS
 
 
 @pytest.mark.asyncio
@@ -420,3 +432,352 @@ async def test_language_resume_task_done_callback_retrieves_unexpected_exception
     # Give done callback a tick to discard the completed task cleanly.
     await asyncio.sleep(0)
     assert flow._language_resume_tasks == set()
+
+
+@pytest.mark.asyncio
+async def test_node_transition_mute_drops_trailing_speech_until_bot_speaks():
+    ready = asyncio.Event()
+    dv_spoke = asyncio.Event()
+    release_household_audio = asyncio.Event()
+    household_speaking = asyncio.Event()
+    trailing_processed = asyncio.Event()
+    household_answer_arrived = asyncio.Event()
+    bot_utterances = 0
+    user_messages: list[str] = []
+    rate = 8000
+
+    class GatedFlux(FakeFluxTTS):
+        async def _transport_send_json(self, message):
+            nonlocal bot_utterances
+            if message["type"] == "Flush":
+                bot_utterances += 1
+                if bot_utterances == 2:
+                    await release_household_audio.wait()
+                await self._handle_audio(b"\xff\x7f" * 1920)
+                await self._handle_message({"type": "SpeechMetadata"})
+            else:
+                await super()._transport_send_json(message)
+
+    class AudioOutput(BaseOutputTransport):
+        async def start(self, frame):
+            await super().start(frame)
+            await self.set_transport_ready(frame)
+
+        async def write_audio_frame(self, frame):
+            if bot_utterances >= 2:
+                household_speaking.set()
+            return True
+
+    tts = GatedFlux()
+    output = AudioOutput(
+        TransportParams(
+            audio_out_enabled=True, audio_out_sample_rate=rate, audio_out_10ms_chunks=2
+        )
+    )
+    llm = ScriptedLLMService(
+        [
+            ScriptedLLMResponse(
+                text="Are you experiencing or have you experienced domestic violence?"
+            ),
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall(
+                    name="record_domestic_violence",
+                    arguments={"is_experiencing": False},
+                )
+            ),
+            ScriptedLLMResponse(
+                text="How many adults and children live in your financial household?"
+            ),
+            ScriptedLLMResponse(text="Got it, thank you."),
+        ]
+    )
+    transition_mute = NodeTransitionMuteStrategy()
+    context = build_context_aggregator(
+        user_idle_timeout_secs=0,
+        external_turn_stop_timeout_secs=0,
+        transition_mute_strategy=transition_mute,
+    )
+    worker = PipelineWorker(
+        Pipeline([context.user(), llm, tts, output, context.assistant()]),
+        params=PipelineParams(audio_out_sample_rate=rate),
+        cancel_on_idle_timeout=False,
+    )
+    flow = StateContextFlowManager(worker=worker, llm=llm, context_aggregator=context)
+    flow._transition_mute = transition_mute
+
+    @worker.event_handler("on_pipeline_started")
+    async def started(_worker, _frame):
+        ready.set()
+
+    @output.event_handler("on_before_push_frame")
+    async def track_output(_processor, frame):
+        if isinstance(frame, TTSStoppedFrame) and bot_utterances == 1:
+            dv_spoke.set()
+
+    @output.event_handler("on_before_process_frame")
+    async def track_bot_speaking(_processor, frame):
+        if isinstance(frame, BotStartedSpeakingFrame) and bot_utterances >= 2:
+            household_speaking.set()
+
+    @context.user().event_handler("on_after_process_frame")
+    async def track_trailing_drop(_processor, frame):
+        if (
+            isinstance(frame, UserStoppedSpeakingFrame)
+            and flow.current_node == "record_household_composition"
+            and not household_speaking.is_set()
+        ):
+            trailing_processed.set()
+
+    @context.user().event_handler("on_user_turn_stopped")
+    async def track_user_turn(_aggregator, _strategy, message):
+        user_messages.append(message.content)
+        if message.content == "One other adult.":
+            household_answer_arrived.set()
+
+    async def say(text):
+        await worker.queue_frames(
+            [
+                InterruptionFrame(),
+                UserStartedSpeakingFrame(),
+                TranscriptionFrame(
+                    text=text, user_id="test", timestamp="", finalized=True
+                ),
+                UserStoppedSpeakingFrame(),
+            ]
+        )
+
+    runner = WorkerRunner(handle_sigint=False, handle_sigterm=False)
+    await runner.add_workers(worker)
+    task = asyncio.create_task(runner.run())
+    try:
+        async with asyncio.timeout(5):
+            await ready.wait()
+            await flow.initialize(node_record_domestic_violence())
+            await dv_spoke.wait()
+            await say("No.")
+            # Wait until DV transitioned, so transition_mute is armed while
+            # household TTS audio is still gated.
+            while flow.current_node != "record_household_composition":
+                await asyncio.sleep(0.01)
+            await say("Yeah.")
+            await trailing_processed.wait()
+            await asyncio.sleep(0.05)
+            assert user_messages == ["No."]
+
+            # Once the next node starts speaking, barge-in works immediately.
+            release_household_audio.set()
+            await household_speaking.wait()
+            await say("One other adult.")
+            await household_answer_arrived.wait()
+            assert user_messages == ["No.", "One other adult."]
+    finally:
+        await runner.cancel(reason="test finished")
+        await task
+
+
+@pytest.mark.asyncio
+async def test_complete_intake_plays_farewell_and_ends_pipeline_without_reply():
+    ready = asyncio.Event()
+    finished = asyncio.Event()
+    spoken_frames: list[tuple[str, bool]] = []
+    rate = 8000
+
+    class FarewellFlux(FakeFluxTTS):
+        async def _handle_tts_speak(self, frame):
+            spoken_frames.append((frame.text, frame.interruptible))
+            await super()._handle_tts_speak(frame)
+
+        async def _transport_send_json(self, message):
+            if message["type"] == "Flush":
+                await self._handle_audio(b"\xff\x7f" * 1920)
+                await self._handle_message({"type": "SpeechMetadata"})
+            else:
+                await super()._transport_send_json(message)
+
+    class AudioOutput(BaseOutputTransport):
+        async def start(self, frame):
+            await super().start(frame)
+            await self.set_transport_ready(frame)
+
+        async def write_audio_frame(self, frame):
+            return True
+
+    tts = FarewellFlux()
+    output = AudioOutput(
+        TransportParams(
+            audio_out_enabled=True, audio_out_sample_rate=rate, audio_out_10ms_chunks=2
+        )
+    )
+    llm = ScriptedLLMService(
+        [
+            ScriptedLLMResponse(text="What is your mailing address?"),
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall(
+                    name="skip_mailing_address", arguments={"reason": "declined"}
+                )
+            ),
+        ]
+    )
+    context = build_context_aggregator(
+        user_idle_timeout_secs=0, external_turn_stop_timeout_secs=0
+    )
+    worker = PipelineWorker(
+        Pipeline([context.user(), llm, tts, output, context.assistant()]),
+        params=PipelineParams(audio_out_sample_rate=rate),
+        cancel_on_idle_timeout=False,
+    )
+    flow = StateContextFlowManager(worker=worker, llm=llm, context_aggregator=context)
+
+    @worker.event_handler("on_pipeline_started")
+    async def started(_worker, _frame):
+        ready.set()
+
+    @worker.event_handler("on_pipeline_finished")
+    async def on_finished(_worker, _frame):
+        finished.set()
+
+    runner = WorkerRunner(handle_sigint=False, handle_sigterm=False)
+    await runner.add_workers(worker)
+    task = asyncio.create_task(runner.run())
+    try:
+        async with asyncio.timeout(5):
+            await ready.wait()
+            flow.state["language"] = {"language": "English"}
+            await flow.initialize(node_record_address())
+            await worker.queue_frames(
+                [
+                    UserStartedSpeakingFrame(),
+                    TranscriptionFrame(
+                        text="I decline to give my address.",
+                        user_id="test",
+                        timestamp="",
+                        finalized=True,
+                    ),
+                    UserStoppedSpeakingFrame(),
+                ]
+            )
+            await finished.wait()
+            await task
+    finally:
+        if not task.done():
+            await runner.cancel(reason="test cleanup")
+            await asyncio.gather(task, return_exceptions=True)
+
+    assert len(spoken_frames) == 1
+    assert "goodbye" in spoken_frames[0][0].lower()
+    assert spoken_frames[0][1] is False
+
+
+@pytest.mark.asyncio
+async def test_language_reask_switches_between_english_and_spanish_voices(monkeypatch):
+    monkeypatch.setattr(nodes_module, "get_deepgram_tts_voice", lambda: ENGLISH)
+    monkeypatch.setattr(nodes_module, "get_deepgram_spanish_tts_voice", lambda: SPANISH)
+
+    ready = asyncio.Event()
+    initial_spanish_spoken = asyncio.Event()
+    reask_spanish_spoken = asyncio.Event()
+    rate = 8000
+
+    class RecordingFlux(FakeFluxTTS):
+        async def _transport_send_json(self, message):
+            await super()._transport_send_json(message)
+            if message["type"] == "Flush":
+                spanish_count = sum(1 for voice, _ in self.spoken if voice == SPANISH)
+                if spanish_count == 1:
+                    initial_spanish_spoken.set()
+                elif spanish_count == 2:
+                    reask_spanish_spoken.set()
+
+    class AudioOutput(BaseOutputTransport):
+        async def start(self, frame):
+            await super().start(frame)
+            await self.set_transport_ready(frame)
+
+        async def write_audio_frame(self, frame):
+            return True
+
+    tts = RecordingFlux()
+    output = AudioOutput(
+        TransportParams(
+            audio_out_enabled=True, audio_out_sample_rate=rate, audio_out_10ms_chunks=2
+        )
+    )
+    reask = [
+        chunk(
+            {
+                "content": (
+                    "I'm sorry, I didn't quite catch that. Would you like to continue "
+                    "in English or Spanish? / ¿Le gustaría continuar en inglés o español?"
+                )
+            }
+        ),
+        chunk(finish_reason="stop"),
+    ]
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+
+    async with replay_client(reask) as (api, _requests):
+        llm._client = api
+        context = build_context_aggregator(
+            user_idle_timeout_secs=0, external_turn_stop_timeout_secs=0
+        )
+        worker = PipelineWorker(
+            Pipeline([context.user(), llm, tts, output, context.assistant()]),
+            params=PipelineParams(audio_out_sample_rate=rate),
+            cancel_on_idle_timeout=False,
+        )
+        opening_prompts: dict[str, asyncio.Future[bool]] = {}
+        flow = StateContextFlowManager(
+            worker=worker, llm=llm, context_aggregator=context
+        )
+        flow._opening_tts_prompts = opening_prompts
+        worker.add_reached_downstream_filter((TTSStoppedFrame,))
+
+        @worker.event_handler("on_frame_reached_downstream")
+        async def collect_tts_stopped(_worker, frame):
+            if (
+                isinstance(frame, TTSStoppedFrame)
+                and frame.context_id is not None
+                and (finished := opening_prompts.get(frame.context_id)) is not None
+                and not finished.done()
+            ):
+                finished.set_result(True)
+
+        @worker.event_handler("on_pipeline_started")
+        async def started(_worker, _frame):
+            ready.set()
+
+        runner = WorkerRunner(handle_sigint=False, handle_sigterm=False)
+        await runner.add_workers(worker)
+        task = asyncio.create_task(runner.run())
+        try:
+            async with asyncio.timeout(5):
+                await ready.wait()
+                await flow.initialize(node_record_language())
+                await initial_spanish_spoken.wait()
+                await worker.queue_frames(
+                    [
+                        UserStartedSpeakingFrame(),
+                        TranscriptionFrame(
+                            text="so much.",
+                            user_id="test",
+                            timestamp="",
+                            finalized=True,
+                        ),
+                        UserStoppedSpeakingFrame(),
+                    ]
+                )
+                await reask_spanish_spoken.wait()
+        finally:
+            flow._interrupt_opening_tts()
+            for resume in tuple(flow._language_resume_tasks):
+                resume.cancel()
+            await asyncio.gather(*flow._language_resume_tasks, return_exceptions=True)
+            await runner.cancel(reason="test finished")
+            await task
+
+    assert tts.spoken == [
+        (ENGLISH, "Would you like to continue in English or Spanish?"),
+        (SPANISH, "¿Le gustaría continuar en inglés o español?"),
+        (ENGLISH, "Would you like to continue in English or Spanish?"),
+        (SPANISH, "¿Le gustaría continuar en inglés o español?"),
+    ]

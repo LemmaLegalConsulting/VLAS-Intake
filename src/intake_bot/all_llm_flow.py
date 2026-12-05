@@ -1052,7 +1052,10 @@ def _party_step(state: dict[str, Any]):
             ],
         )
     opening = (
-        "The optional-details stage is complete. Read back the parties in party_draft and ask whether this list is complete and correct. "
+        "The optional-details stage is complete. Read back every party in party_draft with ALL recorded details: "
+        "full name (including any middle name and suffix) or organization name, any recorded phone number as separate digits "
+        "(e.g. 5 0 9 6 3 0 5 8 5 5) along with its phone type if recorded, and any recorded date of birth with the month by name "
+        "and full year (e.g. September 21, 1989). Ask whether this list and those details are complete and correct. "
         "If confirmed, call finish_adverse_parties(confirmed=true). Do not ask who is on the other side again. "
         "If the caller identifies another party, record that new party. For a correction to an existing party use correct_party. "
         if draft["parties"]

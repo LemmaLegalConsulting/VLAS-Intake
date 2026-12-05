@@ -112,7 +112,7 @@ def test_readback_does_not_confuse_ambiguous_question_with_confirmation(
         (
             "record_name",
             {"first": "Avery", "last": "Example"},
-            "Your legal name is Avery, A-V-E-R-Y, and Example, E-X-A-M-P-L-E. Is that spelling correct?",
+            "Your legal name is Avery, A V E R Y, and Example, E X A M P L E. Is that spelling correct?",
             "Yes.",
         ),
         (
@@ -681,7 +681,7 @@ def test_name_readback_preserves_the_distinction_between_enye_and_n(reply):
     messages = [
         {
             "role": "assistant",
-            "content": "Su nombre legal es Ana, A-N-A, y Peña, P-E-Ñ-A. ¿Es correcto?",
+            "content": "Su nombre legal es Ana, A N A, y Peña, P E Ñ A. ¿Es correcto?",
         },
         {"role": "user", "content": reply},
     ]
@@ -696,27 +696,47 @@ def test_name_readback_preserves_the_distinction_between_enye_and_n(reply):
     ("question", "reply", "accepted"),
     [
         (
-            "The landlord’s name was Avery, A-V-E-R-Y. Example, E-X-A-M-P-L-E. Did I get it?",
+            "The landlord’s name was Avery, A V E R Y. Example, E X A M P L E. Did I get it?",
             "Yes. Please hang up.",
             False,
         ),
         (
-            "Your legal name is Avery, A-V-E-R-Y. Example, E-X-A-M-P-L-E. Is that the landlord's name?",
+            "Your legal name is Avery, A V E R Y. Example, E X A M P L E. Is that the landlord's name?",
             "Yes.",
             False,
         ),
         (
-            "Your legal name is Avery, A-V-E-R-Y. Example, E-X-A-M-P-L-E. Is that the correct phone number?",
+            "Your legal name is Avery, A V E R Y. Example, E X A M P L E. Is that the correct phone number?",
             "Yes.",
             False,
         ),
         (
-            "Your legal name is Avery, A-V-E-R-Y, and Example, E-X-A-M-P-L-E. Is that spelling correct?",
+            "Your legal name is Avery, Avery. Example, Example. Is that spelling correct?",
+            "Yes.",
+            False,
+        ),
+        (
+            "Your legal name is Avery, A V R Y. Example, E X A M P L E. Is that spelling correct?",
+            "Yes.",
+            False,
+        ),
+        (
+            "Your legal name is Avery, A V E R Y, and Example, E X A M P L E. Is that spelling correct?",
             "Yes.",
             True,
         ),
         (
-            "Su nombre legal es Ávery, A-V-E-R-Y, y Example, E-X-A-M-P-L-E. ¿Está bien escrito?",
+            "Your legal name is Avery, A, V, E, R, Y. Example, E, X, A, M, P, L, E. Is that spelling correct?",
+            "Yes.",
+            True,
+        ),
+        (
+            "Your legal name is Avery, A-V-E-R-Y. Example, E-X-A-M-P-L-E. Is that spelling correct?",
+            "Yes.",
+            True,
+        ),
+        (
+            "Su nombre legal es Ávery, A V E R Y, y Example, E X A M P L E. ¿Está bien escrito?",
             "Sí.",
             True,
         ),
@@ -1320,3 +1340,206 @@ def test_pending_callback_confirmed_checks_exact_prompt_and_assent(
     ]
     state = {"_pending_callback": pending, "language": {"language": language}}
     assert pending_callback_confirmed(messages, state) is expected
+
+
+@pytest.mark.parametrize(
+    ("parties", "question", "reply", "expected_accepted"),
+    [
+        (
+            [
+                {
+                    "first": "Sarah",
+                    "middle": "Ann",
+                    "last": "Marshall",
+                    "suffix": "Jr.",
+                    "dob": "1989-09-21",
+                    "phones": [{"number": "+15096305855", "type": "mobile"}],
+                }
+            ],
+            "I have Sarah Ann Marshall Jr., mobile 5 0 9 6 3 0 5 8 5 5, born September 21, 1989. Is this list complete and correct?",
+            "Yes, that's correct.",
+            True,
+        ),
+        (
+            [
+                {
+                    "first": "Sarah",
+                    "last": "Marshall",
+                    "dob": "1989-09-21",
+                    "phones": [{"number": "+15096305855", "type": "home"}],
+                }
+            ],
+            "Tengo a Sarah Marshall, teléfono fijo 5 0 9 6 3 0 5 8 5 5, fecha de nacimiento 21 de septiembre de 1989. ¿Es correcta y completa esta lista?",
+            "Sí, es correcto.",
+            True,
+        ),
+        (
+            [
+                {
+                    "first": "Sarah",
+                    "last": "Marshall",
+                    "dob": "1989-09-21",
+                    "phones": [{"number": "+15096305855", "type": "mobile"}],
+                }
+            ],
+            "I have Sarah Marshall recorded. Is this list complete and correct?",
+            "Yes.",
+            False,
+        ),
+        (
+            [
+                {
+                    "first": "Sarah",
+                    "last": "Marshall",
+                    "phones": [{"number": "+15096305855", "type": "mobile"}],
+                }
+            ],
+            "I have Sarah Marshall at 5 0 9 6 3 0 5 8 5 5. Is that complete and correct?",
+            "Yes.",
+            False,
+        ),
+        (
+            [
+                {
+                    "first": "Sarah",
+                    "last": "Marshall",
+                    "dob": "1989-09-21",
+                }
+            ],
+            "I have Sarah Marshall. Is that complete and correct?",
+            "Yes.",
+            False,
+        ),
+        (
+            [
+                {
+                    "organization_name": "Franklin Properties LLC",
+                    "phones": [{"number": "+14345550100", "type": "business"}],
+                }
+            ],
+            "I have Franklin Properties LLC, business phone 4 3 4 5 5 5 0 1 0 0. Is that complete and correct?",
+            "Yes.",
+            True,
+        ),
+        (
+            [
+                {
+                    "organization_name": "Franklin Properties LLC",
+                    "phones": [{"number": "+14345550100", "type": "business"}],
+                }
+            ],
+            "I have Franklin Properties LLC. Is that complete and correct?",
+            "Yes.",
+            False,
+        ),
+    ],
+)
+def test_adverse_parties_readback_error_checks_all_recorded_details(
+    parties, question, reply, expected_accepted
+):
+    from intake_bot.nodes.readback import adverse_parties_readback_error
+
+    messages = [
+        {"role": "assistant", "content": question},
+        {"role": "user", "content": reply},
+    ]
+    error = adverse_parties_readback_error(parties, messages)
+    assert (error is None) is expected_accepted
+
+
+def test_adverse_parties_readback_error_skips_empty_list():
+    from intake_bot.nodes.readback import adverse_parties_readback_error
+
+    assert adverse_parties_readback_error([], []) is None
+
+
+@pytest.mark.parametrize(
+    ("names", "question", "reply", "expected_accepted"),
+    [
+        ([], "Have you used any other names?", "No.", True),
+        (
+            [{"first": "Jack", "last": "", "type": "Nickname"}],
+            "Your nickname is Jack Adamson, correct?",
+            "Yes, that is right.",
+            True,
+        ),
+        (
+            [{"first": "Jack", "last": "", "type": "Nickname"}],
+            "Su apodo es Jack Adamson, ¿correcto?",
+            "Sí, es correcto.",
+            True,
+        ),
+        (
+            [{"first": "Jack", "last": "", "type": "Nickname"}],
+            "Your nickname is Jack, correct?",
+            "Yes.",
+            False,
+        ),
+        (
+            [{"first": "Jack", "last": "Adamson", "type": "Nickname"}],
+            "Your other name is Jack Adamson, correct?",
+            "Yes.",
+            False,
+        ),
+        (
+            [{"first": "Morgan", "last": "Reed", "type": "Maiden Name"}],
+            "Your maiden name is Morgan Reed, correct?",
+            "Yes.",
+            True,
+        ),
+        (
+            [{"first": "Morgan", "last": "", "type": "Maiden Name"}],
+            "Your maiden name is Morgan Adamson, correct?",
+            "Yes.",
+            False,
+        ),
+    ],
+)
+def test_additional_names_readback_error_checks_name_and_type(
+    names, question, reply, expected_accepted
+):
+    from intake_bot.nodes.readback import additional_names_readback_error
+
+    existing = [
+        {"first": "Jon", "middle": "Patrick", "last": "Adamson", "type": "Legal Name"}
+    ]
+    messages = [
+        {"role": "assistant", "content": question},
+        {"role": "user", "content": reply},
+    ]
+    error = additional_names_readback_error(names, existing, messages)
+    assert (error is None) is expected_accepted
+
+
+@pytest.mark.parametrize(
+    ("language", "reply", "expected_accepted"),
+    [
+        ("English", "One.", False),
+        ("English", "Yes.", False),
+        ("Spanish", "Sí.", False),
+        ("English", "Would you like English or Spanish?", False),
+        ("English", "English, please.", True),
+        ("English", "En inglés.", True),
+        ("Spanish", "Español por favor.", True),
+        ("Spanish", "I don't speak English, Spanish please.", True),
+        ("Spanish", "English, please.", False),
+    ],
+)
+def test_language_choice_error_requires_explicit_language_name(
+    language, reply, expected_accepted
+):
+    from intake_bot.nodes.readback import language_choice_error
+
+    messages = [
+        {
+            "role": "user",
+            "content": "Active intake step: record_language. English or Spanish",
+        },
+        {
+            "role": "assistant",
+            "content": "Welcome to Virginia Legal Aid Society's LawLine.",
+        },
+        {"role": "user", "content": reply},
+    ]
+    error = language_choice_error(language, messages)
+    assert (error is None) is expected_accepted
