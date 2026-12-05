@@ -45,8 +45,7 @@ def checkpoint_state(fixture: dict[str, Any]) -> dict[str, Any]:
             relationship=person["relationship"],
             name_status=person.get("name_status"),
         )
-    return {
-        "language": {"language": fixture.get("language", "English")},
+    state: dict[str, Any] = {
         "names": {
             "names": [{"first": "Avery", "last": "Example", "type": "Legal Name"}]
         },
@@ -59,6 +58,9 @@ def checkpoint_state(fixture: dict[str, Any]) -> dict[str, Any]:
             "case_description": fixture.get("case_description", "A family legal issue.")
         },
     }
+    if fixture.get("initial_node") != "record_language" or "language" in fixture:
+        state["language"] = {"language": fixture.get("language", "English")}
+    return state
 
 
 def mismatches(

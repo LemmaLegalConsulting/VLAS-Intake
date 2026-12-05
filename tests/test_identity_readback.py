@@ -1565,6 +1565,30 @@ def test_adverse_parties_readback_error_skips_empty_list():
             "Yes.",
             False,
         ),
+        (
+            [{"first": "Jack", "last": "", "type": "Nickname"}],
+            "Just to confirm, is your nickname Jack Adamson?",
+            "Yes, that is correct.",
+            True,
+        ),
+        (
+            [{"first": "Jack", "last": "", "type": "Nickname"}],
+            "Solo para confirmar, ¿es su apodo Jack Adamson?",
+            "Sí, es correcto.",
+            True,
+        ),
+        (
+            [{"first": "Jack", "last": "", "type": "Nickname"}],
+            "Just to confirm, is your nickname Jack?",
+            "Yes.",
+            False,
+        ),
+        (
+            [{"first": "Jack", "last": "Adamson", "type": "Nickname"}],
+            "Just to confirm, is your maiden name Jack Adamson?",
+            "Yes.",
+            False,
+        ),
     ],
 )
 def test_additional_names_readback_error_checks_name_and_type(

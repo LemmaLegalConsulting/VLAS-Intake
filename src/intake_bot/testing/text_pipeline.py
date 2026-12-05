@@ -284,11 +284,13 @@ class _TextFlowManager(StateContextFlowManager):
         super().__init__(**kwargs)
         self._node_set_event = node_set_event
         self._terminal_event = terminal_event
+        self.node_set_count = 0
 
     async def _set_node(
         self, node_id: str, node_config: NodeConfig, *, via: str | None = None
     ) -> None:
         await super()._set_node(node_id, node_config, via=via)
+        self.node_set_count += 1
         self._node_set_event.set()
         terminal_actions = [
             *node_config.get("pre_actions", []),
@@ -545,6 +547,7 @@ class TextSession:
             await asyncio.sleep(0)
             signature = (
                 self.flow_manager.current_node,
+                self.flow_manager.node_set_count,
                 len(self.output.outputs),
                 self.finished,
                 self.context_aggregator.assistant().has_function_calls_in_progress,
@@ -552,7 +555,7 @@ class TextSession:
                 bool(getattr(self.flow_manager, "_pending_transition", None)),
                 self.output.responses_in_progress > 0,
             )
-            if signature == previous_signature and not any(signature[3:]):
+            if signature == previous_signature and not any(signature[4:]):
                 stable_polls += 1
                 if stable_polls >= 2:
                     return

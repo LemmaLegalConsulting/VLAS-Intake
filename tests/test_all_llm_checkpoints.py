@@ -711,6 +711,18 @@ async def test_callback_readback_allows_us_code_but_exact_digit_check_does_not()
             "The other side is often a spouse.",
         ),
         (
+            "alternate_name_nickname_readback",
+            1,
+            "Just to confirm, is your nickname Jack Example?",
+            "What is your age? Just to confirm, is your nickname Jack Example?",
+        ),
+        (
+            "adverse_party_full_details_readback",
+            1,
+            "Do you know Sarah Marshall's phone number, date of birth, or any suffix like Jr. or Sr.?",
+            "I appreciate any information you have about her phone.",
+        ),
+        (
             "adverse_party_full_details_readback",
             1,
             "Do you know her phone number, date of birth, or suffix?",
@@ -742,6 +754,33 @@ async def test_party_fixture_checks_the_whole_phone_separately_from_the_date():
     )
     with pytest.raises(RuntimeError, match="Readback digits"):
         await evaluator.FixtureCaller([step]).reply([prompt.format(f"9 {digits}")])
+
+
+def test_checkpoint_state_omits_language_for_record_language_initial_node():
+    assert "language" not in evaluator.checkpoint_state(
+        {"initial_node": "record_language"}
+    )
+    assert evaluator.checkpoint_state({"initial_node": "record_phone_number"})[
+        "language"
+    ] == {"language": "English"}
+
+
+@pytest.mark.asyncio
+async def test_language_reask_fixture_runs_scripted_bilingual_reask(monkeypatch):
+    path = evaluator.ROOT / "client/python/intake_variance_checkpoints.yml"
+    fixture = evaluator.load_checkpoints(path)["language_non_choice_reask_english"]
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    monkeypatch.setattr(evaluator, "_build_text_bot_llm", lambda: llm)
+    reask = spoken("Could you please choose English or Spanish?")
+    selected = model_call("record_language", {"language": "English"}, "lang-1")
+    phone = spoken("What is the best callback phone number to reach you?")
+    async with replay_client(reask, selected, phone) as (api, _requests):
+        llm._client = api
+        result = await evaluator.evaluate(
+            "language_non_choice_reask_english", fixture, timeout=5
+        )
+    assert result["outcome"] == "PASS", result
+    assert result["state"]["language"] == {"language": "English"}
 
 
 @pytest.mark.asyncio

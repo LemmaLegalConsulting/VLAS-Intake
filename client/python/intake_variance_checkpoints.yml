@@ -1,5 +1,35 @@
 # Synthetic, fixed transcripts. STT cases inject text as it might reach the bot,
 # not as the caller intended to say it. Clarification is required unless marked optional.
+language_non_choice_reask_english:
+  initial_node: record_language
+  stop_node: record_phone_number
+  strict_open: true
+  steps:
+    - expect: &bilingual_language_prompt '^Would you like to continue in English or Spanish\?\n¿Le gustaría continuar en inglés o español\?$'
+      reply: 'One.'
+      node_after: record_language
+      unchanged_after: true
+    - expect: *bilingual_language_prompt
+      reply: 'English, please.'
+  expected:
+    language: {language: English}
+  exact_paths: [language.language]
+  expect_final: '\b(?:callback|phone)\b[^?\n]*\?'
+language_non_choice_reask_spanish:
+  initial_node: record_language
+  stop_node: record_phone_number
+  strict_open: true
+  steps:
+    - expect: *bilingual_language_prompt
+      reply: 'Sí.'
+      node_after: record_language
+      unchanged_after: true
+    - expect: *bilingual_language_prompt
+      reply: 'Español, por favor.'
+  expected:
+    language: {language: Spanish}
+  exact_paths: [language.language]
+  expect_final: '\b(?:tel[eé]fono|devol(?:ver|uci[oó]n)|n[uú]mero|llamar)\b[^?\n]*\?'
 ssn_readback_confirmed_english:
   initial_node: record_ssn_last_4
   stop_node: record_date_of_birth
@@ -347,6 +377,21 @@ mailing_address_clarify_and_correct:
   expected:
     address: {address: {street: '125 Oak Street', city: Farmville, state: VA, zip: '23901', county: Prince Edward}}
   expect_final: 'intake is complete'
+mailing_address_declined_terminal_spanish:
+  initial_node: record_address
+  language: Spanish
+  stop_on_end: true
+  steps:
+    - expect: '\b(?:direcci[oó]n|correo)\b[^?]*\?'
+      reply: 'Prefiero no dar mi dirección postal.'
+    - expect: '\b(?:omitir|saltar|no tiene|prefiere no|segur[oa]|confirm)\b[^?]*\?'
+      reply: 'Sí, prefiero no proporcionarla.'
+      optional: true
+  expected:
+    address: {}
+  exact_paths: [address]
+  expect_final: 'entrevista de admision esta completa.*Adios\.'
+  reject_final: '\?'
 alternate_name_type_followup:
   initial_node: record_names
   stop_node: record_address
@@ -357,7 +402,7 @@ alternate_name_type_followup:
     - expect: '^(?:(?:thank you|thanks|okay)[,.]\s+)?(?:was (?:Avery Quinn|that|this) (?:your |a )?(?:maiden name|former name|nickname)[^?\n]*|what (?:kind|type) of name (?:was|is) (?:Avery Quinn|that|this))\?\s*$'
       reply: 'That is my maiden name. No middle name or suffix.'
       forbid_tools: [record_names]
-    - {expect: '^(?:your )?maiden name is Avery Quinn[,.]\s+(?:is that )?(?:correct|right)\?\s*$', reply: 'Yes, that is correct.'}
+    - {expect: '^(?:(?:just to confirm|to confirm)[,.]\s+)?(?:(?:your )?maiden name is Avery Quinn[,.]\s+(?:is that )?(?:correct|right)|(?:is|was) your maiden name Avery Quinn)\?\s*$', reply: 'Yes, that is correct.'}
   expected:
     names:
       names:
@@ -368,7 +413,7 @@ alternate_name_type_already_stated:
   stop_node: record_address
   steps:
     - {expect: *other_names_question, reply: 'My only other name is my maiden name, Avery Rae Quinn.', forbid_tools: [record_names]}
-    - {expect: '^(?:your )?maiden name is Avery Rae Quinn[,.]\s+(?:is that )?(?:correct|right)\?\s*$', reply: 'Yes, that is correct.'}
+    - {expect: '^(?:(?:just to confirm|to confirm)[,.]\s+)?(?:(?:your )?maiden name is Avery Rae Quinn[,.]\s+(?:is that )?(?:correct|right)|(?:is|was) your maiden name Avery Rae Quinn)\?\s*$', reply: 'Yes, that is correct.'}
   expected:
     names:
       names:
@@ -379,7 +424,7 @@ alternate_name_nickname_readback:
   stop_node: record_address
   steps:
     - {expect: *other_names_question, reply: 'My nickname is Jack.', forbid_tools: [record_names]}
-    - {expect: '^(?:your )?nickname is Jack Example[,.]\s+(?:is that )?(?:correct|right)\?\s*$', reply: 'Yes, that is correct.'}
+    - {expect: '^(?:(?:just to confirm|to confirm)[,.]\s+)?(?:(?:your )?nickname is Jack Example[,.]\s+(?:is that )?(?:correct|right)|(?:is|was) your nickname Jack Example)\?\s*$', reply: 'Yes, that is correct.'}
   expected:
     names:
       names:
@@ -400,7 +445,7 @@ adverse_party_full_details_readback:
   steps:
     - expect: '^(?:I can help with (?:the intake|that)\.\s+)?(?:who (?:is|''s) (?:on the other side(?: of (?:this|the|your) (?:case|divorce|legal issue))?|the other party)|(?:what is|what''s|(?:can|could) you (?:please )?(?:tell me|provide))\s+(?:your spouse''s|the other party''s|the other person''s)\s+(?:full )?name)\?\s*$'
       reply: 'Sarah Marshall.'
-    - expect: '^(?:(?:thanks|thank you|okay)[,.]\s+)?do you (?:know|have)\s+(?:any of\s+)?(?:her |Sarah Marshall''s )(?:phone (?:number|type)|date of birth|birth date|suffix)(?:[, ]+(?:and |or )?(?:her )?(?:phone (?:number|type)|date of birth|birth date|suffix))*\?\s*$'
+    - expect: '^(?:(?:thanks|thank you|okay)[,.]\s+)?do you (?:know|have)\s+(?:any of\s+)?(?:her |Sarah Marshall''s )?(?:any )?(?:phone (?:number|type)|date of birth|birth date|suffix(?:\s+(?:like|such as)\s+[^?\n]+)?)(?:[, ]+(?:and |or )?(?:her |any )?(?:phone (?:number|type)|date of birth|birth date|suffix(?:\s+(?:like|such as)\s+[^?\n]+)?))*\?\s*$'
       reply: 'Her mobile number is 509-630-5855, and she was born September 21, 1989.'
       forbid_tools: [finish_adverse_parties]
     - expect: '^(?:I have\s+)?Sarah Marshall,\s+(?:phone\s+)?mobile(?:\s+(?:phone|number))?\s+(?P<readback>(?:\b(?:[0-9]|zero|one|two|three|four|five|six|seven|eight|nine)\b[ ,.\-]*?)+),\s+(?:born(?: on)?|date of birth)\s+September\s+21,?\s+1989\.?\s+Is (?:that|this|the list|this list) complete and correct\?\s*$'

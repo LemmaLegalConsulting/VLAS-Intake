@@ -835,10 +835,11 @@ def node_record_names() -> NodeConfig:
             FlowsFunctionSchema(
                 name="record_names",
                 description=(
-                    "Record additional names only after the caller states or confirms "
-                    "the type of each name. If a type is missing, ask the caller and "
-                    "wait instead of calling this tool. Use an empty list only if the "
-                    "caller says there are no additional names."
+                    "Record additional names ONLY after (1) the caller states or confirms "
+                    "the type of each name AND (2) you read back all non-empty additional "
+                    "names with their types and receive explicit confirmation. Do not call "
+                    "this tool on the readback turn. Use an empty list only if the caller "
+                    "says there are no additional names."
                 ),
                 required=["names"],
                 properties={

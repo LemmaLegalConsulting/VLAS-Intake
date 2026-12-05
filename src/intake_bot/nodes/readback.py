@@ -987,7 +987,12 @@ def _confirmed_summary_rows(
     # Preserve semicolons until after splitting, then match each entire row.
     text = question.rstrip().removesuffix("?")
     rows = [_summary_words(part) for part in text.split(";")]
-    rows[0] = re.sub(r"^(?:thank you|thanks|okay|ok|gracias|bien) ", "", rows[0])
+    rows[0] = re.sub(
+        r"^(?:(?:thank you|thanks|okay|ok|gracias|bien) )*"
+        r"(?:(?:just to confirm|to confirm|(?:solo )?para confirmar) )?",
+        "",
+        rows[0],
+    )
     if party_list and (followup := _PARTY_FOLLOWUP_TAG.search(rows[-1])):
         # A bare yes is ambiguous when a compound question also asks whether
         # there is anyone else. Require assent and an explicit negative.
@@ -1110,6 +1115,31 @@ def additional_names_readback_error(
         matches(item, row) for item, row in zip(normalized, rows, strict=True)
     ):
         return None
+    if len(normalized) == 1 and (exchange := _latest_readback_exchange(messages)):
+        question, answer = exchange
+        item = normalized[0]
+        if (
+            (is_readback_assent(answer) or _SUMMARY_ASSENT.fullmatch(answer))
+            and isinstance(item, Mapping)
+            and all(
+                isinstance(field := item.get(key), str) and field.strip()
+                for key in ("first", "last", "type")
+            )
+            and (label := _ADDITIONAL_NAME_LABELS.get(item["type"]))
+        ):
+            direct = _summary_words(question.rstrip().removesuffix("?"))
+            direct = re.sub(
+                r"^(?:(?:thank you|thanks|okay|ok|gracias|bien) )*"
+                r"(?:(?:just to confirm|to confirm|(?:solo )?para confirmar) )?",
+                "",
+                direct,
+            )
+            if re.fullmatch(
+                rf"(?:(?:is|was|es|era) (?:(?:your|su) )?(?:{label})|"
+                rf"(?:your|su) (?:{label}) (?:is|was|es|era)) {re.escape(_full_name_words(item))}",
+                direct,
+            ):
+                return None
     return (
         "Nothing saved. Read back each name with its type (for example, 'Your nickname "
         "is Jack Adamson'). Separate names with semicolons and pass them in the same order. "

@@ -191,11 +191,14 @@ steps:
 
     Ask only about a missing type (or a missing last name for Maiden Name,
     Former Name, or Other; never for a Nickname); do not ask the caller to repeat
-    parts or types already given. Before calling record_names with any non-empty
-    additional names, read back each name with its type in the caller's language.
-    Separate names with semicolons, then ask if the summary is correct (for example,
-    "Your nickname is Jack Adamson; your maiden name is Avery Quinn. Is that correct?").
-    Wait for unqualified confirmation and pass the names in the same order.
+    parts or types already given, and do not ask whether they have used other
+    names again. When the caller gives an additional name or its type, do NOT call
+    record_names yet. Once every given name has its type, immediately read back
+    each name with its type in the caller's language, separated by semicolons, and
+    ask if it is correct (for example, "Your nickname is Jack Adamson; your maiden
+    name is Avery Quinn. Is that correct?"). Wait for an explicit yes without
+    calling record_names; only after unqualified confirmation, call record_names
+    with the names in the same order.
   record_address: >-
     Ask for the mailing address, including street, apartment if any, city, state,
     ZIP, and county. Ask only for missing details; do not guess. When the caller

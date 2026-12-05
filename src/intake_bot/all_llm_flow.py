@@ -880,12 +880,30 @@ async def _finish_income_member(args: dict[str, Any], flow: FlowManager):
     if not pending:
         draft["phase"] = _income_summary_phase(draft)
         return {"status": "success"}, _income_node()
+    next_member = pending[0]
+    member_meta = next(
+        (
+            member
+            for member in flow.state.get("household_members", {}).get("members", [])
+            if isinstance(member, dict)
+            and member.get("member_id") == next_member["member_id"]
+        ),
+        {},
+    )
+    name_status_note = (
+        " Their name_status in household_members is ONLY about their name, NOT their "
+        "finances. Unless a caller message explicitly states something about this "
+        "member's income or finances, do NOT call record_unknown_income—ask about "
+        "this member's income or benefits now."
+        if member_meta.get("name_status") in {"declined", "unknown"}
+        else ""
+    )
     return {
         "status": "success",
         "next": (
-            f"Next pending member: {json.dumps(pending[0])}. "
+            f"Next pending member: {json.dumps(next_member)}.{name_status_note} "
             "Check earlier caller messages before speaking: if the caller already gave income, explicit no income, "
-            "or stated that they do not know or prefer not to answer about this member (in any language), "
+            "or stated that they do not know or prefer not to answer about this member's finances (in any language), "
             "record it immediately with a tool instead of asking."
         ),
     }, _income_node()
