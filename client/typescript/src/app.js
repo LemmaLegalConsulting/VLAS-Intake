@@ -185,6 +185,10 @@ class WebsocketClientApp {
     buildWebsocketUrl() {
         const configuredUrl = import.meta.env.VITE_BACKEND_WS_URL || 'ws://127.0.0.1:8765/ws';
         const url = new URL(configuredUrl, window.location.href);
+        if (url.protocol === 'https:')
+            url.protocol = 'wss:';
+        if (url.protocol === 'http:')
+            url.protocol = 'ws:';
         return url.toString();
     }
     buildCallId() {

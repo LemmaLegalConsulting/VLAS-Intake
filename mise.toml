@@ -57,7 +57,25 @@
 [tasks."dev:browser"]
     description = "Start the browser client on port 5174"
     dir         = "client/typescript"
-    run         = "npm run dev -- --port 5174"
+    run         = "npm run dev -- --host 127.0.0.1 --port 5174 --strictPort"
+
+[tasks."dev:browser:tailscale"]
+    description = "Serve the browser client on a configured Tailscale host and HTTPS port"
+    run         = [
+        ': "${BROWSER_TAILSCALE_HOST:?Set BROWSER_TAILSCALE_HOST}" "${BROWSER_TAILSCALE_PORT:?Set BROWSER_TAILSCALE_PORT}"',
+        { parallel = [
+            'VITE_BACKEND_WS_URL=/ws __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS="$BROWSER_TAILSCALE_HOST" exec mise run dev:browser',
+            'exec tailscale serve --https="$BROWSER_TAILSCALE_PORT" http://127.0.0.1:5174',
+            '''
+                url="https://$BROWSER_TAILSCALE_HOST:$BROWSER_TAILSCALE_PORT/"
+                if ! curl --head --fail --silent --output /dev/null --max-time 2 \
+                    --retry-all-errors --retry 30 --retry-delay 1 --retry-max-time 30 "$url"; then
+                    printf 'Could not verify the browser URL from this machine.\n' >&2
+                fi
+                printf '\n%s\n\n' "$url"
+            '''
+        ] }
+    ]
 
 [tasks."dev:client"]
     description = "Run the automated WebSocket audio client (accepts client.py flags)"
