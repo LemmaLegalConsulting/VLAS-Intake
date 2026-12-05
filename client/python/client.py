@@ -58,34 +58,6 @@ from intake_bot.utils.ev import (
 )
 
 
-def _patch_pipecat_websocket_client_double_connect() -> None:
-    """Avoid a race where input and output open separate websockets."""
-
-    try:
-        from pipecat.transports.websocket.client import WebsocketClientSession
-    except Exception:  # noqa: BLE001 - patch is optional across Pipecat versions
-        return
-
-    if getattr(WebsocketClientSession, "_vlas_connect_patch", False):
-        return
-
-    original_connect = WebsocketClientSession.connect
-
-    async def connect_with_lock(self):
-        lock = getattr(self, "_vlas_connect_lock", None)
-        if lock is None:
-            lock = asyncio.Lock()
-            self._vlas_connect_lock = lock
-        async with lock:
-            return await original_connect(self)
-
-    WebsocketClientSession.connect = connect_with_lock  # type: ignore[method-assign]
-    WebsocketClientSession._vlas_connect_patch = True  # type: ignore[attr-defined]
-
-
-_patch_pipecat_websocket_client_double_connect()
-
-
 def _patch_pipecat_websocket_client_early_audio() -> None:
     """Create the input audio queue before the pipeline StartFrame arrives.
 
