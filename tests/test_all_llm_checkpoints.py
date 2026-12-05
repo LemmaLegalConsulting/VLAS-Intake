@@ -1804,3 +1804,51 @@ async def test_resilience_siblings_accept_natural_paraphrases_and_preserve_contr
 def test_fixed_caller_does_not_import_production_readback_validators():
     source = (evaluator.ROOT / "client/python/text_client.py").read_text()
     assert "intake_bot.nodes.readback" not in source
+
+
+@pytest.mark.asyncio
+async def test_caller_id_checkpoints_score_proposed_and_replaced_numbers(monkeypatch):
+    scripts = evaluator.load_scripts(
+        evaluator.ROOT / "client/python/intake_variance_checkpoints.yml"
+    )
+
+    llm_accept = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    monkeypatch.setattr(evaluator, "_build_text_bot_llm", lambda: llm_accept)
+    async with replay_client(
+        model_call(
+            "propose_callback_number", {"phone_number": "+14345550126"}, "proposed"
+        ),
+        model_call(
+            "record_phone_number", {"phone_number": "+14345550126"}, "confirmed"
+        ),
+        spoken("Is that a mobile or home number?"),
+    ) as (api, _):
+        llm_accept._client = api
+        accepted = await evaluator.evaluate(
+            "callback_number_from_caller_id",
+            scripts["callback_number_from_caller_id"],
+            5,
+        )
+    assert accepted["outcome"] == "PASS", accepted
+
+    llm_replace = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    monkeypatch.setattr(evaluator, "_build_text_bot_llm", lambda: llm_replace)
+    async with replay_client(
+        model_call(
+            "propose_callback_number", {"phone_number": "+14345550126"}, "proposed-id"
+        ),
+        model_call(
+            "propose_callback_number",
+            {"phone_number": "4345550199"},
+            "proposed-replacement",
+        ),
+        model_call("record_phone_number", {"phone_number": "4345550199"}, "confirmed"),
+        spoken("Is that a mobile or home number?"),
+    ) as (api, _):
+        llm_replace._client = api
+        replaced = await evaluator.evaluate(
+            "callback_number_from_caller_id_replaced",
+            scripts["callback_number_from_caller_id_replaced"],
+            5,
+        )
+    assert replaced["outcome"] == "PASS", replaced

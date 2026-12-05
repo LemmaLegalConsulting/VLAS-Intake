@@ -12,6 +12,7 @@ from intake_bot.nodes.nodes import (
     node_record_household_composition,
     node_record_income,
     node_record_name,
+    node_record_phone_number,
 )
 from intake_bot.people import PeopleRegistry
 from intake_bot.testing.text_pipeline import TextSession
@@ -617,3 +618,91 @@ async def test_all_llm_collects_unknown_optional_party_details_without_validatio
         for m in r["messages"]
         if m.get("role") == "tool"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caller_phone", ["8665345243", "+14345550126"])
+async def test_all_llm_proposes_valid_caller_id_on_phone_entry(caller_phone):
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    normalized = caller_phone if caller_phone.startswith("+1") else f"+1{caller_phone}"
+    async with replay_client(
+        tool_response(
+            name="propose_callback_number",
+            arguments={"phone_number": normalized},
+        )[1:],
+        tool_response(
+            name="record_phone_number",
+            arguments={"phone_number": normalized},
+        )[1:],
+        spoken("Is that a mobile, home, work, or other number?"),
+    ) as (api, requests):
+        llm._client = api
+        async with TextSession(
+            llm=llm,
+            initial_node=node_record_phone_number(),
+            caller_phone_number=caller_phone,
+            flush_timeout_secs=1,
+        ) as session:
+            t0 = await session.start()
+            assert t0.current_node == "record_phone_number"
+            assert t0.assistant_text == (
+                f"Your callback number is {' '.join(normalized.removeprefix('+1'))}. Is that correct?",
+            )
+            t1 = await session.send_user_turn("Yes, that is correct.")
+    assert t1.current_node == "record_phone_type"
+    assert t1.state["phone"] == {
+        "is_valid": True,
+        "phone_number": normalized,
+    }
+    entry_prompt = json.dumps(requests[0]["messages"])
+    assert f"Caller ID callback number on file: {normalized}" in entry_prompt
+    appended_tasks = [
+        m["content"]
+        for m in requests[1]["messages"][len(requests[0]["messages"]) :]
+        if m.get("role") == "user"
+    ]
+    assert appended_tasks
+    assert not any("Caller ID callback number on file" in msg for msg in appended_tasks)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caller_phone", ["", "anonymous"])
+async def test_all_llm_asks_for_callback_number_when_caller_id_missing_or_invalid(
+    caller_phone,
+):
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    async with replay_client(
+        spoken("Could you please provide your callback number?"),
+        tool_response(
+            name="propose_callback_number",
+            arguments={"phone_number": "4345550126"},
+        )[1:],
+        tool_response(
+            name="record_phone_number",
+            arguments={"phone_number": "4345550126"},
+        )[1:],
+        spoken("Is that a mobile, home, work, or other number?"),
+    ) as (api, requests):
+        llm._client = api
+        async with TextSession(
+            llm=llm,
+            initial_node=node_record_phone_number(),
+            caller_phone_number=caller_phone,
+            flush_timeout_secs=1,
+        ) as session:
+            t0 = await session.start()
+            assert t0.current_node == "record_phone_number"
+            assert t0.assistant_text == (
+                "Could you please provide your callback number?",
+            )
+            t1 = await session.send_user_turn("434-555-0126")
+            assert t1.current_node == "record_phone_number"
+            t2 = await session.send_user_turn("Yes, that is correct.")
+    assert t2.current_node == "record_phone_type"
+    assert t2.state["phone"] == {
+        "is_valid": True,
+        "phone_number": "+14345550126",
+    }
+    entry_prompt = json.dumps(requests[0]["messages"])
+    assert "No valid caller ID callback number is on file." in entry_prompt
+    assert "Caller ID callback number on file" not in entry_prompt

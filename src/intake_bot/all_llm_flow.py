@@ -42,6 +42,7 @@ from intake_bot.models.validator import (
 )
 from intake_bot.nodes.utils import clean_pydantic_error_message, convert_and_log_result
 from intake_bot.people import PeopleRegistry
+from intake_bot.services.phonenumber import phone_number_is_valid
 from intake_bot.services.reference_data import ReferenceDataLoader
 from intake_bot.utils.globals import DATA_DIR
 
@@ -74,6 +75,8 @@ def prepare_node(node: NodeConfig, state: dict[str, Any]) -> NodeConfig:
         instruction, functions = _party_step(state)
     elif key == "record_assets_list":
         instruction, functions = _asset_summary_step(state)
+    elif key == "record_phone_number":
+        instruction = _phone_step_instruction(instruction, state)
     elif key in (
         "record_household_composition",
         "confirm_household_composition",
@@ -519,6 +522,34 @@ def _income_step(state: dict[str, Any]):
     return instruction, [entry, unknown, finish]
 
 
+def _phone_step_instruction(instruction: str, state: dict[str, Any]) -> str:
+    """Surface caller-ID status explicitly on initial entry to record_phone_number."""
+    if "_pending_callback" in state:
+        return instruction
+    raw_phone = state.get("phone")
+    if isinstance(raw_phone, dict) and raw_phone.get("is_valid"):
+        return instruction
+    candidate = (
+        raw_phone
+        if isinstance(raw_phone, str)
+        else raw_phone.get("phone_number", "")
+        if isinstance(raw_phone, dict)
+        else ""
+    )
+    if isinstance(candidate, str) and candidate.strip():
+        valid, normalized = phone_number_is_valid(candidate)
+        if valid:
+            return (
+                f"{instruction} Caller ID callback number on file: {normalized}. "
+                f'Call propose_callback_number immediately with phone_number="{normalized}" '
+                "without speaking first."
+            )
+    return (
+        f"{instruction} No valid caller ID callback number is on file. "
+        "Ask the caller for their callback number."
+    )
+
+
 def context_message(state: dict[str, Any]) -> dict[str, Any]:
     """Preserve explicit emptiness and expose only relevant intake facts/drafts."""
     keys = (
@@ -540,6 +571,11 @@ def context_message(state: dict[str, Any]) -> dict[str, Any]:
         "assets",
     )
     known = {key: state[key] for key in keys if key in state}
+    if (
+        isinstance(known.get("phone"), str)
+        and not phone_number_is_valid(known["phone"])[0]
+    ):
+        known.pop("phone", None)
     if isinstance(known.get("case_type"), dict):
         known["case_type"] = {
             "case_description": known["case_type"].get("case_description")
