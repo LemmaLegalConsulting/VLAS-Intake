@@ -12,7 +12,7 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
         step((generator = generator.apply(thisArg, _arguments || [])).next());
     });
 };
-import { PipecatClient, RTVIEvent, } from '@pipecat-ai/client-js';
+import { BotOutputType, PipecatClient, RTVIEvent, } from '@pipecat-ai/client-js';
 import { WebSocketTransport, } from '@pipecat-ai/websocket-transport';
 /**
  * Small wrapper around WebSocketTransport that sends a plain JSON metadata
@@ -645,12 +645,18 @@ class WebsocketClientApp {
                             this.log(`Bot ready: ${JSON.stringify(data)}`);
                             this.setupMediaTracks();
                         },
-                        onUserTranscript: (data) => {
-                            if (data.final) {
+                        onUserInput: (data) => {
+                            if (data.final && data.text) {
                                 this.log(`User: ${data.text}`);
                             }
                         },
-                        onBotTranscript: (data) => this.log(`Bot: ${data.text}`),
+                        onBotOutput: (data) => {
+                            if (data.text &&
+                                data.output_type !== BotOutputType.EXPRESSION_SOUND &&
+                                data.output_type !== BotOutputType.EXPRESSION_PAUSE) {
+                                this.log(`Bot: ${data.text}`);
+                            }
+                        },
                         onMessageError: (error) => this.log(`Message error: ${JSON.stringify(error)}`),
                         onError: (error) => this.log(`Error: ${JSON.stringify(error)}`),
                     },

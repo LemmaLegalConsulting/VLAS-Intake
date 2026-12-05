@@ -5,16 +5,19 @@
  */
 
 import {
-    BotLLMTextData,
+    BotOutputData,
+    BotOutputType,
+    BotReadyData,
     Participant,
     PipecatClient,
     PipecatClientOptions,
     RTVIEvent,
     RTVIMessage,
-    TranscriptData,
+    UserInputData,
 } from '@pipecat-ai/client-js';
 import {
     WebSocketTransport,
+    WebSocketTransportConstructorOptions,
 } from '@pipecat-ai/websocket-transport';
 
 /**
@@ -23,9 +26,12 @@ import {
  * any protobuf-serialized frames are exchanged.
  */
 class MetadataWebSocketTransport extends WebSocketTransport {
-    private metadata: Record<string, any>;
+    private metadata: Record<string, unknown>;
 
-    constructor(opts: any, metadata: Record<string, any>) {
+    constructor(
+        opts: WebSocketTransportConstructorOptions,
+        metadata: Record<string, unknown>
+    ) {
         super(opts);
         this.metadata = metadata;
     }
@@ -742,17 +748,24 @@ class WebsocketClientApp {
                         if (this.disconnectBtn) this.disconnectBtn.disabled = true;
                         this.log('Client disconnected');
                     },
-                    onBotReady: (data: any) => {
+                    onBotReady: (data: BotReadyData) => {
                         this.log(`Bot ready: ${JSON.stringify(data)}`);
                         this.setupMediaTracks();
                     },
-                    onUserTranscript: (data: TranscriptData) => {
-                        if (data.final) {
+                    onUserInput: (data: UserInputData) => {
+                        if (data.final && data.text) {
                             this.log(`User: ${data.text}`);
                         }
                     },
-                    onBotTranscript: (data: BotLLMTextData) =>
-                        this.log(`Bot: ${data.text}`),
+                    onBotOutput: (data: BotOutputData) => {
+                        if (
+                            data.text &&
+                            data.output_type !== BotOutputType.EXPRESSION_SOUND &&
+                            data.output_type !== BotOutputType.EXPRESSION_PAUSE
+                        ) {
+                            this.log(`Bot: ${data.text}`);
+                        }
+                    },
                     onMessageError: (error: RTVIMessage) =>
                         this.log(`Message error: ${JSON.stringify(error)}`),
                     onError: (error: RTVIMessage) =>
