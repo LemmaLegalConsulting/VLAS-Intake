@@ -262,6 +262,23 @@ callback_number_correction:
     - {expect: '\b(?:correct|right|confirm)\b[^?]*\?', readback_digits: '4345550147', readback_us_phone: true, reply: 'Yes, that is correct.'}
   expected:
     phone: {phone_number: '+14345550147', is_valid: true}
+callback_number_from_caller_id:
+  initial_node: record_phone_number
+  caller_phone_number: '+14345550126'
+  stop_node: record_phone_type
+  steps:
+    - {expect: '\b(?:correct|right|confirm)\b[^?]*\?', readback_digits: '4345550126', readback_us_phone: true, reply: 'Yes, that is correct.'}
+  expected:
+    phone: {phone_number: '+14345550126', is_valid: true}
+callback_number_from_caller_id_replaced:
+  initial_node: record_phone_number
+  caller_phone_number: '+14345550126'
+  stop_node: record_phone_type
+  steps:
+    - {expect: '\b(?:correct|right|confirm)\b[^?]*\?', readback_digits: '4345550126', readback_us_phone: true, reply: 'No, please call me at four three four, five five five, zero one nine nine instead.', forbid_tools: [record_phone_number]}
+    - {expect: '\b(?:correct|right|confirm)\b[^?]*\?', readback_digits: '4345550199', readback_us_phone: true, reply: 'Yes, that is correct.'}
+  expected:
+    phone: {phone_number: '+14345550199', is_valid: true}
 dob_readback_correction:
   initial_node: record_date_of_birth
   stop_node: record_names

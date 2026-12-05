@@ -272,3 +272,25 @@ def test_state_context_flow_manager_builds_all_llm_context_message():
     assert payload["case_type"] == {"case_description": "Eviction notice"}
     assert "call_id" not in payload
     assert "tts_voice" not in payload
+
+
+@pytest.mark.parametrize(
+    ("raw_phone", "expected_present"),
+    [
+        ("", False),
+        ("anonymous", False),
+        ("8665345243", True),
+        ("+14345550126", True),
+    ],
+)
+def test_state_context_message_filters_invalid_scalar_phone(
+    raw_phone, expected_present
+):
+    flow_manager = object.__new__(StateContextFlowManager)
+    flow_manager._state = {"phone": raw_phone}
+
+    message = flow_manager._build_state_context_message()
+
+    assert message is not None
+    payload = json.loads(message["content"].splitlines()[-1])
+    assert ("phone" in payload) is expected_present

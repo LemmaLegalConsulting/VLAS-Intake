@@ -5,16 +5,19 @@
  */
 
 import {
-    BotLLMTextData,
+    BotOutputData,
+    BotOutputType,
+    BotReadyData,
     Participant,
     PipecatClient,
     PipecatClientOptions,
     RTVIEvent,
     RTVIMessage,
-    TranscriptData,
+    UserInputData,
 } from '@pipecat-ai/client-js';
 import {
     WebSocketTransport,
+    WebSocketTransportConstructorOptions,
 } from '@pipecat-ai/websocket-transport';
 
 /**
@@ -23,15 +26,18 @@ import {
  * any protobuf-serialized frames are exchanged.
  */
 class MetadataWebSocketTransport extends WebSocketTransport {
-    private metadata: Record<string, any>;
+    private metadata: Record<string, unknown>;
 
-    constructor(opts: any, metadata: Record<string, any>) {
+    constructor(
+        opts: WebSocketTransportConstructorOptions,
+        metadata: Record<string, unknown>
+    ) {
         super(opts);
         this.metadata = metadata;
     }
 
-    initializeWebsocket() {
-        const websocket = super.initializeWebsocket();
+    override initializeWebsocket(url?: string) {
+        const websocket = super.initializeWebsocket(url);
         websocket.on('open', () => {
             websocket.send(JSON.stringify(this.metadata));
         });
@@ -223,6 +229,8 @@ class WebsocketClientApp {
         const configuredUrl =
             import.meta.env.VITE_BACKEND_WS_URL || 'ws://127.0.0.1:8765/ws';
         const url = new URL(configuredUrl, window.location.href);
+        if (url.protocol === 'https:') url.protocol = 'wss:';
+        if (url.protocol === 'http:') url.protocol = 'ws:';
         return url.toString();
     }
 
@@ -742,17 +750,43 @@ class WebsocketClientApp {
                         if (this.disconnectBtn) this.disconnectBtn.disabled = true;
                         this.log('Client disconnected');
                     },
-                    onBotReady: (data: any) => {
+                    onBotReady: (data: BotReadyData) => {
                         this.log(`Bot ready: ${JSON.stringify(data)}`);
                         this.setupMediaTracks();
                     },
-                    onUserTranscript: (data: TranscriptData) => {
-                        if (data.final) {
+                    onUserInput: (data: UserInputData) => {
+                        if (data.final && data.text) {
                             this.log(`User: ${data.text}`);
                         }
                     },
-                    onBotTranscript: (data: BotLLMTextData) =>
-                        this.log(`Bot: ${data.text}`),
+                    onBotOutput: (data: BotOutputData) => {
+                        if (
+                            data.output_type === BotOutputType.EXPRESSION_SOUND ||
+                            data.output_type === BotOutputType.EXPRESSION_PAUSE
+                        ) {
+                            return;
+                        }
+
+                        if (data.spoken_status !== undefined) {
+                            const isFinalSpoken = data.spoken_status === 'completed';
+                            const isUnspoken =
+                                data.will_be_spoken === false &&
+                                data.spoken_status === 'new';
+                            if (!isFinalSpoken && !isUnspoken) {
+                                return;
+                            }
+                            const text =
+                                data.spoken_progress?.accumulated_text || data.text;
+                            if (text) {
+                                this.log(`Bot: ${text}`);
+                            }
+                            return;
+                        }
+
+                        if (data.text && data.spoken !== false) {
+                            this.log(`Bot: ${data.text}`);
+                        }
+                    },
                     onMessageError: (error: RTVIMessage) =>
                         this.log(`Message error: ${JSON.stringify(error)}`),
                     onError: (error: RTVIMessage) =>

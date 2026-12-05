@@ -12,7 +12,7 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
         step((generator = generator.apply(thisArg, _arguments || [])).next());
     });
 };
-import { PipecatClient, RTVIEvent, } from '@pipecat-ai/client-js';
+import { BotOutputType, PipecatClient, RTVIEvent, } from '@pipecat-ai/client-js';
 import { WebSocketTransport, } from '@pipecat-ai/websocket-transport';
 /**
  * Small wrapper around WebSocketTransport that sends a plain JSON metadata
@@ -24,8 +24,8 @@ class MetadataWebSocketTransport extends WebSocketTransport {
         super(opts);
         this.metadata = metadata;
     }
-    initializeWebsocket() {
-        const websocket = super.initializeWebsocket();
+    initializeWebsocket(url) {
+        const websocket = super.initializeWebsocket(url);
         websocket.on('open', () => {
             websocket.send(JSON.stringify(this.metadata));
         });
@@ -185,6 +185,10 @@ class WebsocketClientApp {
     buildWebsocketUrl() {
         const configuredUrl = import.meta.env.VITE_BACKEND_WS_URL || 'ws://127.0.0.1:8765/ws';
         const url = new URL(configuredUrl, window.location.href);
+        if (url.protocol === 'https:')
+            url.protocol = 'wss:';
+        if (url.protocol === 'http:')
+            url.protocol = 'ws:';
         return url.toString();
     }
     buildCallId() {
@@ -645,12 +649,34 @@ class WebsocketClientApp {
                             this.log(`Bot ready: ${JSON.stringify(data)}`);
                             this.setupMediaTracks();
                         },
-                        onUserTranscript: (data) => {
-                            if (data.final) {
+                        onUserInput: (data) => {
+                            if (data.final && data.text) {
                                 this.log(`User: ${data.text}`);
                             }
                         },
-                        onBotTranscript: (data) => this.log(`Bot: ${data.text}`),
+                        onBotOutput: (data) => {
+                            var _a;
+                            if (data.output_type === BotOutputType.EXPRESSION_SOUND ||
+                                data.output_type === BotOutputType.EXPRESSION_PAUSE) {
+                                return;
+                            }
+                            if (data.spoken_status !== undefined) {
+                                const isFinalSpoken = data.spoken_status === 'completed';
+                                const isUnspoken = data.will_be_spoken === false &&
+                                    data.spoken_status === 'new';
+                                if (!isFinalSpoken && !isUnspoken) {
+                                    return;
+                                }
+                                const text = ((_a = data.spoken_progress) === null || _a === void 0 ? void 0 : _a.accumulated_text) || data.text;
+                                if (text) {
+                                    this.log(`Bot: ${text}`);
+                                }
+                                return;
+                            }
+                            if (data.text && data.spoken !== false) {
+                                this.log(`Bot: ${data.text}`);
+                            }
+                        },
                         onMessageError: (error) => this.log(`Message error: ${JSON.stringify(error)}`),
                         onError: (error) => this.log(`Error: ${JSON.stringify(error)}`),
                     },

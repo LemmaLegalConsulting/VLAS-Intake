@@ -1,19 +1,16 @@
-import { defineConfig, loadEnv } from 'vite';
+import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react-swc';
 import { viteSingleFile } from "vite-plugin-singlefile";
 
-export default defineConfig(({ mode }) => {
-    const env = loadEnv(mode, process.cwd(), '');
-    return {
-        base: "./", //Use relative paths so it works at any mount path
-        plugins: [react(), viteSingleFile()],
-        server: {
-            proxy: {
-                '/ws': {
-                    target: env.VITE_BACKEND_WS_URL || 'ws://127.0.0.1:8765',
-                    changeOrigin: true,
-                },
+export default defineConfig({
+    base: "./", //Use relative paths so it works at any mount path
+    plugins: [react(), viteSingleFile()],
+    server: {
+        proxy: {
+            '/ws': {
+                target: 'ws://127.0.0.1:8765',
+                ws: true,
             },
         },
-    };
+    },
 });
