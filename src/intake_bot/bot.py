@@ -1,6 +1,5 @@
 import asyncio
 import copy
-import inspect
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -273,22 +272,6 @@ class StateContextFlowManager(FlowManager):
             if recorder := get_telemetry(manager):
                 recorder.record_step(entered.node)
 
-        def with_flow_manager(
-            handler: Callable[[dict], Awaitable[None]],
-        ) -> Callable[[dict, FlowManager], Awaitable[None]]:
-            async def handle_action(action: dict, flow_manager: FlowManager) -> None:
-                await handler(action)
-
-            return handle_action
-
-        # Pipecat 1.15+ warns about its own single-argument built-in handlers.
-        # Adapt only those legacy signatures; leave fixed versions and custom
-        # handlers alone, and retain Pipecat's action sequencing/completion.
-        for action_type in ("tts_say", "end_conversation", "function"):
-            handler = self._action_manager._action_handlers[action_type]
-            if len(inspect.signature(handler).parameters) == 1:
-                self.register_action(action_type, with_flow_manager(handler))
-
     async def _create_transition_func(self, name, handler):
         self._active_answer_handlers[name] = handler
         transition = await super()._create_transition_func(name, handler)
@@ -351,10 +334,10 @@ class StateContextFlowManager(FlowManager):
                     # A result from the previous turn cannot advance a call that is ending.
                     self._pending_transition = None
                     properties = replace(properties, run_llm=False)
-                # Flows 1.16 forces run_llm=True for every stay-on-node result.
-                # Serial sibling calls may not be in-progress yet, so native
-                # grouping alone cannot coalesce them. Only the batch's final
-                # result requests continuation; a pending edge owns the next run.
+                # Pipecat Flows still sets run_llm=True on stay-on-node results,
+                # overriding native group_id grouping in the aggregator. Only
+                # the batch's final result requests continuation; a pending edge
+                # owns the next run.
                 last = getattr(params.llm, "_intake_tool_batch_last", {}).pop(
                     params.tool_call_id, True
                 )

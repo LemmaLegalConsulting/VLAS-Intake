@@ -1,6 +1,6 @@
 # VLAS Intake Bot
 
-Virginia Legal Aid Society (VLAS) LawLine telephone intake bot built on Pipecat 1.17+.
+Virginia Legal Aid Society (VLAS) LawLine telephone intake bot built on Pipecat 1.18+.
 
 This project has two local entrypoints:
 
