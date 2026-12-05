@@ -1378,6 +1378,18 @@ def test_pending_callback_confirmed_checks_exact_prompt_and_assent(
                 {
                     "first": "Sarah",
                     "last": "Marshall",
+                    "dob": "1989-09-22",
+                }
+            ],
+            "Tengo a Sarah Marshall, fecha de nacimiento veintidós de septiembre de 1989. ¿Es completa y correcta la lista?",
+            "Sí, es correcto.",
+            True,
+        ),
+        (
+            [
+                {
+                    "first": "Sarah",
+                    "last": "Marshall",
                     "dob": "1989-09-21",
                     "phones": [{"number": "+15096305855", "type": "mobile"}],
                 }
@@ -1589,6 +1601,13 @@ def test_additional_names_readback_error_checks_name_and_type(
         ("Spanish", "I speak English but prefer Spanish.", True),
         ("Spanish", "English, actually Spanish please.", True),
         ("Spanish", "Hablo inglés, pero prefiero español.", True),
+        ("Spanish", "Inglés perdón español", True),
+        ("Spanish", "Inglés, perdón, español", True),
+        ("English", "English, actually I do not want Spanish, English", False),
+        ("Spanish", "I don't speak English. Spanish please.", True),
+        ("English", "Yeah, English.", True),
+        ("English", "Okay, English please.", True),
+        ("Spanish", "Bueno, español.", True),
     ],
 )
 def test_language_choice_error_requires_explicit_language_name(
@@ -1609,3 +1628,32 @@ def test_language_choice_error_requires_explicit_language_name(
     ]
     error = language_choice_error(language, messages)
     assert (error is None) is expected_accepted
+
+
+def test_language_choice_error_ignores_tool_call_only_assistant_messages():
+    from intake_bot.nodes.readback import language_choice_error
+
+    messages = [
+        {
+            "role": "assistant",
+            "content": "Would you like to continue in English or Spanish?",
+        },
+        {"role": "user", "content": "English, please."},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{"id": "call-1", "function": {"name": "record_language"}}],
+        },
+        {"role": "tool", "tool_call_id": "call-1", "content": '{"status":"error"}'},
+    ]
+    assert language_choice_error("English", messages) is None
+
+
+def test_record_name_readback_error_directs_to_propose_legal_name():
+    error = readback_error(
+        "record_name",
+        {"first": "Jon", "middle": "", "last": "Adamson"},
+        [{"role": "user", "content": "Jon Adamson."}],
+    )
+    assert error is not None
+    assert "propose_legal_name" in error

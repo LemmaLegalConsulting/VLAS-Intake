@@ -751,6 +751,39 @@ async def test_propose_legal_name_collapses_spaced_part_and_matches_punctuated_n
 
 
 @pytest.mark.asyncio
+async def test_propose_legal_name_handles_null_optional_parts(flow_manager):
+    from intake_bot.nodes.nodes import node_record_name
+
+    propose_schema = next(
+        fn
+        for fn in node_record_name()["functions"]
+        if getattr(fn, "name", None) == "propose_legal_name"
+    )
+    result, next_node = await propose_schema.handler(
+        {
+            "first": "Jon",
+            "middle": None,
+            "last": "Adamson",
+            "suffix": None,
+            "caller_spellings": [],
+        },
+        flow_manager,
+    )
+    assert result == {
+        "status": "pending",
+        "first": "Jon",
+        "middle": "",
+        "last": "Adamson",
+        "suffix": "",
+    }
+    assert next_node is not None
+    assert (
+        next_node["post_context_actions"][0]["text"]
+        == "Your legal name is Jon, J O N. Adamson, A D A M S O N. Is that spelling correct?"
+    )
+
+
+@pytest.mark.asyncio
 async def test_record_address_valid(flow_manager, prompt_loader):
     result, next_node = await record_address(
         flow_manager,

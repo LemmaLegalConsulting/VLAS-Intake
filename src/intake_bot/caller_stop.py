@@ -457,8 +457,9 @@ class CallerStopTurn:
         self.ending = True
         self._pending = None
         # Claim before emitting the interrupt so a concurrent model response
-        # cannot dispatch more tools or speak. Settle on the normal LLM queue.
-        await llm.push_frame(TransitionStopInterruptionFrame())
+        # cannot dispatch more tools or speak. Queue the interrupt on the LLM
+        # so any in-flight completion is cancelled before settling on the same queue.
+        await llm.queue_frame(TransitionStopInterruptionFrame())
         frame = LLMContextFrame(_TransitionStopContext())
         frame.interruptible = False
         await llm.queue_frame(frame)

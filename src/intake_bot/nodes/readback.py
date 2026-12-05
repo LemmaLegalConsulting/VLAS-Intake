@@ -467,7 +467,7 @@ def readback_error(
         legal_name = {key: val for key, val in arguments.items() if key != "nickname"}
         if _confirmed_name(messages, legal_name):
             return None
-        return "Nothing saved. Identify the name as the caller's own full legal name, read and spell it, then wait for confirmation before recording."
+        return "Nothing saved. Call propose_legal_name with the complete legal name and wait for confirmation before recording."
     if tool == "record_date_of_birth":
         value = arguments.get("date_of_birth")
         if not value or (
@@ -1051,9 +1051,9 @@ def _party_summary_pattern(party: Mapping[str, Any]) -> str:
         except (ValueError, TypeError):
             return r"(?!)"
         phrases = {
-            " (?:de )?".join(map(re.escape, phrase.split(" ")))
+            " (?:de )?".join(map(re.escape, fold_name(phrase).split(" ")))
             if lang == "es"
-            else re.escape(phrase)
+            else re.escape(fold_name(phrase))
             for lang, phrase in _iter_date_phrases(parsed)
         }
         pattern += rf" (?:and |y )?(?:born(?: on)?|date of birth|birthday|fecha de nacimiento|nacio|nacid[oa]) (?:el )?(?:{'|'.join(sorted(phrases))})"
@@ -1125,12 +1125,12 @@ _LANGUAGE_ALIASES = {
 }
 _LANGUAGE_NAME = r"english|ingles|spanish|espanol"
 _LANGUAGE_CHOICE = re.compile(
-    r"(?:(?:yes|si|hello|hola|hi|uh|um|eh|actually|perdon|mejor|please|por favor) )*"
+    r"(?:(?:yes|yeah|yep|si|ok|okay|sure|well|bueno|claro|hello|hola|hi|uh|um|eh|actually|perdon|mejor|please|por favor) )*"
     r"(?:(?:i )?(?:would like|would prefer|d like|d prefer|prefer|want|choose|ll take)(?: to (?:continue|speak))? |"
     r"(?:prefiero|quiero|elijo)(?: (?:seguir|continuar|hablar))? |(?:let s|podemos) (?:continue|continuar) )?"
     rf"(?:(?:in|en) )?(?P<language>{_LANGUAGE_NAME})(?: (?:is fine|works|please|por favor|gracias|thank you))*"
 )
-_LANGUAGE_CONTRAST = re.compile(r"[,;]|\b(?:but|pero|actually|mejor|perdon)\b")
+_LANGUAGE_CONTRAST = re.compile(r"[,;.]|\b(?:but|pero|actually|mejor|perd[oó]n)\b")
 _LANGUAGE_BACKGROUND = re.compile(
     rf"(?:(?:i )?(?:(?:do not|don t|cannot|can t) )?(?:speak|understand)|(?:no )?(?:hablo|entiendo)) (?:{_LANGUAGE_NAME})"
 )
@@ -1147,18 +1147,21 @@ def _explicit_language_choice(text: str) -> str | None:
         for raw in _LANGUAGE_CONTRAST.split(text.casefold())
         if (part := _normalized_words(raw))
     ]
-    if len(parts) < 2 or not all(
+    if len(parts) >= 2 and all(
         _LANGUAGE_BACKGROUND.fullmatch(part) for part in parts[:-1]
     ):
-        # An explicit self-correction can replace an earlier named choice.
-        correction = re.split(
-            r"\b(?:actually|mejor|perd[oó]n)\b", text, flags=re.IGNORECASE
-        )
-        if len(correction) != 2 or not _LANGUAGE_CHOICE.fullmatch(
-            _normalized_words(correction[0])
-        ):
-            return None
-    if choice := _LANGUAGE_CHOICE.fullmatch(parts[-1]):
+        if choice := _LANGUAGE_CHOICE.fullmatch(parts[-1]):
+            return _LANGUAGE_ALIASES[choice["language"]]
+        return None
+    # An explicit self-correction can replace an earlier named choice.
+    correction = re.split(
+        r"\b(?:actually|mejor|perd[oó]n)\b", text, flags=re.IGNORECASE
+    )
+    if (
+        len(correction) == 2
+        and _LANGUAGE_CHOICE.fullmatch(_normalized_words(correction[0]))
+        and (choice := _LANGUAGE_CHOICE.fullmatch(_normalized_words(correction[1])))
+    ):
         return _LANGUAGE_ALIASES[choice["language"]]
     return None
 
@@ -1180,7 +1183,7 @@ def language_choice_error(language: object, messages: Sequence[object]) -> str |
             continue
         role = msg.get("role")
         content = msg.get("content")
-        if role == "assistant":
+        if role == "assistant" and isinstance(content, str) and content.strip():
             break
         if (
             role == "user"

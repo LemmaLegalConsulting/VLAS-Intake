@@ -670,10 +670,10 @@ def node_record_name() -> NodeConfig:
     async def propose(args: FlowArgs, flow_manager: FlowManager):
         return await propose_legal_name(
             flow_manager,
-            first=args.get("first", ""),
-            middle=args.get("middle", ""),
-            last=args.get("last", ""),
-            suffix=args.get("suffix", ""),
+            first=args.get("first") or "",
+            middle=args.get("middle") or "",
+            last=args.get("last") or "",
+            suffix=args.get("suffix") or "",
             caller_spellings=args.get("caller_spellings"),
         )
 
@@ -1457,17 +1457,17 @@ def _collapse_spelled_name(value: str, *, min_letters: int = 3) -> str:
 
 async def propose_legal_name(
     flow_manager: FlowManager,
-    first: str,
-    middle: str,
-    last: str,
-    suffix: str = "",
+    first: str | None,
+    middle: str | None,
+    last: str | None,
+    suffix: str | None = "",
     caller_spellings: list[str] | None = None,
 ):
     """Prepare a new spelled-out legal name readback without recording the name."""
-    first = _collapse_spelled_name(first)
-    middle = _collapse_spelled_name(middle)
-    last = _collapse_spelled_name(last)
-    suffix = suffix.strip()
+    first = _collapse_spelled_name(first or "")
+    middle = _collapse_spelled_name(middle or "")
+    last = _collapse_spelled_name(last or "")
+    suffix = (suffix or "").strip()
     try:
         validated = CallerName.model_validate(
             {
