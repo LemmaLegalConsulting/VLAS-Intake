@@ -655,9 +655,25 @@ class WebsocketClientApp {
                             }
                         },
                         onBotOutput: (data) => {
-                            if (data.text &&
-                                data.output_type !== BotOutputType.EXPRESSION_SOUND &&
-                                data.output_type !== BotOutputType.EXPRESSION_PAUSE) {
+                            var _a;
+                            if (data.output_type === BotOutputType.EXPRESSION_SOUND ||
+                                data.output_type === BotOutputType.EXPRESSION_PAUSE) {
+                                return;
+                            }
+                            if (data.spoken_status !== undefined) {
+                                const isFinalSpoken = data.spoken_status === 'completed';
+                                const isUnspoken = data.will_be_spoken === false &&
+                                    data.spoken_status === 'new';
+                                if (!isFinalSpoken && !isUnspoken) {
+                                    return;
+                                }
+                                const text = ((_a = data.spoken_progress) === null || _a === void 0 ? void 0 : _a.accumulated_text) || data.text;
+                                if (text) {
+                                    this.log(`Bot: ${text}`);
+                                }
+                                return;
+                            }
+                            if (data.text && data.spoken !== false) {
                                 this.log(`Bot: ${data.text}`);
                             }
                         },
