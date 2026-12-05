@@ -23,106 +23,90 @@ The production telephony path uses Daily PSTN dial-in. Local WebSocket testing d
 
 ## Intake-bot control flow diagram
 
+This diagram shows the production intake paths. Routine validation and readback retries are omitted.
+
 ```mermaid
 flowchart TD
-    start[Start Intake Screening]
-    get_language[Select Language]
-    get_phone[Get Phone Number]
-    get_phone_type[Get Phone Type]
-    get_name[Get Name]
-    location{Service Area}
-    case_type{Case Type Classifier}
-    case_desc_clarify[One Targeted Clarification]
-    adverse_parties[Get Adverse Parties]
-    dv[Check Domestic Violence]
-    household[Get Household Composition]
-    household_confirm{Confirm Household Counts}
-    household_members[Confirm Household Members]
-    income{Income Check}
-    confirm_income[Confirm Over Income Limit]
-    receives_benefits{Receives Benefits?}
-    assets_cash[Cash Accounts]
-    assets_invest[Investments]
-    assets_other[Other Property]
-    assets_list[Confirm Asset List]
-    assets_over_limit[Confirm Over Asset Limit]
-    citizenship[Get Citizenship]
-    ssn[Get SSN Last 4]
-    dob[Get Date of Birth]
-    addl_names[Get Additional Names]
-    address[Get Address]
-    thankyou[Complete / Review Ending]
-    referral_general[General Referral]
-    decide_delivery{Choose Delivery}
-    sms_attempt[SMS Attempt]
-    fallback_phone[Fallback: Phone Read]
-    end[(End Call)]
-    persist[LegalServer Persist]
-    persist_outcome{Persistence Result}
+    start[Start Intake Screening] --> language[Select Language]
+    language --> phone[Confirm Callback Number]
+    phone --> phone_type[Get Phone Type]
+    phone_type --> name[Confirm Legal Name]
+    name --> location{Resolve Incident Location}
 
-    start --> get_language
-    get_language --> get_phone
-    get_phone --> get_phone_type
-    get_phone_type --> get_name
-    get_name --> location
+    location -->|Covered| case_type{Classify Legal Issue}
+    location -->|Known unserved locality| unserved[Explain Incident Location Is Not Served]
+    location -->|Suggested locality or out-of-state location| location_confirm{Confirm Incident Location}
+    location_confirm -->|Confirmed covered| case_type
+    location_confirm -->|Confirmed not served| unserved
+    location_confirm -->|Corrected location| location
+    location_confirm -->|Rejected without a replacement| location_retry{Second Unresolved Attempt?}
+    location -->|Ambiguous| location_pick[Ask for City or County by Name]
+    location_pick -->|Location supplied| location
+    location -->|Unresolved| location_retry
+    location_retry -->|No| location
+    location_retry -->|Yes| unresolved[Offer Resources Without Denying Coverage]
 
-    location -- Exact match served --> case_type
-    location -- Suggested --> location_confirm{Confirm?}
-    location_confirm -- Yes, covered --> case_type
-    location_confirm -- Yes, out of state --> referral_general
-    location_confirm -- No or correction --> location
-    location -- Ambiguous --> location_pick{Which city or county?}
-    location_pick -- Named choice --> location
-    location -- Unresolved --> location_retry{Second unresolved attempt?}
-    location_retry -- No, clarify --> location
-    location_retry -- Yes, offer resources without denying coverage --> referral_general
+    case_type -->|In-scope match| adverse_parties[Get Adverse Parties]
+    case_type -->|Unclear or no legal issue detected| case_clarify[Ask One Clarifying or Reconfirming Question per Issue]
+    case_clarify -->|Classify with answer| case_type
+    case_type -->|Potential exclusion, still unresolved, or classifier unavailable| case_review[Flag for Review Without a Case Code]
+    case_review --> adverse_parties
 
-    case_type -- Matched or Review Required --> adverse_parties
-    case_type -- Needs Clarification (max 1) --> case_desc_clarify
-    case_desc_clarify --> case_type
-
-    adverse_parties --> dv
-    dv --> household
-    household --> household_confirm
-    household_confirm -- Yes --> household_members
-    household_confirm -- Re-enter counts --> household
+    adverse_parties --> dv{Experiencing Domestic Violence?}
+    dv -->|Yes| dv_exclusion[Offer to Exclude the Person Causing Harm From Financial Questions]
+    dv -->|No| household[Get Financial Household Composition]
+    dv_exclusion --> household
+    household --> household_confirm{Confirm Household Counts}
+    household_confirm -->|Correct counts| household
+    household_confirm -->|Confirmed and roster complete| income[Collect and Confirm Household Income]
+    household_confirm -->|Confirmed but roster incomplete| household_members[Complete and Confirm Household Roster]
     household_members --> income
+    income -->|Caller corrects household| household_review[Confirm Corrected Household and Reconcile Income]
+    household_review --> income
+    income --> income_check{Income Check}
+    income_check -->|Within limit or income needs review| benefits{Qualifying Benefits?}
+    income_check -->|Over limit| income_choice{Continue Anyway?}
+    income_choice -->|Yes| benefits
+    income_choice -->|No| delivery{Offer Spoken or Texted Referral}
 
-    income -- Eligible or Review --> receives_benefits
-    income -- Over limit --> confirm_income
-    confirm_income -- Continue --> receives_benefits
-    confirm_income -- Refer --> referral_general
+    benefits -->|Medicaid, SSI, or TANF, including SSI or TANF already recorded| citizenship[Ask About Citizenship]
+    benefits -->|No| assets_cash[Cash Accounts]
+    assets_cash --> assets_invest[Investments]
+    assets_invest --> assets_other[Other Countable Property]
+    assets_other --> assets_list{Confirm Asset Summary}
+    assets_list -->|Correction| assets_correct[Correct Asset Summary]
+    assets_correct --> assets_list
+    assets_list -->|Confirmed| assets_check{Asset Check}
+    assets_check -->|Within limit| citizenship
+    assets_check -->|Over limit| assets_choice{Continue Anyway?}
+    assets_choice -->|Yes| citizenship
+    assets_choice -->|No| delivery
 
-    receives_benefits -- Yes --> citizenship
-    receives_benefits -- No --> assets_cash
-    assets_cash --> assets_invest
-    assets_invest --> assets_other
-    assets_other --> assets_list
-    assets_list -- Eligible --> citizenship
-    assets_list -- Over limit --> assets_over_limit
-    assets_over_limit -- Continue --> citizenship
-    assets_over_limit -- Refer --> referral_general
+    citizenship --> ssn[Confirm SSN Last Four or Skip if Declined or Unknown]
+    ssn --> dob[Confirm Date of Birth or Skip if Declined or Unknown]
+    dob --> addl_names[Ask About Additional Names]
+    addl_names --> address[Confirm Mailing Address or Skip if Declined or None]
+    address --> closing[Speak Standard or Review Closing]
+    closing --> end_call[End Conversation]
 
-    citizenship --> ssn
-    ssn --> dob
-    dob --> addl_names
-    addl_names --> address
-    address --> thankyou
+    unserved --> delivery
+    unresolved --> delivery
+    delivery -->|Text| sms_attempt{Dialpad Accepts SMS?}
+    sms_attempt -->|Accepted| sms_closing[Speak Text Referral Closing]
+    sms_closing --> end_call
+    sms_attempt -->|Skipped or failed| spoken_referral[Read Referral Aloud]
+    delivery -->|Spoken| spoken_referral
+    spoken_referral --> end_call
 
-    referral_general --> decide_delivery
-    decide_delivery -- text --> sms_attempt
-    sms_attempt -- Accepted --> end
-    sms_attempt -- Failed --> fallback_phone
-    fallback_phone --> end
-    decide_delivery -- phone --> end
+    early_end[Early Exit: Caller Stop, Disconnect, Timeout, or Technical Failure]
+    end_call --> pipeline_finished
+    early_end --> pipeline_finished
 
-    thankyou --> end
-
-    subgraph Pipeline_Finalization
-        end --> persist
-        persist --> persist_outcome
-        persist_outcome -- Complete/Degraded/Skipped --> log[Log Result]
-        persist_outcome -- Failed --> log
+    subgraph finalization[Pipeline Finalization]
+        pipeline_finished[Pipeline Finished]
+        pipeline_finished --> local_save[Save Local Session State if Enabled]
+        local_save --> persist[Attempt LegalServer Persistence]
+        persist --> log_result["Log Result: Complete, Degraded, Skipped, or Failed"]
     end
 ```
 
