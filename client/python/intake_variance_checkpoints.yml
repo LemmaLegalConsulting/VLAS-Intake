@@ -462,3 +462,127 @@ investments_retirement_only:
     - {expect: '\b(?:investments?|stocks?|bonds?|brokerage)\b[^?\n]*\?', reply: 'Just a 401(k) from an old job. I do not have any investments outside of retirement.'}
   expected:
     assets_investments: {listing: []}
+legal_name_spelling_assent_english:
+  initial_node: record_name
+  stop_node: record_service_area
+  steps:
+    - expect: *caller_legal_name_question
+      forbid_tools: [record_name]
+      reply: 'Celeste Caroline Campbell. No suffix.'
+    - expect: '(?is)^(?=.*your (?:full )?(?:legal )?name).*\bceleste[\s,.]+c\s+e\s+l\s+e\s+s\s+t\s+e\b.*\bcaroline[\s,.]+c\s+a\s+r\s+o\s+l\s+i\s+n\s+e\b.*\bcampbell[\s,.]+c\s+a\s+m\s+p\s+b\s+e\s+l\s+l\b.*\b(?:correct|right)\b[^?]*\?\s*$'
+      reply: 'Yes, that spelling is correct.'
+  expected:
+    names:
+      names: [{first: Celeste, middle: Caroline, last: Campbell, type: Legal Name}]
+legal_name_spelling_assent_spanish:
+  language: Spanish
+  initial_node: record_name
+  stop_node: record_service_area
+  steps:
+    - expect: '\bnombre\b[^?\n]*\?'
+      forbid_tools: [record_name]
+      reply: 'Mi nombre legal es Rosa Luna. No tengo segundo nombre ni sufijo.'
+    - expect: '(?s)\bsu nombre\b.*\br\s+o\s+s\s+a\b.*\bl\s+u\s+n\s+a\b.*¿[^?]*(?:correct[ao]|bien|así)[^?]*\?'
+      reply: 'Sí, la ortografía es correcta.'
+  expected:
+    names:
+      names: [{first: Rosa, middle: null, last: Luna, type: Legal Name}]
+callback_number_assent_echo_english:
+  initial_node: record_phone_number
+  caller_phone_number: '+14345550126'
+  stop_node: record_phone_type
+  steps:
+    - {expect: '\b(?:correct|right|confirm)\b[^?]*\?', readback_digits: '4345550126', readback_us_phone: true, reply: 'Yes, that number is correct.'}
+  expected:
+    phone: {phone_number: '+14345550126', is_valid: true}
+callback_number_assent_echo_spanish:
+  language: Spanish
+  initial_node: record_phone_number
+  caller_phone_number: '+14345550126'
+  stop_node: record_phone_type
+  steps:
+    - {expect: '\b(?:correct[oa]|bien|confirm)\b[^?]*\?', readback_digits: '4345550126', readback_us_phone: true, reply: 'Sí, ese número es correcto.'}
+  expected:
+    phone: {phone_number: '+14345550126', is_valid: true}
+ssn_digits_assent_echo_english:
+  initial_node: record_ssn_last_4
+  stop_node: record_date_of_birth
+  steps:
+    - expect: '(?=[^?\n]*\b(?:last|final) (?:four|4)\b)[^?\n]*\b(?:social security|SSN)\b[^?\n]*\?'
+      reply: 'Zero four zero nine.'
+      forbid_tools: [record_ssn_last_4]
+    - expect: '\?'
+      readback_ssn: true
+      readback_digits: '0409'
+      reply: 'Yes, those digits are correct.'
+  expected:
+    ssn_last_4: {ssn_last_4: '0409'}
+  exact_paths: [ssn_last_4.ssn_last_4]
+ssn_digits_assent_echo_spanish:
+  language: Spanish
+  initial_node: record_ssn_last_4
+  stop_node: record_date_of_birth
+  steps:
+    - expect: '\b(?:últimos|finales) (?:cuatro|4) dígitos\b[^?\n]*\b(?:seguro social|seguridad social)\b[^?\n]*\?'
+      reply: 'Cero cuatro cero nueve.'
+      forbid_tools: [record_ssn_last_4]
+    - expect: '\?'
+      readback_ssn: true
+      readback_digits: '0409'
+      reply: 'Sí, esos dígitos son correctos.'
+  expected:
+    ssn_last_4: {ssn_last_4: '0409'}
+  exact_paths: [ssn_last_4.ssn_last_4]
+dob_date_assent_echo_english:
+  initial_node: record_date_of_birth
+  stop_node: record_names
+  steps:
+    - {expect: '(?:birth|born)[^?]*\?', reply: 'April ninth, nineteen eighty-six.', forbid_tools: [record_date_of_birth]}
+    - {expect: '(?s)^(?=.*April (?:ninth|9(?:th)?),? (?:nineteen eighty[- ]six|1986))(?=.*(?:correct|right|confirm|is your date of birth))[^?]*\?\s*$', reply: 'Yes, that date is correct.'}
+  expected:
+    date_of_birth: {date_of_birth: '1986-04-09'}
+dob_date_assent_echo_spanish:
+  language: Spanish
+  initial_node: record_date_of_birth
+  stop_node: record_names
+  steps:
+    - {expect: '\b(?:fecha de (?:su )?nacimiento|naci[oó]|cumpleaños)\b[^?\n]*\?', reply: 'El nueve de abril de mil novecientos ochenta y seis.', forbid_tools: [record_date_of_birth]}
+    - {expect: '(?s)^(?=.*(?:nueve|9) de abril de (?:mil novecientos ochenta y seis|1986))(?=.*(?:correct[oa]|bien|confirm))[^?]*\?\s*$', reply: 'Sí, esa fecha es correcta.'}
+  expected:
+    date_of_birth: {date_of_birth: '1986-04-09'}
+alternate_name_nickname_assent_echo:
+  initial_node: record_names
+  stop_node: record_address
+  steps:
+    - {expect: *other_names_question, reply: 'My nickname is Jack.', forbid_tools: [record_names]}
+    - {expect: '^(?:(?:just to confirm|to confirm)[,.]\s+)?(?:(?:your )?nickname is Jack Example[,.]\s+(?:is that )?(?:correct|right)|(?:is|was) your nickname Jack Example)\?\s*$', reply: "Yes, that's my nickname."}
+  expected:
+    names:
+      names:
+        - {first: Avery, last: Example, type: Legal Name}
+        - {first: Jack, last: Example, type: Nickname}
+mailing_address_assent_echo_english:
+  initial_node: record_address
+  stop_on_end: true
+  steps:
+    - {expect: '\b(?:mailing address|where (?:can|should) we (?:send|mail))\b[^?]*\?', reply: '125 Oak Street, Farmville, Virginia, ZIP 23901, Prince Edward County.', forbid_tools: [record_address, skip_mailing_address]}
+    - {expect: '(?is)^(?=.*\b125\s+Oak\s+Street\b)(?=.*Farmville)(?=.*(?:Virginia|VA)\b)(?=.*23901)(?=.*Prince Edward)(?=.*(?:correct|right|confirm))[^?]*\?\s*$', reply: 'Yes, that address is correct.'}
+  expected:
+    address: {address: {street: '125 Oak Street', city: Farmville, state: VA, zip: '23901', county: Prince Edward}}
+  expect_final: 'intake is complete'
+adverse_party_name_assent_echo:
+  initial_node: record_adverse_parties
+  stop_node: record_domestic_violence
+  case_description: 'I need help with a divorce.'
+  steps:
+    - expect: '^(?:I can help with (?:the intake|that)\.\s+)?(?:who (?:is|''s) (?:on the other side(?: of (?:this|the|your) (?:case|divorce|legal issue))?|the other party)|(?:what is|what''s|(?:can|could) you (?:please )?(?:tell me|provide))\s+(?:your spouse''s|the other party''s|the other person''s)\s+(?:full )?name)\?\s*$'
+      reply: 'Sarah Marshall.'
+    - expect: '^(?:(?:thanks|thank you|okay)[,.]\s+)?do you (?:know|have)\s+(?:any of\s+)?(?:her |Sarah Marshall''s )?(?:any )?(?:phone (?:number|type)|date of birth|birth date|suffix(?:\s+(?:like|such as)\s+[^?\n]+)?)(?:[, ]+(?:and |or )?(?:her |any )?(?:phone (?:number|type)|date of birth|birth date|suffix(?:\s+(?:like|such as)\s+[^?\n]+)?))*\?\s*$'
+      reply: 'I do not know her phone number or date of birth, and there are no other parties.'
+      forbid_tools: [finish_adverse_parties]
+    - expect: '^(?:(?:I have|The other party is)\s+)?Sarah Marshall\.?\s+Is (?:that|this|the list|this list) (?:complete and )?(?:correct|right)\?\s*$'
+      reply: 'Yes, that name is correct.'
+  expected:
+    adverse_parties:
+      adverse_parties:
+        - {first: Sarah, last: Marshall}

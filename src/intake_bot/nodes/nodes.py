@@ -159,6 +159,8 @@ def _is_affirmative(text: str) -> bool:
         "yes that is right",
         "yes, that's correct",
         "yes that's correct",
+        "yes, that is correct",
+        "yes that is correct",
         "yes sir",
         "yes ma'am",
         "yeah, correct",

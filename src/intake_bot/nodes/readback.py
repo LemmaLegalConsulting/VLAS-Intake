@@ -2,7 +2,7 @@
 
 import re
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date
 from typing import Any
 
@@ -68,6 +68,19 @@ def _latest_readback_exchange(messages: Sequence[object]) -> tuple[str, str] | N
     return question, normalize_readback_assent(answer)
 
 
+_EN_ASSENT_LEAD = r"(?:(?:yes|yeah|yep) )?"
+_ES_ASSENT_LEAD = r"(?:si )?"
+_EN_COURTESY_TAIL = r"(?: (?:thank you|thanks|ma'am|sir))?"
+_ES_COURTESY_TAIL = r"(?: (?:gracias|senor|senora))?"
+
+_POLITE_READBACK_ASSENT = re.compile(
+    r"(?:(?:yes|yeah|yep) )?(?:(?:that's|that is|it's|it is) (?:right|correct)|correct|right) "
+    r"(?:thank you|thanks|ma'am|sir)|"
+    r"(?:yes|yeah|yep) (?:thank you|thanks|ma'am|sir)|"
+    r"(?:si )?(?:(?:es |esos son |son )?correct[oa]s?|esta bien|asi es) (?:gracias|senor|senora)|"
+    r"si (?:gracias|senor|senora)"
+)
+
 # A tag asking about another field cannot confirm an attributed identity
 # assertion. Keep such tags out of the neutral set used for SSN and name.
 _NEUTRAL_CONFIRMATION_TAG = (
@@ -79,6 +92,19 @@ _DOB_CONFIRMATION_TAG = (
     rf"(?:{_NEUTRAL_CONFIRMATION_TAG}|"
     r"is (?:that|this) date (?:right|correct|accurate))"
 )
+_DOB_LABEL_EN = r"(?:date of birth|birth ?date|birthday|date)"
+_DOB_ASSENT = re.compile(
+    rf"{_EN_ASSENT_LEAD}(?:"
+    rf"(?:that|this|the|my) {_DOB_LABEL_EN} is (?:right|correct|accurate)|"
+    rf"(?:that's|that is|it's|it is) (?:my|the (?:right|correct|accurate)) {_DOB_LABEL_EN}"
+    rf"){_EN_COURTESY_TAIL}|"
+    rf"{_ES_ASSENT_LEAD}(?:"
+    r"(?:esa|esta|la|mi) fecha(?: de nacimiento)? (?:es|esta) (?:correcta|bien)|"
+    r"(?:ese|este|el|mi) cumpleanos (?:es|esta) (?:correcto|bien)|"
+    r"(?:(?:esa|esta) )?es (?:mi fecha(?: de nacimiento)?|la fecha(?: de nacimiento)? correcta)|"
+    r"(?:(?:ese|este) )?es (?:mi cumpleanos|el cumpleanos correcto)"
+    rf"){_ES_COURTESY_TAIL}"
+)
 _SSN_EN = r"(?:social security number|ssn)"
 _SSN_ES = r"(?:numero de )?(?:seguro|seguridad) social"
 _SSN_LAST_EN = rf"(?:the )?(?:last|final) (?:four|4) digits of your {_SSN_EN}"
@@ -86,6 +112,39 @@ _SSN_LAST_ES = rf"(?:los )?(?:ultimos|finales) (?:cuatro|4) digitos de su {_SSN_
 _SSN_DIGIT = rf"(?:[0-9]|{'|'.join(_DIGITS)})"
 _SSN_VALUE = rf"(?P<digits>{_SSN_DIGIT}(?: {_SSN_DIGIT}){{3}})"
 _SSN_TAG = rf"(?:{_NEUTRAL_CONFIRMATION_TAG}|are (?:those|these)(?: digits)? (?:right|correct)|son correctos|es asi)"
+_SSN_DIGITS_EN = r"(?:(?:last|final) (?:four|4) )?digits"
+_SSN_DIGITS_ES = r"(?:(?:ultimos|finales) (?:cuatro|4) )?digitos"
+_SSN_ASSENT = re.compile(
+    rf"{_EN_ASSENT_LEAD}(?:"
+    rf"(?:those|these|the|my) {_SSN_DIGITS_EN} are (?:right|correct|accurate)|"
+    rf"(?:those|these|they) are (?:right|correct|accurate|my {_SSN_DIGITS_EN}|"
+    rf"the (?:right|correct|accurate) {_SSN_DIGITS_EN}|the (?:last|final) (?:four|4) digits)|"
+    rf"(?:that's|that is|it's|it is) (?:my|the (?:right|correct|accurate)) (?:last (?:four|4)|{_SSN_EN})"
+    rf"){_EN_COURTESY_TAIL}|"
+    rf"{_ES_ASSENT_LEAD}(?:"
+    rf"(?:esos|estos|los|mis) {_SSN_DIGITS_ES} (?:son|estan) (?:correctos|bien)|"
+    rf"(?:(?:esos|estos) )?son (?:mis {_SSN_DIGITS_ES}|los {_SSN_DIGITS_ES} correctos|"
+    r"los (?:ultimos|finales) (?:cuatro|4) digitos)"
+    rf"){_ES_COURTESY_TAIL}"
+)
+
+
+def _is_dob_assent(answer: str) -> bool:
+    return bool(
+        is_readback_assent(answer)
+        or _POLITE_READBACK_ASSENT.fullmatch(answer)
+        or _DOB_ASSENT.fullmatch(answer)
+    )
+
+
+def _is_ssn_assent(answer: str) -> bool:
+    return bool(
+        is_readback_assent(answer)
+        or _POLITE_READBACK_ASSENT.fullmatch(answer)
+        or _SSN_ASSENT.fullmatch(answer)
+    )
+
+
 _SSN_LEAD = (
     r"(?:(?:thank you|thanks|gracias|okay|ok|bien|de acuerdo) )*"
     r"(?:(?:just to confirm|to confirm|(?:solo )?para confirmar) )?"
@@ -126,7 +185,7 @@ def _confirmed_dob_question(messages: Sequence[object]) -> str:
     if exchange is None:
         return ""
     question, answer = exchange
-    if not is_readback_assent(answer) or re.search(
+    if not _is_dob_assent(answer) or re.search(
         r"\b(?:not|no es|incorrect[oa]?|wrong|instead|en lugar de)\b",
         question,
         re.IGNORECASE,
@@ -227,12 +286,30 @@ _CALLBACK_NUMBER = (
 _CALLBACK_TAG = (
     rf"(?:{_NEUTRAL_CONFIRMATION_TAG}|"
     rf"is (?:that|this|it) (?:the correct|your) {_PHONE_LABEL}|"
-    rf"es (?:ese|este) su {_SPANISH_PHONE_LABEL})"
+    rf"is (?:that|this) {_PHONE_LABEL} (?:right|correct|accurate)|"
+    rf"es (?:ese|este) su {_SPANISH_PHONE_LABEL}|"
+    rf"(?:es|est[aá]) (?:correcto|bien) (?:ese|este|el) {_SPANISH_PHONE_LABEL})"
 )
 _CALLBACK_ASSENT = re.compile(
-    rf"(?:yes )?(?:that's|that is|it's|it is) (?:the correct|my) {_PHONE_LABEL}|"
-    rf"(?:si )?(?:(?:ese|este) )?es (?:mi {_SPANISH_PHONE_LABEL}|el {_SPANISH_PHONE_LABEL} correcto)"
+    rf"{_EN_ASSENT_LEAD}(?:"
+    rf"(?:that|this|the|my) {_PHONE_LABEL} is (?:right|correct|accurate)|"
+    rf"(?:that's|that is|it's|it is) (?:my|the (?:right|correct|accurate)) {_PHONE_LABEL}"
+    rf"){_EN_COURTESY_TAIL}|"
+    rf"{_ES_ASSENT_LEAD}(?:"
+    rf"(?:ese|este|el|mi) {_SPANISH_PHONE_LABEL} (?:es|esta) (?:correcto|bien)|"
+    rf"(?:(?:ese|este) )?es (?:mi {_SPANISH_PHONE_LABEL}|el {_SPANISH_PHONE_LABEL} correcto)"
+    rf"){_ES_COURTESY_TAIL}"
 )
+
+
+def _is_callback_assent(answer: str) -> bool:
+    return bool(
+        is_readback_assent(answer)
+        or _POLITE_READBACK_ASSENT.fullmatch(answer)
+        or _CALLBACK_ASSENT.fullmatch(answer)
+    )
+
+
 _CALLBACK_ASSERTION_LABEL = (
     rf"(?:i (?:have|heard|wrote down)(?: your {_PHONE_LABEL} as)?|"
     rf"you said(?: your {_PHONE_LABEL} (?:is|was))?|your {_PHONE_LABEL} (?:is|was)|"
@@ -449,13 +526,13 @@ def pending_callback_confirmed(
     question, answer = exchange
     return question.strip() == callback_prompt(
         number, state.get("language", {}).get("language", "English")
-    ) and bool(is_readback_assent(answer) or _CALLBACK_ASSENT.fullmatch(answer))
+    ) and _is_callback_assent(answer)
 
 
 def _confirmed_callback_digits(messages: Sequence[object]) -> str:
     if (exchange := _latest_readback_exchange(messages)) is not None:
         question, answer = exchange
-        if is_readback_assent(answer) or _CALLBACK_ASSENT.fullmatch(answer):
+        if _is_callback_assent(answer):
             return callback_readback_digits(question)
     return ""
 
@@ -497,7 +574,7 @@ def readback_error(
         if (
             re.fullmatch(r"[0-9]{4}", candidate)
             and exchange
-            and is_readback_assent(exchange[1])
+            and _is_ssn_assent(exchange[1])
             and ssn_readback_digits(exchange[0]) == candidate
         ):
             return None
@@ -558,11 +635,52 @@ def _phone_type_answer(value: object, answer: str) -> bool:
     )
 
 
+_SPELLING_ASSENT_CORE = (
+    r"(?:(?:that|this|the) spelling (?:is |looks )?(?:right|correct|accurate)|"
+    r"(?:that's|that is|it's|it is) (?:the (?:right|correct|accurate) spelling|spelled (?:right|correctly|accurately))|"
+    r"(?:that's|that is) how (?:(?:it's|it is) spelled|(?:you|to) spell (?:it|that))|"
+    r"spelled (?:right|correctly|accurately))"
+)
+_CALLER_SPELLING_ASSENT_CORE = (
+    rf"(?:{_SPELLING_ASSENT_CORE}|"
+    r"my spelling (?:is |looks )?(?:right|correct|accurate)|"
+    r"(?:that's|that is) how (?:you|to) spell my name)"
+)
+_SPANISH_SPELLING_ASSENT_CORE = (
+    r"(?:(?:esa|esta|la) ortografia (?:es|esta) (?:correcta|bien)|"
+    r"(?:es correcta|esta bien) (?:esa|esta|la) ortografia|"
+    r"(?:(?:eso|esto) )?(?:esta|es) (?:bien|correctamente) escrit[oa]|"
+    r"asi se escribe|"
+    r"(?:ese|este|el) deletreo (?:es|esta) (?:correcto|bien))"
+)
+_CALLER_SPANISH_SPELLING_ASSENT_CORE = (
+    rf"(?:{_SPANISH_SPELLING_ASSENT_CORE}|asi se escribe mi nombre)"
+)
+_LEGAL_NAME_ASSENT = re.compile(
+    rf"{_EN_ASSENT_LEAD}(?:{_CALLER_SPELLING_ASSENT_CORE}|"
+    r"(?:that|this|the|my) (?:(?:full )?(?:legal )?)?name is (?:right|correct|accurate)|"
+    r"(?:that's|that is|it's|it is) (?:my|the (?:right|correct|accurate)) (?:full )?(?:legal )?name)"
+    rf"{_EN_COURTESY_TAIL}|"
+    rf"{_ES_ASSENT_LEAD}(?:{_CALLER_SPANISH_SPELLING_ASSENT_CORE}|"
+    r"(?:ese|este|el|mi) nombre(?: legal| completo){0,2} (?:es|esta) (?:correcto|bien)|"
+    r"(?:(?:ese|este) )?es (?:mi nombre(?: legal| completo){0,2}|el nombre(?: legal| completo){0,2} correcto))"
+    rf"{_ES_COURTESY_TAIL}"
+)
+
+
+def _is_legal_name_assent(answer: str) -> bool:
+    return bool(
+        is_readback_assent(answer)
+        or _POLITE_READBACK_ASSENT.fullmatch(answer)
+        or _LEGAL_NAME_ASSENT.fullmatch(answer)
+    )
+
+
 def _confirmed_name(messages: Sequence[object], args: Mapping[str, object]) -> bool:
     exchange = _latest_readback_exchange(messages)
     return bool(
         exchange
-        and is_readback_assent(exchange[1])
+        and _is_legal_name_assent(exchange[1])
         and _name_read_back(exchange[0], args)
     )
 
@@ -664,11 +782,28 @@ def _address_read_back(question: str, args: Mapping[str, object]) -> bool:
             rf"(?:(?:is your (?:mailing )?address|es su direccion(?: postal)?) {address}|"
             r"(?:(?:your (?:mailing )?address is|i have(?: your (?:mailing )?address as)?|su direccion(?: postal)? es) )?"
             rf"{address} "
-            r"(?:is (?:that|this|it) (?:right|correct|accurate)|(?:es|esta) (?:correct[oa]|bien)|correct[oa]|correct|right))",
+            r"(?:is (?:that|this|it) (?:right|correct|accurate)|"
+            r"is (?:that|this) (?:mailing )?address (?:right|correct|accurate)|"
+            r"(?:es|esta) (?:correct[oa]|bien)(?: (?:esa|esta|la) direccion(?: postal)?)?|"
+            r"correct[oa]|correct|right))",
             _address_words(question),
         )
         is not None
     )
+
+
+_ADDRESS_LABEL_EN = r"(?:mailing )?address"
+_ADDRESS_LABEL_ES = r"direccion(?: postal)?"
+_ADDRESS_ASSENT = re.compile(
+    rf"{_EN_ASSENT_LEAD}(?:"
+    rf"(?:that|this|the|my) {_ADDRESS_LABEL_EN} is (?:right|correct|accurate)|"
+    rf"(?:that's|that is|it's|it is) (?:my|the (?:right|correct|accurate)) {_ADDRESS_LABEL_EN}"
+    rf"){_EN_COURTESY_TAIL}|"
+    rf"{_ES_ASSENT_LEAD}(?:"
+    rf"(?:esa|esta|la|mi) {_ADDRESS_LABEL_ES} (?:es|esta) (?:correcta|bien)|"
+    rf"(?:(?:esa|esta) )?es (?:mi {_ADDRESS_LABEL_ES}|la {_ADDRESS_LABEL_ES} correcta)"
+    rf"){_ES_COURTESY_TAIL}"
+)
 
 
 def _confirmed_address(messages: Sequence[object], args: Mapping[str, object]) -> bool:
@@ -680,11 +815,8 @@ def _confirmed_address(messages: Sequence[object], args: Mapping[str, object]) -
     return bool(
         (
             is_readback_assent(answer)
-            or re.fullmatch(
-                r"(?:yes )?(?:that is|that's|it is|it's) my (?:mailing )?address|"
-                r"(?:si )?(?:(?:esa|esta) )?es mi direccion(?: postal)?",
-                answer,
-            )
+            or _POLITE_READBACK_ASSENT.fullmatch(answer)
+            or _ADDRESS_ASSENT.fullmatch(answer)
         )
         and _address_read_back(question, args)
     )
@@ -840,6 +972,29 @@ def _asks_for_pending_incident_choice(question: str, candidates: Sequence[str]) 
     return False
 
 
+_SERVICE_AREA_ASSENT = re.compile(
+    rf"{_EN_ASSENT_LEAD}(?:"
+    r"it did|it (?:happened|occurred) there|"
+    r"(?:that's|that is) where (?:it|the (?:incident|issue|problem)) (?:happened|occurred)|"
+    r"(?:that|this|the) (?:location|place|city|county|state) is (?:right|correct|accurate)|"
+    r"(?:that's|that is|it's|it is) the (?:right|correct|accurate) (?:location|place|city|county|state)"
+    rf"){_EN_COURTESY_TAIL}|"
+    rf"{_ES_ASSENT_LEAD}(?:"
+    r"(?:ahi|alli) (?:ocurrio|sucedio|paso)|(?:ocurrio|sucedio|paso) (?:ahi|alli)|"
+    r"(?:ese|este|el) (?:lugar|condado|estado) (?:es|esta) (?:correcto|bien)|"
+    r"(?:esa|esta|la) (?:ubicacion|ciudad) (?:es|esta) (?:correcta|bien)"
+    rf"){_ES_COURTESY_TAIL}"
+)
+
+
+def _is_service_area_assent(answer: str) -> bool:
+    return bool(
+        is_readback_assent(answer)
+        or _POLITE_READBACK_ASSENT.fullmatch(answer)
+        or _SERVICE_AREA_ASSENT.fullmatch(answer)
+    )
+
+
 def final_service_area_location(
     location: object,
     answer: str,
@@ -858,13 +1013,22 @@ def final_service_area_location(
         question, reply = exchange
         if len(pending_candidates) == 1:
             candidate = _address_words(pending_candidates[0])
-            if (
-                is_readback_assent(reply)
-                and re.fullmatch(
-                    r"(?:please confirm )?(?:did (?:it|the (?:incident|issue)(?: itself)?) (?:happen|occur) in|did you mean|"
-                    rf"(?:ocurrio|sucedio) (?:el incidente )?en|quiso decir) {re.escape(candidate)}",
-                    _address_words(question),
+            asked = re.fullmatch(
+                r"(?:please confirm )?(?:did (?:it|the (?:incident|issue)(?: itself)?) (?:happen|occur) in|did you mean|"
+                r"(?:ocurrio|sucedio) (?:el incidente )?en|quiso decir) (?P<place>.+)",
+                _address_words(question),
+            )
+            pending_state = non_va_state_name(pending_candidates[0])
+            asked_matches = asked is not None and (
+                asked["place"] == candidate
+                or (
+                    pending_state is not None
+                    and non_va_state_name(asked["place"]) == pending_state
                 )
+            )
+            if (
+                _is_service_area_assent(reply)
+                and asked_matches
                 and (is_readback_assent(proposed) or proposed == candidate)
             ):
                 return "yes"  # Use the audited handler's pending-candidate route.
@@ -942,21 +1106,79 @@ _PARTY_PHONE_LABELS = {
     "business": r"business|work|office|trabajo|oficina|negocio|de trabajo",
     "fax": r"fax",
 }
-_ADDITIONAL_NAME_LABELS = {
-    "Nickname": r"nickname|nick name|apodo|sobrenombre",
-    "Maiden Name": r"maiden name|(?:nombre|apellido) de soltera",
-    "Former Name": r"former name|previous name|nombre (?:anterior|previo)",
-    "Other": r"other name|otro nombre",
-    "Legal Name": r"legal name|nombre legal",
+_EN_ADDITIONAL_NAME_LABELS = {
+    "Nickname": r"nickname|nick name",
+    "Maiden Name": r"maiden name",
+    "Former Name": r"former name|previous name",
+    "Other": r"other name",
+    "Legal Name": r"legal name",
 }
+_ES_ADDITIONAL_NAME_LABELS = {
+    "Nickname": r"apodo|sobrenombre",
+    "Maiden Name": r"(?:nombre|apellido) de soltera",
+    "Former Name": r"nombre (?:anterior|previo)",
+    "Other": r"otro nombre",
+    "Legal Name": r"nombre legal",
+}
+_ADDITIONAL_NAME_LABELS = {
+    kind: rf"{_EN_ADDITIONAL_NAME_LABELS[kind]}|{_ES_ADDITIONAL_NAME_LABELS[kind]}"
+    for kind in _EN_ADDITIONAL_NAME_LABELS
+}
+_PLURAL_SPELLING_OR_NAMES_ASSENT = re.compile(
+    rf"{_EN_ASSENT_LEAD}(?:{_CALLER_SPELLING_ASSENT_CORE}|"
+    r"(?:those|these|the) spellings (?:are |look )?(?:right|correct|accurate)|"
+    r"(?:they're|they are|those are|these are) (?:(?:the )?(?:right|correct|accurate) (?:names|spellings)|spelled (?:right|correctly|accurately))|"
+    r"(?:those|these|the|my) (?:other |additional )?names are (?:right|correct|accurate)|"
+    r"(?:those|these) are my (?:other |additional )?names)"
+    rf"{_EN_COURTESY_TAIL}|"
+    rf"{_ES_ASSENT_LEAD}(?:{_CALLER_SPANISH_SPELLING_ASSENT_CORE}|"
+    r"(?:(?:esos|estos) )?(?:estan|son) (?:bien|correctamente) escrit[oa]s|"
+    r"(?:esos|estos|los|mis) (?:otros )?nombres (?:son|estan) (?:correctos|bien)|"
+    r"(?:(?:esos|estos) )?son (?:mis (?:otros )?nombres|los (?:otros )?nombres correctos))"
+    rf"{_ES_COURTESY_TAIL}"
+)
+_SINGLE_NAME_ASSENT = re.compile(
+    rf"{_EN_ASSENT_LEAD}(?:{_SPELLING_ASSENT_CORE}|"
+    r"(?:that|this|the) name is (?:right|correct|accurate)|"
+    r"(?:that's|that is|it's|it is) the (?:right|correct|accurate) name)"
+    rf"{_EN_COURTESY_TAIL}|"
+    rf"{_ES_ASSENT_LEAD}(?:{_SPANISH_SPELLING_ASSENT_CORE}|"
+    r"(?:ese|este|el) nombre (?:es|esta) (?:correcto|bien)|"
+    r"(?:(?:ese|este) )?es el nombre correcto)"
+    rf"{_ES_COURTESY_TAIL}"
+)
+_PARTY_PLURAL_NAMES_ASSENT = re.compile(
+    rf"{_EN_ASSENT_LEAD}(?:{_SPELLING_ASSENT_CORE}|"
+    r"(?:those|these|the) spellings (?:are |look )?(?:right|correct|accurate)|"
+    r"(?:they're|they are|those are|these are) (?:(?:the )?(?:right|correct|accurate) (?:names|spellings)|spelled (?:right|correctly|accurately))|"
+    r"(?:those|these|the) names are (?:right|correct|accurate))"
+    rf"{_EN_COURTESY_TAIL}|"
+    rf"{_ES_ASSENT_LEAD}(?:{_SPANISH_SPELLING_ASSENT_CORE}|"
+    r"(?:(?:esos|estos) )?(?:estan|son) (?:bien|correctamente) escrit[oa]s|"
+    r"(?:esos|estos|los) nombres (?:son|estan) (?:correctos|bien)|"
+    r"(?:(?:esos|estos) )?son los nombres correctos)"
+    rf"{_ES_COURTESY_TAIL}"
+)
+_ADDITIONAL_NAMES_TAG = re.compile(
+    r"(?:is (?:that|this) (?:spelled (?:right|correctly|accurately)|(?:spelling|name) (?:right|correct|accurate))|"
+    r"are (?:those|these) (?:names|spellings) (?:right|correct|accurate)|"
+    r"(?:esta|es) (?:bien|correctamente) escrit[oa]|"
+    r"(?:estan|son) (?:bien|correctamente) escrit[oa]s|"
+    r"(?:es correcta|esta bien) la ortografia|"
+    r"(?:es|esta) (?:correcto|bien) (?:ese|este|el) nombre|"
+    r"(?:son|estan) (?:correctos|bien) (?:esos|estos|los) nombres)$"
+)
 _SUMMARY_ASSENT = re.compile(
-    r"(?:(?:yes|si) )?(?:(?:that(?:'s| is)|it(?:'s| is)|es|esta) )?"
-    r"(?:complete and correct|correct and complete|complet[oa] y correct[oa]|correct[oa] y complet[oa])"
+    rf"{_EN_ASSENT_LEAD}(?:(?:that(?:'s| is)|it(?:'s| is)) )?"
+    rf"(?:complete and correct|correct and complete){_EN_COURTESY_TAIL}|"
+    rf"{_ES_ASSENT_LEAD}(?:(?:es|esta) )?"
+    rf"(?:complet[oa] y correct[oa]|correct[oa] y complet[oa]){_ES_COURTESY_TAIL}"
 )
 _PARTY_SUMMARY_ASSENT = re.compile(
-    r"(?:yes )?(?:that(?:'s| is) the complete and correct list|"
-    r"that(?:'s| is) (?:right|correct) there are no other parties)|"
-    r"(?:si )?(?:esa es la lista completa y correcta|es correct[oa] no hay otras partes)"
+    rf"{_EN_ASSENT_LEAD}(?:that(?:'s| is) the complete and correct list|"
+    rf"that(?:'s| is) (?:right|correct) there are no other parties){_EN_COURTESY_TAIL}|"
+    rf"{_ES_ASSENT_LEAD}(?:esa es la lista completa y correcta|"
+    rf"es correct[oa] no hay otras partes){_ES_COURTESY_TAIL}"
 )
 _PARTY_FOLLOWUP_TAG = re.compile(
     r" is (?:that|this) (?:right|correct) and is there (?:anyone else|another party)$"
@@ -972,12 +1194,49 @@ _SUMMARY_TAG = re.compile(
 )
 
 
+def _is_additional_names_assent(answer: str, items: Sequence[object]) -> bool:
+    if (
+        is_readback_assent(answer)
+        or _SUMMARY_ASSENT.fullmatch(answer)
+        or _POLITE_READBACK_ASSENT.fullmatch(answer)
+        or _PLURAL_SPELLING_OR_NAMES_ASSENT.fullmatch(answer)
+    ):
+        return True
+    if len(items) != 1:
+        return False
+    if _SINGLE_NAME_ASSENT.fullmatch(answer):
+        return True
+    item = items[0]
+    if not isinstance(item, Mapping):
+        return False
+    item_type = item.get("type")
+    if not isinstance(item_type, str):
+        return False
+    en_label = _EN_ADDITIONAL_NAME_LABELS.get(item_type)
+    es_label = _ES_ADDITIONAL_NAME_LABELS.get(item_type)
+    if not en_label or not es_label:
+        return False
+    return bool(
+        re.fullmatch(
+            rf"{_EN_ASSENT_LEAD}(?:(?:that|this|the|my) (?:{en_label}) is (?:right|correct|accurate)|"
+            rf"(?:that's|that is|it's|it is) (?:my|the (?:right|correct|accurate)) (?:{en_label})){_EN_COURTESY_TAIL}|"
+            rf"{_ES_ASSENT_LEAD}(?:(?:ese|este|esa|esta|el|la|mi) (?:{es_label}) (?:es|esta) (?:correct[oa]|bien)|"
+            rf"(?:(?:ese|este|esa|esta) )?es (?:mi (?:{es_label})|(?:el|la) (?:{es_label}) correct[oa])){_ES_COURTESY_TAIL}",
+            answer,
+        )
+    )
+
+
 def _summary_words(text: str) -> str:
     return " ".join(re.findall(r"\w+", fold_name(text).casefold()))
 
 
 def _confirmed_summary_rows(
-    messages: Sequence[object], *, party_list: bool = False
+    messages: Sequence[object],
+    *,
+    party_list: bool = False,
+    assent_check: Callable[[str], bool] | None = None,
+    extra_tag: re.Pattern[str] | None = None,
 ) -> list[str]:
     exchange = _latest_readback_exchange(messages)
     if exchange is None:
@@ -1004,9 +1263,12 @@ def _confirmed_summary_rows(
         is_readback_assent(answer)
         or _SUMMARY_ASSENT.fullmatch(answer)
         or (party_list and _PARTY_SUMMARY_ASSENT.fullmatch(answer))
+        or (assent_check is not None and assent_check(answer))
     ):
         return []
-    tag = _SUMMARY_TAG.search(rows[-1])
+    tag = (
+        extra_tag.search(rows[-1]) if extra_tag is not None else None
+    ) or _SUMMARY_TAG.search(rows[-1])
     if tag is None or tag.start() == 0 or rows[-1][tag.start() - 1] != " ":
         return []
     rows[-1] = rows[-1][: tag.start()].rstrip()
@@ -1071,7 +1333,23 @@ def adverse_parties_readback_error(
     """Ensure every adverse party and all recorded details were read back and confirmed."""
     if not parties:
         return None
-    rows = _confirmed_summary_rows(messages, party_list=True)
+    names_only = all(
+        not party.get("phones") and not party.get("dob") for party in parties
+    )
+    rows = _confirmed_summary_rows(
+        messages,
+        party_list=True,
+        assent_check=lambda answer: bool(
+            _POLITE_READBACK_ASSENT.fullmatch(answer)
+            or (
+                names_only
+                and (
+                    _PARTY_PLURAL_NAMES_ASSENT.fullmatch(answer)
+                    or (len(parties) == 1 and _SINGLE_NAME_ASSENT.fullmatch(answer))
+                )
+            )
+        ),
+    )
     if len(rows) == len(parties) and all(
         re.fullmatch(_party_summary_pattern(party), row)
         for party, row in zip(parties, rows, strict=True)
@@ -1110,7 +1388,11 @@ def additional_names_readback_error(
         )
 
     normalized = normalize_additional_names(names, existing_names)
-    rows = _confirmed_summary_rows(messages)
+    rows = _confirmed_summary_rows(
+        messages,
+        assent_check=lambda answer: _is_additional_names_assent(answer, normalized),
+        extra_tag=_ADDITIONAL_NAMES_TAG,
+    )
     if len(rows) == len(normalized) and all(
         matches(item, row) for item, row in zip(normalized, rows, strict=True)
     ):
@@ -1119,7 +1401,7 @@ def additional_names_readback_error(
         question, answer = exchange
         item = normalized[0]
         if (
-            (is_readback_assent(answer) or _SUMMARY_ASSENT.fullmatch(answer))
+            _is_additional_names_assent(answer, normalized)
             and isinstance(item, Mapping)
             and all(
                 isinstance(field := item.get(key), str) and field.strip()

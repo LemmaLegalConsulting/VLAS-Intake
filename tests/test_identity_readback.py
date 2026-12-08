@@ -1681,3 +1681,700 @@ def test_record_name_readback_error_directs_to_propose_legal_name():
     )
     assert error is not None
     assert "propose_legal_name" in error
+
+
+@pytest.mark.parametrize(
+    ("question", "reply", "accepted"),
+    [
+        (
+            "Your legal name is Celeste, C E L E S T E. Caroline, C A R O L I N E. Campbell, C A M P B E L L. Is that spelling correct?",
+            "Yes, that spelling is correct.",
+            True,
+        ),
+        (
+            "Your legal name is Celeste, C E L E S T E. Caroline, C A R O L I N E. Campbell, C A M P B E L L. Is that spelling correct?",
+            "That spelling is correct.",
+            True,
+        ),
+        (
+            "Your legal name is Celeste, C E L E S T E. Caroline, C A R O L I N E. Campbell, C A M P B E L L. Is that spelling correct?",
+            "Yeah, the spelling is right.",
+            True,
+        ),
+        (
+            "Your legal name is Celeste, C E L E S T E. Caroline, C A R O L I N E. Campbell, C A M P B E L L. Is that spelling correct?",
+            "Yes, that's spelled correctly.",
+            True,
+        ),
+        (
+            "Your legal name is Celeste, C E L E S T E. Caroline, C A R O L I N E. Campbell, C A M P B E L L. Is that spelling correct?",
+            "Yes, that's how you spell my name.",
+            True,
+        ),
+        (
+            "Your legal name is Celeste, C E L E S T E. Caroline, C A R O L I N E. Campbell, C A M P B E L L. Is that spelling correct?",
+            "Yes, that's my legal name.",
+            True,
+        ),
+        (
+            "Your legal name is Celeste, C E L E S T E. Caroline, C A R O L I N E. Campbell, C A M P B E L L. Is that spelling correct?",
+            "Yes, that name is correct.",
+            True,
+        ),
+        (
+            "Your legal name is Celeste, C E L E S T E. Caroline, C A R O L I N E. Campbell, C A M P B E L L. Is that spelling correct?",
+            "Yes, that spelling is correct, thank you.",
+            True,
+        ),
+        (
+            "Your legal name is Celeste, C E L E S T E. Caroline, C A R O L I N E. Campbell, C A M P B E L L. Is that spelling correct?",
+            "Yes, ma'am.",
+            True,
+        ),
+        (
+            "Your legal name is Celeste, C E L E S T E. Caroline, C A R O L I N E. Campbell, C A M P B E L L. Is that spelling correct?",
+            "Yes, that spelling is correct. Please hang up.",
+            True,
+        ),
+        (
+            "Su nombre legal es Celeste, C E L E S T E. Caroline, C A R O L I N E. Campbell, C A M P B E L L. ¿Es correcto?",
+            "Sí, la ortografía es correcta.",
+            True,
+        ),
+        (
+            "Su nombre legal es Celeste, C E L E S T E. Caroline, C A R O L I N E. Campbell, C A M P B E L L. ¿Es correcto?",
+            "Sí, está bien escrito.",
+            True,
+        ),
+        (
+            "Su nombre legal es Celeste, C E L E S T E. Caroline, C A R O L I N E. Campbell, C A M P B E L L. ¿Es correcto?",
+            "Sí, ese es mi nombre legal.",
+            True,
+        ),
+        (
+            "Su nombre legal es Celeste, C E L E S T E. Caroline, C A R O L I N E. Campbell, C A M P B E L L. ¿Es correcto?",
+            "Sí, así se escribe mi nombre.",
+            True,
+        ),
+        (
+            "Su nombre legal es Celeste, C E L E S T E. Caroline, C A R O L I N E. Campbell, C A M P B E L L. ¿Es correcto?",
+            "Sí, gracias.",
+            True,
+        ),
+        (
+            "Su nombre legal es Celeste, C E L E S T E. Caroline, C A R O L I N E. Campbell, C A M P B E L L. ¿Es correcto?",
+            "Sí, la ortografía es correcta. Cuelgue, por favor.",
+            True,
+        ),
+        (
+            "Your legal name is Celeste, C E L E S T E. Caroline, C A R O L I N E. Campbell, C A M P B E L L. Is that spelling correct?",
+            "Okay.",
+            False,
+        ),
+        (
+            "Your legal name is Celeste, C E L E S T E. Caroline, C A R O L I N E. Campbell, C A M P B E L L. Is that spelling correct?",
+            "Okay, thank you.",
+            False,
+        ),
+        (
+            "Su nombre legal es Celeste, C E L E S T E. Caroline, C A R O L I N E. Campbell, C A M P B E L L. ¿Es correcto?",
+            "Bien, gracias.",
+            False,
+        ),
+        (
+            "Your legal name is Celeste, C E L E S T E. Caroline, C A R O L I N E. Campbell, C A M P B E L L. Is that spelling correct?",
+            "Celeste Caroline Campbell.",
+            False,
+        ),
+        (
+            "Your legal name is Celeste, C E L E S T E. Caroline, C A R O L I N E. Campbell, C A M P B E L L. Is that spelling correct?",
+            "Yes, that's my nickname.",
+            False,
+        ),
+        (
+            "Your legal name is Celeste, C E L E S T E. Caroline, C A R O L I N E. Campbell, C A M P B E L L. Is that spelling correct?",
+            "Yes, that spelling is correct, except Campbell has one L.",
+            False,
+        ),
+        (
+            "Your legal name is Celeste, C E L E S T E. Caroline, C A R O L I N E. Campbell, C A M P B E L L. Is that spelling correct?",
+            "No, that spelling is not correct.",
+            False,
+        ),
+        (
+            "I'm sorry, I need to confirm the spelling one more time. Is the spelling Celeste, Caroline, Campbell correct?",
+            "Yes, that spelling is correct.",
+            False,
+        ),
+    ],
+)
+def test_legal_name_readback_accepts_natural_spelling_and_name_assent(
+    question, reply, accepted
+):
+    error = readback_error(
+        "record_name",
+        {"first": "Celeste", "middle": "Caroline", "last": "Campbell", "suffix": ""},
+        [
+            {"role": "assistant", "content": question},
+            {"role": "user", "content": reply},
+        ],
+    )
+    assert (error is None) is accepted
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "question"),
+    [
+        (
+            "record_phone_number",
+            {"phone_number": "+14345550148"},
+            "Your callback number is 4 3 4 5 5 5 0 1 4 8. Is that correct?",
+        ),
+        (
+            "record_date_of_birth",
+            {"date_of_birth": "1986-04-09"},
+            "April 9, 1986. Is that date correct?",
+        ),
+        (
+            "record_ssn_last_4",
+            {"ssn_last_4": "0042"},
+            "Your SSN ends in zero zero four two. Are those digits correct?",
+        ),
+        (
+            "record_address",
+            {
+                "street": "123 Test Lane",
+                "city": "Farmville",
+                "state": "VA",
+                "zip": "23901",
+                "county": "Prince Edward",
+            },
+            "Your mailing address is 123 Test Lane, Farmville, VA 23901, Prince Edward County. Is that right?",
+        ),
+    ],
+)
+def test_spelling_assent_cannot_verify_non_name_identity_fields(tool, args, question):
+    reply = "Yes, that spelling is correct."
+    messages = [
+        {"role": "assistant", "content": question},
+        {"role": "user", "content": reply},
+    ]
+    state = (
+        {"_pending_callback": "+14345550148"} if tool == "record_phone_number" else {}
+    )
+    assert final_answer_error(tool, args, messages, reply, state) is not None
+
+
+@pytest.mark.parametrize(
+    ("names", "question", "reply", "expected_accepted"),
+    [
+        (
+            [{"first": "Jack", "last": "", "type": "Nickname"}],
+            "Your nickname is Jack Adamson. Is that spelling correct?",
+            "Yes, that spelling is correct.",
+            True,
+        ),
+        (
+            [{"first": "Jack", "last": "", "type": "Nickname"}],
+            "Your nickname is Jack Adamson. Is that correct?",
+            "Yes, that's my nickname.",
+            True,
+        ),
+        (
+            [{"first": "Jack", "last": "", "type": "Nickname"}],
+            "Just to confirm, is your nickname Jack Adamson?",
+            "Yes, that's my nickname.",
+            True,
+        ),
+        (
+            [{"first": "Jack", "last": "", "type": "Nickname"}],
+            "Just to confirm, is your nickname Jack Adamson?",
+            "Yes, that spelling is correct.",
+            True,
+        ),
+        (
+            [{"first": "Jack", "last": "", "type": "Nickname"}],
+            "Your nickname is Jack Adamson. Is that correct?",
+            "Yes, that's my maiden name.",
+            False,
+        ),
+        (
+            [{"first": "Jack", "last": "", "type": "Nickname"}],
+            "Su apodo es Jack Adamson. ¿Está bien escrito?",
+            "Sí, ese es mi apodo.",
+            True,
+        ),
+        (
+            [{"first": "Morgan", "last": "Reed", "type": "Maiden Name"}],
+            "Su apellido de soltera es Morgan Reed. ¿Es correcto?",
+            "Sí, la ortografía es correcta.",
+            True,
+        ),
+        (
+            [
+                {"first": "Jack", "last": "Adamson", "type": "Nickname"},
+                {"first": "Morgan", "last": "Reed", "type": "Maiden Name"},
+            ],
+            "Your nickname is Jack Adamson; your maiden name is Morgan Reed. Are those names correct?",
+            "Yes, those names are correct.",
+            True,
+        ),
+        (
+            [
+                {"first": "Jack", "last": "Adamson", "type": "Nickname"},
+                {"first": "Morgan", "last": "Reed", "type": "Maiden Name"},
+            ],
+            "Your nickname is Jack Adamson; your maiden name is Morgan Reed. Is that correct?",
+            "Yes, those spellings are correct.",
+            True,
+        ),
+        (
+            [
+                {"first": "Jack", "last": "Adamson", "type": "Nickname"},
+                {"first": "Morgan", "last": "Reed", "type": "Maiden Name"},
+            ],
+            "Su apodo es Jack Adamson; su apellido de soltera es Morgan Reed. ¿Son correctos esos nombres?",
+            "Sí, esos nombres son correctos.",
+            True,
+        ),
+        (
+            [
+                {"first": "Jack", "last": "Adamson", "type": "Nickname"},
+                {"first": "Morgan", "last": "Reed", "type": "Maiden Name"},
+            ],
+            "Your nickname is Jack Adamson; your maiden name is Morgan Reed. Is that correct?",
+            "Yes, that's my nickname.",
+            False,
+        ),
+        (
+            [
+                {"first": "Jack", "last": "Adamson", "type": "Nickname"},
+                {"first": "Morgan", "last": "Reed", "type": "Maiden Name"},
+            ],
+            "Your nickname is Jack Adamson; your maiden name is Morgan Reed. Is that correct?",
+            "Yes, that name is correct.",
+            False,
+        ),
+    ],
+)
+def test_additional_names_readback_accepts_scoped_name_and_spelling_assent(
+    names, question, reply, expected_accepted
+):
+    from intake_bot.nodes.readback import additional_names_readback_error
+
+    existing = [
+        {"first": "Jon", "middle": "Patrick", "last": "Adamson", "type": "Legal Name"}
+    ]
+    messages = [
+        {"role": "assistant", "content": question},
+        {"role": "user", "content": reply},
+    ]
+    error = additional_names_readback_error(names, existing, messages)
+    assert (error is None) is expected_accepted
+
+
+@pytest.mark.parametrize(
+    ("parties", "question", "reply", "expected_accepted"),
+    [
+        (
+            [{"first": "Sarah", "last": "Marshall"}],
+            "I have Sarah Marshall. Is the list complete and correct?",
+            "Yes, that spelling is correct.",
+            True,
+        ),
+        (
+            [{"first": "Sarah", "last": "Marshall"}],
+            "I have Sarah Marshall. Is the list complete and correct?",
+            "Yes, that name is correct.",
+            True,
+        ),
+        (
+            [{"first": "Sarah", "last": "Marshall"}],
+            "I have Sarah Marshall. Is the list complete and correct?",
+            "Yes, that's my legal name.",
+            False,
+        ),
+        (
+            [{"first": "Sarah", "last": "Marshall"}],
+            "I have Sarah Marshall. Is the list complete and correct?",
+            "Yes, that's how you spell my name.",
+            False,
+        ),
+        (
+            [
+                {"first": "Sarah", "last": "Marshall"},
+                {"first": "Sam", "last": "Wilson"},
+            ],
+            "I have Sarah Marshall; Sam Wilson. Is the list complete and correct?",
+            "Yes, those names are correct.",
+            True,
+        ),
+        (
+            [
+                {"first": "Sarah", "last": "Marshall"},
+                {"first": "Sam", "last": "Wilson"},
+            ],
+            "I have Sarah Marshall; Sam Wilson. Is the list complete and correct?",
+            "Yes, that name is correct.",
+            False,
+        ),
+        (
+            [
+                {
+                    "first": "Sarah",
+                    "last": "Marshall",
+                    "phones": [{"number": "+15096305855", "type": "mobile"}],
+                }
+            ],
+            "I have Sarah Marshall, mobile 5 0 9 6 3 0 5 8 5 5. Is the list complete and correct?",
+            "Yes, that spelling is correct.",
+            False,
+        ),
+        (
+            [
+                {
+                    "first": "Sarah",
+                    "last": "Marshall",
+                    "phones": [{"number": "+15096305855", "type": "mobile"}],
+                }
+            ],
+            "I have Sarah Marshall, mobile 5 0 9 6 3 0 5 8 5 5. Is the list complete and correct?",
+            "Yes, that's correct, thank you.",
+            True,
+        ),
+        (
+            [{"first": "Sarah", "last": "Marshall"}],
+            "The other party is Sarah Marshall. Is that correct, and is there anyone else?",
+            "Yes, that spelling is correct.",
+            False,
+        ),
+    ],
+)
+def test_adverse_parties_readback_scopes_name_assent_to_names_only(
+    parties, question, reply, expected_accepted
+):
+    from intake_bot.nodes.readback import adverse_parties_readback_error
+
+    messages = [
+        {"role": "assistant", "content": question},
+        {"role": "user", "content": reply},
+    ]
+    error = adverse_parties_readback_error(parties, messages)
+    assert (error is None) is expected_accepted
+
+
+@pytest.mark.parametrize(
+    ("question", "reply", "accepted"),
+    [
+        ("April 9, 1986. Is that date correct?", "Yes, that date is correct.", True),
+        ("April 9, 1986. Is that correct?", "Yes, that's my date of birth.", True),
+        ("April 9, 1986. Is that correct?", "Yes, my birthday is right.", True),
+        (
+            "April 9, 1986. Is that correct?",
+            "Yes, that date is correct, thank you.",
+            True,
+        ),
+        ("April 9, 1986. Is that correct?", "Yes, ma'am.", True),
+        (
+            "April 9, 1986. Is that date correct?",
+            "Yes, that date is correct. Please hang up.",
+            True,
+        ),
+        (
+            "El nueve de abril de mil novecientos ochenta y seis. ¿Es correcto?",
+            "Sí, esa fecha es correcta.",
+            True,
+        ),
+        (
+            "El nueve de abril de mil novecientos ochenta y seis. ¿Es correcto?",
+            "Sí, esa es mi fecha de nacimiento.",
+            True,
+        ),
+        (
+            "El nueve de abril de mil novecientos ochenta y seis. ¿Es correcto?",
+            "Sí, ese es mi cumpleaños.",
+            True,
+        ),
+        (
+            "April 9, 1986. Is that date correct?",
+            "Yes, those digits are correct.",
+            False,
+        ),
+        (
+            "April 9, 1986. Is that date correct?",
+            "Yes, that address is correct.",
+            False,
+        ),
+        ("April 9, 1986. Is that date correct?", "Okay.", False),
+    ],
+)
+def test_dob_readback_accepts_scoped_date_assent(question, reply, accepted):
+    messages = [
+        {"role": "assistant", "content": question},
+        {"role": "user", "content": reply},
+    ]
+    assert (
+        readback_error(
+            "record_date_of_birth", {"date_of_birth": "1986-04-09"}, messages
+        )
+        is None
+    ) is accepted
+
+
+@pytest.mark.parametrize(
+    ("question", "reply", "accepted"),
+    [
+        (
+            "The last four digits of your Social Security number are zero four zero nine. Are those digits correct?",
+            "Yes, those digits are correct.",
+            True,
+        ),
+        (
+            "Your SSN ends in zero four zero nine. Are those digits correct?",
+            "Yes, those are right.",
+            True,
+        ),
+        (
+            "Your SSN ends in zero four zero nine. Is that correct?",
+            "Yes, those are my last four digits.",
+            True,
+        ),
+        (
+            "Your SSN ends in zero four zero nine. Is that correct?",
+            "Yes, that's my SSN.",
+            True,
+        ),
+        (
+            "Your SSN ends in zero four zero nine. Are those digits correct?",
+            "Yes, those digits are correct, thank you.",
+            True,
+        ),
+        (
+            "Your SSN ends in zero four zero nine. Are those digits correct?",
+            "Yes, those digits are correct. Please hang up.",
+            True,
+        ),
+        (
+            "Los últimos cuatro dígitos de su número de Seguro Social son cero cuatro cero nueve. ¿Son correctos?",
+            "Sí, esos dígitos son correctos.",
+            True,
+        ),
+        (
+            "Los últimos cuatro dígitos de su número de Seguro Social son cero cuatro cero nueve. ¿Son correctos?",
+            "Sí, esos son mis últimos cuatro dígitos.",
+            True,
+        ),
+        (
+            "Your SSN ends in zero four zero nine. Are those digits correct?",
+            "Yes, that date is correct.",
+            False,
+        ),
+        (
+            "Your SSN ends in zero four zero nine. Are those digits correct?",
+            "Yes, that's my number.",
+            False,
+        ),
+        (
+            "Your SSN ends in zero four zero nine. Are those digits correct?",
+            "Okay.",
+            False,
+        ),
+    ],
+)
+def test_ssn_readback_accepts_scoped_digits_assent(question, reply, accepted):
+    messages = [
+        {"role": "assistant", "content": question},
+        {"role": "user", "content": reply},
+    ]
+    assert (
+        readback_error("record_ssn_last_4", {"ssn_last_4": "0409"}, messages) is None
+    ) is accepted
+
+
+@pytest.mark.parametrize(
+    ("question", "reply", "language", "accepted"),
+    [
+        (
+            "Your callback number is 4 3 4 5 5 5 0 1 4 8. Is that correct?",
+            "Yes, that number is correct.",
+            "English",
+            True,
+        ),
+        (
+            "Your callback number is 4 3 4 5 5 5 0 1 4 8. Is that correct?",
+            "Yeah, that callback number is right.",
+            "English",
+            True,
+        ),
+        (
+            "Your callback number is 4 3 4 5 5 5 0 1 4 8. Is that correct?",
+            "Yes, that's my phone number, thank you.",
+            "English",
+            True,
+        ),
+        (
+            "Your callback number is 4 3 4 5 5 5 0 1 4 8. Is that correct?",
+            "Yes, that number is correct. Please hang up.",
+            "English",
+            True,
+        ),
+        (
+            "Su número de teléfono es 4 3 4 5 5 5 0 1 4 8. ¿Es correcto?",
+            "Sí, ese número es correcto.",
+            "Spanish",
+            True,
+        ),
+        (
+            "Su número de teléfono es 4 3 4 5 5 5 0 1 4 8. ¿Es correcto?",
+            "Sí, mi número de teléfono está bien.",
+            "Spanish",
+            True,
+        ),
+        (
+            "Your callback number is 4 3 4 5 5 5 0 1 4 8. Is that correct?",
+            "Yes, that date is correct.",
+            "English",
+            False,
+        ),
+        (
+            "Your callback number is 4 3 4 5 5 5 0 1 4 8. Is that correct?",
+            "Yes, those digits are correct.",
+            "English",
+            False,
+        ),
+        (
+            "Your callback number is 4 3 4 5 5 5 0 1 4 8. Is that correct?",
+            "Okay.",
+            "English",
+            False,
+        ),
+    ],
+)
+def test_callback_readback_accepts_scoped_phone_assent(
+    question, reply, language, accepted
+):
+    from intake_bot.nodes.readback import pending_callback_confirmed
+
+    messages = [
+        {"role": "assistant", "content": question},
+        {"role": "user", "content": reply},
+    ]
+    state = {
+        "_pending_callback": "+14345550148",
+        "language": {"language": language},
+    }
+    assert pending_callback_confirmed(messages, state) is accepted
+    assert (
+        readback_error(
+            "record_phone_number", {"phone_number": "+14345550148"}, messages
+        )
+        is None
+    ) is accepted
+
+
+@pytest.mark.parametrize(
+    ("question", "reply", "accepted"),
+    [
+        (
+            "Your mailing address is 123 Test Lane, Farmville, VA 23901, Prince Edward County. Is that mailing address correct?",
+            "Yes, that address is correct.",
+            True,
+        ),
+        (
+            "Your mailing address is 123 Test Lane, Farmville, VA 23901, Prince Edward County. Is that right?",
+            "Yes, that mailing address is right.",
+            True,
+        ),
+        (
+            "Your mailing address is 123 Test Lane, Farmville, VA 23901, Prince Edward County. Is that right?",
+            "Yes, that's the correct address, thank you.",
+            True,
+        ),
+        (
+            "Your mailing address is 123 Test Lane, Farmville, VA 23901, Prince Edward County. Is that right?",
+            "Yes, that address is correct. Please hang up.",
+            True,
+        ),
+        (
+            "Su dirección postal es 123 Test Lane, Farmville, VA 23901, condado de Prince Edward. ¿Es correcta esa dirección postal?",
+            "Sí, esa dirección es correcta.",
+            True,
+        ),
+        (
+            "Su dirección postal es 123 Test Lane, Farmville, VA 23901, condado de Prince Edward. ¿Es correcto?",
+            "Sí, esa dirección postal está bien.",
+            True,
+        ),
+        (
+            "Your mailing address is 123 Test Lane, Farmville, VA 23901, Prince Edward County. Is that right?",
+            "Yes, that date is correct.",
+            False,
+        ),
+        (
+            "Your mailing address is 123 Test Lane, Farmville, VA 23901, Prince Edward County. Is that right?",
+            "Yes, those digits are correct.",
+            False,
+        ),
+        (
+            "Your mailing address is 123 Test Lane, Farmville, VA 23901, Prince Edward County. Is that right?",
+            "Okay.",
+            False,
+        ),
+    ],
+)
+def test_address_readback_accepts_scoped_address_assent(question, reply, accepted):
+    args = {
+        "street": "123 Test Lane",
+        "city": "Farmville",
+        "state": "VA",
+        "zip": "23901",
+        "county": "Prince Edward",
+    }
+    messages = [
+        {"role": "assistant", "content": question},
+        {"role": "user", "content": reply},
+    ]
+    assert (
+        final_answer_error("record_address", args, messages, reply, {}) is None
+    ) is accepted
+
+
+@pytest.mark.parametrize(
+    ("question", "reply", "expected"),
+    [
+        ("Did the incident happen in North Carolina?", "Yes, it did.", "yes"),
+        (
+            "Did the incident happen in North Carolina?",
+            "Yes, that's where it happened.",
+            "yes",
+        ),
+        (
+            "Did the incident happen in North Carolina?",
+            "Yes, that location is correct.",
+            "yes",
+        ),
+        ("¿Ocurrió el incidente en Carolina del Norte?", "Sí, ahí ocurrió.", "yes"),
+        (
+            "¿Ocurrió el incidente en Carolina del Norte?",
+            "Sí, ese lugar es correcto.",
+            "yes",
+        ),
+        (
+            "Did the incident happen in North Carolina?",
+            "Yes, that spelling is correct.",
+            None,
+        ),
+        ("Did the incident happen in North Carolina?", "Okay.", None),
+    ],
+)
+def test_final_service_area_accepts_scoped_location_assent(question, reply, expected):
+    messages = [
+        {"role": "assistant", "content": question},
+        {"role": "user", "content": reply},
+    ]
+    assert (
+        final_service_area_location(
+            "North Carolina", reply, messages, ("North Carolina",)
+        )
+        == expected
+    )
