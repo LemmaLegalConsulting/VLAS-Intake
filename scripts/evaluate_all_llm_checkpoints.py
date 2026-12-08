@@ -15,6 +15,7 @@ import os
 import re
 import sys
 import time
+from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any, cast
 
@@ -25,16 +26,21 @@ sys.path.insert(0, str(ROOT / "client" / "python"))
 sys.path.insert(0, str(ROOT / "src"))
 
 from scenarios import load_scripts
-from text_client import FixtureCaller, _build_text_bot_llm
+from text_client import FixtureCaller, RecordingSMS, _build_text_bot_llm
 
-from intake_bot.bot import AllLLMService
+from intake_bot.bot import AllLLMService, open_case_classifier
 from intake_bot.caller_stop import CALLER_ENDED_NODE, CALLER_ENDED_REASON
 from intake_bot.nodes import nodes
+from intake_bot.nodes.nodes import NodeDependencies
+from intake_bot.nodes.validator import IntakeValidator
 from intake_bot.people import PeopleRegistry
+from intake_bot.services.dialpad import SMS
 from intake_bot.testing.text_pipeline import TextSession
 
 
 def checkpoint_state(fixture: dict[str, Any]) -> dict[str, Any]:
+    if fixture.get("full_call"):
+        return {}
     registry = PeopleRegistry()
     registry.register_caller(first="Avery", last="Example")
     if fixture.get("excluded"):
@@ -323,15 +329,22 @@ def check_turn_boundary(
         answers = (
             step.get("expected_after", {}) if step.get("caller_ended_after") else {}
         )
+        before_public = {
+            k: v for k, v in before.items() if not k.startswith("_pending_")
+        }
+        after_public = {k: v for k, v in after.items() if not k.startswith("_pending_")}
         if (
-            isinstance(before.get("phone"), str)
+            isinstance(before_public.get("phone"), str)
             and isinstance(answers.get("phone"), dict)
-            and isinstance(after.get("phone"), dict)
+            and isinstance(after_public.get("phone"), dict)
         ):
             # TextSession seeds the inbound number as a scalar; recording the
             # phone type wraps that same number in a PhoneNumberResult.
-            before = {**before, "phone": {"phone_number": before["phone"]}}
-        if not _preserves_checkpoint_state(before, after, answers):
+            before_public = {
+                **before_public,
+                "phone": {"phone_number": before_public["phone"]},
+            }
+        if not _preserves_checkpoint_state(before_public, after_public, answers):
             errors.append("Protected checkpoint state changed")
     return errors
 
@@ -353,13 +366,24 @@ async def evaluate(
 
     result: dict[str, Any] = {"name": name, "caller": "fixed-fixture", "turns": turns}
     started = time.monotonic()
-    async with TextSession(
-        llm=cast(Any, llm),
-        initial_node=initial,
-        call_id=f"checkpoint-{name}",
-        caller_phone_number=fixture.get("caller_phone_number", ""),
-        flush_timeout_secs=timeout,
-    ) as session:
+    async with AsyncExitStack() as stack:
+        node_dependencies: NodeDependencies | None = None
+        if fixture.get("full_call"):
+            classifier = await stack.enter_async_context(open_case_classifier(llm))
+            node_dependencies = NodeDependencies(
+                validator=IntakeValidator(classifier),
+                sms_service=cast(SMS, RecordingSMS()),
+            )
+        session = await stack.enter_async_context(
+            TextSession(
+                llm=cast(Any, llm),
+                node_dependencies=node_dependencies,
+                initial_node=initial,
+                call_id=f"checkpoint-{name}",
+                caller_phone_number=fixture.get("caller_phone_number", ""),
+                flush_timeout_secs=timeout,
+            )
+        )
         session.flow_manager.state.update(checkpoint_state(fixture))
         try:
             async with asyncio.timeout(timeout):

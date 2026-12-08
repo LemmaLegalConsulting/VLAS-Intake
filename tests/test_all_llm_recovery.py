@@ -584,7 +584,8 @@ async def test_unresolved_information_ending_does_not_claim_completed_eligibilit
         "county": "Amelia",
     }
     async with replay_client(
-        spoken("Is your address 123 Example Street, Amelia, VA 23002, Amelia County?"),
+        spoken("What is your mailing address?"),
+        native_call("propose_address", address, "propose-address"),
         native_call("record_address", address, "address"),
     ) as (api, _):
         llm._client = api
@@ -596,6 +597,9 @@ async def test_unresolved_information_ending_does_not_claim_completed_eligibilit
                 "monthly_amount": 1200,
             }
             await session.start()
+            await session.send_user_turn(
+                "123 Example Street, Amelia, VA 23002, Amelia County."
+            )
             turn = await session.send_user_turn("Yes, that address is correct.")
             assert session.finished
     ending = " ".join(turn.assistant_text).lower()

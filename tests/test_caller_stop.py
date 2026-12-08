@@ -97,6 +97,11 @@ async def test_final_turn_saves_only_valid_answers_and_does_not_ask_again(
             llm=llm, initial_node=node, caller_phone_number="+14345550126"
         ) as session:
             session.flow_manager.state["language"] = {"language": language}
+            if field == "date_of_birth":
+                session.flow_manager.state["_pending_dob"] = {
+                    "date_of_birth": "1986-04-09",
+                    "prompt": question,
+                }
             assert (await session.start()).assistant_text == (question,)
             turn = await session.send_user_turn(reply)
             assert turn.error is None
@@ -156,6 +161,13 @@ async def test_final_unconfirmed_name_is_retained_without_becoming_legal_name():
         ]
     )
     async with TextSession(llm=llm, initial_node=node_record_name()) as session:
+        session.flow_manager.state["_pending_legal_name"] = {
+            "first": "Avery",
+            "middle": "",
+            "last": "Example",
+            "suffix": "",
+            "prompt": "Your legal name is Avery, A V E R Y. Example, E X A M P L E. Is that spelling correct?",
+        }
         await session.start()
         turn = await session.send_user_turn(
             "My name is Avery Example. Please end this call now."
@@ -646,6 +658,10 @@ async def test_confirmed_date_and_punctuation_free_stop(reply):
     async with TextSession(
         llm=llm, initial_node=node_record_date_of_birth(), flush_timeout_secs=0.5
     ) as session:
+        session.flow_manager.state["_pending_dob"] = {
+            "date_of_birth": "1986-04-09",
+            "prompt": "April 9, 1986. Is that correct?",
+        }
         await session.start()
         turn = await session.send_user_turn(reply)
         assert session.finished
@@ -669,6 +685,13 @@ async def test_final_name_must_match_the_spelled_readback(surname):
         ]
     )
     async with TextSession(llm=llm, initial_node=node_record_name()) as session:
+        session.flow_manager.state["_pending_legal_name"] = {
+            "first": "Avery",
+            "middle": "",
+            "last": "Example",
+            "suffix": "",
+            "prompt": "Your legal name is Avery, A V E R Y. Example, E X A M P L E. Is that spelling correct?",
+        }
         await session.start()
         turn = await session.send_user_turn("Yes, that's correct. Please hang up now.")
         assert session.finished
@@ -827,6 +850,10 @@ async def test_only_explicit_dob_refusal_allows_an_empty_final_value(reply, save
     async with TextSession(
         llm=llm, initial_node=node_record_date_of_birth(), flush_timeout_secs=0.5
     ) as session:
+        session.flow_manager.state["_pending_dob"] = {
+            "date_of_birth": "1986-04-09",
+            "prompt": "April 9, 1986. Is that correct?",
+        }
         await session.start()
         turn = await session.send_user_turn(reply)
         assert session.finished
@@ -1139,6 +1166,18 @@ async def test_final_mailing_address_must_match_full_confirmed_readback(
         ]
     )
     async with TextSession(llm=llm, initial_node=node_record_address()) as session:
+        if saved or proposal:
+            session.flow_manager.state["_pending_address"] = {
+                "address": {
+                    "street": "123 Test Lane",
+                    "street_2": str(proposal.get("street_2") or "") if saved else "",
+                    "city": "Farmville",
+                    "state": "VA",
+                    "zip": "23901",
+                    "county": "Prince Edward",
+                },
+                "prompt": question,
+            }
         await session.start()
         turn = await session.send_user_turn("Yes, that's right. Please hang up.")
         assert session.finished
@@ -1219,6 +1258,10 @@ async def test_final_interrogative_mailing_address_readback(
     )
     async with TextSession(llm=llm, initial_node=node_record_address()) as session:
         session.flow_manager.state["language"] = {"language": language}
+        session.flow_manager.state["_pending_address"] = {
+            "address": {**expected, "street_2": ""},
+            "prompt": question,
+        }
         assert (await session.start()).assistant_text == (question,)
         reply = correction if caller_corrects else assent
         turn = await session.send_user_turn(f"{reply} {stop}")
@@ -1414,6 +1457,13 @@ async def test_declining_stop_replays_imperative_prompt_not_older_question():
         ]
     )
     async with TextSession(llm=llm, initial_node=node_record_name()) as session:
+        session.flow_manager.state["_pending_legal_name"] = {
+            "first": "Avery",
+            "middle": "",
+            "last": "Example",
+            "suffix": "",
+            "prompt": "Your legal name is Avery, A V E R Y. Example, E X A M P L E. Is that spelling correct?",
+        }
         await session.start()
         await session.send_user_turn("Avery Example.")
         await session.send_user_turn("Maybe I should hang up.")

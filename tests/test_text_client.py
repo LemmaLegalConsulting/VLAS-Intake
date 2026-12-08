@@ -17,7 +17,6 @@ try:
         TextScenarioError,
         TextScenarioResult,
         _build_text_bot_llm,
-        _scenario_phone_number,
         _scored_state,
         build_parser,
         run_interactive_session,
@@ -72,11 +71,12 @@ def test_raymond_scenario_supplies_consistent_household_income_and_net_assets():
     assert expected["assets"]["total_value"] == 16200
 
 
-def test_scenario_phone_number_uses_expected_scenario_phone():
-    scripts = load_scripts()
+def test_scenario_phone_defaults_to_no_caller_id():
+    parser = build_parser()
 
-    assert _scenario_phone_number(scripts["angela"], "0000000000") == "(434) 555-0643"
-    assert _scenario_phone_number({}, "0000000000") == "0000000000"
+    assert parser.parse_args(["--script", "celeste"]).phone == ""
+    explicit = parser.parse_args(["--script", "celeste", "--phone", "2025550100"])
+    assert explicit.phone == "2025550100"
 
 
 def test_text_client_builds_bedrock_mantle_all_llm_service(monkeypatch):
@@ -491,3 +491,108 @@ async def test_run_text_scenario_returns_final_state():
     assert result.turn_count == 1
     assert result.state == {"name": "Taylor"}
     assert result.assistant_transcript == ("What is your name?", "Thank you. Goodbye.")
+
+
+@pytest.mark.asyncio
+async def test_fixture_caller_allows_income_and_source_single_question():
+    caller = FixtureCaller(
+        [
+            {
+                "expect": r"other adult.*income",
+                "single_question": True,
+                "reply": "$500 monthly from employment.",
+            }
+        ]
+    )
+    reply = await caller.reply(
+        (
+            "What is the other adult's current monthly income or benefits, "
+            + "and what is the source?",
+        )
+    )
+    assert reply == "$500 monthly from employment."
+
+
+@pytest.mark.asyncio
+async def test_automated_caller_retries_empty_model_reply():
+    class _Msg:
+        def __init__(self, content: str):
+            self.content = content
+
+    class _Choice:
+        def __init__(self, content: str):
+            self.message = _Msg(content)
+
+    class _Response:
+        def __init__(self, content: str):
+            self.choices = [_Choice(content)]
+
+    class _Completions:
+        def __init__(self):
+            self.calls = 0
+
+        async def create(self, **kwargs):
+            self.calls += 1
+            return _Response("" if self.calls == 1 else "English.")
+
+    class _Chat:
+        def __init__(self):
+            self.completions = _Completions()
+
+    class _Client:
+        def __init__(self):
+            self.chat = _Chat()
+
+    client = _Client()
+    caller = OpenAICompatibleCaller(
+        client=client,  # type: ignore[arg-type]
+        model="openai.gpt-oss-20b",
+        system_prompt="Answer briefly.",
+    )
+    assert await caller.reply(("English or Spanish?",)) == "English."
+    assert client.chat.completions.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_audio_client_serializer_drops_server_interruption_frame():
+    import importlib.util
+
+    from pipecat.frames.frames import InterruptionFrame, TextFrame
+
+    sys.path.insert(0, str(CLIENT_PYTHON_DIR))
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "client_python_audio_client", CLIENT_PYTHON_DIR / "client.py"
+        )
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.remove(str(CLIENT_PYTHON_DIR))
+
+    serializer = module._ClientProtobufFrameSerializer()
+    raw_interruption = await serializer.serialize(InterruptionFrame())
+    assert raw_interruption is not None
+    assert await serializer.deserialize(raw_interruption) is None
+
+    raw_text = await serializer.serialize(TextFrame(text="hello"))
+    assert raw_text is not None
+    deserialized = await serializer.deserialize(raw_text)
+    assert isinstance(deserialized, TextFrame)
+    assert deserialized.text == "hello"
+
+
+def test_build_caller_system_prompt_pins_expected_language():
+    from scenarios import build_caller_system_prompt
+
+    prompt = build_caller_system_prompt(
+        "demo",
+        scripts={
+            "demo": {
+                "system_prompt": "You are calling about rent.",
+                "expected_state": {"language": {"language": "English"}},
+            }
+        },
+    )
+    assert "preferred language for this call is English" in prompt
+    assert "always choose English" in prompt

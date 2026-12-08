@@ -175,7 +175,10 @@ async def save_state_to_json(state: dict) -> None:
                 except (OSError, json.JSONDecodeError):
                     pass
 
-            results_data[call_id] = state
+            persisted = {
+                k: v for k, v in state.items() if not str(k).startswith("_pending_")
+            }
+            results_data[call_id] = persisted
 
             async with aiofiles.open(results_file, "w") as f:
                 await f.write(json.dumps(results_data, indent=2))

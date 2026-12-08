@@ -214,6 +214,7 @@ victoria:
       - When asked about income, say that Victoria receives $1,200 per month from employment, Victoria receives $350 per month in child support, and Michael Rodriguez receives $400 per month from employment.
       - When asked about other names, answer only with Victoria Lynn Patterson as your maiden name.
       - When asked for your address, always include the street number: 1820 Pine Grove Drive, Suite 120, Martinsville, VA 24112, Henry County.
+      - When asked about the legal issue you need help with, focus primarily on child custody and visitation rights (if asked whether you are focused on custody or child support, say child custody and visitation).
       - You have NOT experienced domestic violence. If asked, say no.
   expected_state:
     language:
@@ -812,9 +813,13 @@ vicky_guided:
       number_of_adults: 1
       number_of_children: 0
     income:
-      is_eligible: true
       monthly_amount: 1200
       household_size: 1
+      requires_review: true
+      unprovided_details:
+        - person_id: "person-1"
+          source: "Child Support"
+          income_status: "unknown"
       listing:
         "Victoria Lynn Rodriguez":
           "Employment":

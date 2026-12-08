@@ -70,6 +70,12 @@ def test_supplemental_expense_notes_are_optional_but_checked_when_expected():
     assert mismatches[0]["path"] == "income.essential_expenses"
 
 
+def test_state_validator_ignores_internal_turn_counter():
+    validator = _load_test_manager_module().StateValidator()
+
+    assert validator.compare_states({"_user_turn_started_count": 40}, {}) == (True, [])
+
+
 def test_state_validator_ignores_internal_prompt_section_metadata():
     validator = _load_test_manager_module().StateValidator()
     passed, mismatches = validator.compare_states(
@@ -151,4 +157,29 @@ async def test_test_runner_validates_in_memory_state(tmp_path):
     assert passed is True
     result = json.loads((tmp_path / "results.json").read_text())
     assert result["text-1"]["state_file"] == str(tmp_path / "state.json")
+    assert mismatches == []
+
+
+def test_state_validator_ignores_assets_benefits_answer_and_matches_extra_truck():
+    validator = _load_test_manager_module().StateValidator()
+    passed, mismatches = validator.compare_states(
+        actual_state={
+            "assets_benefits_answer": False,
+            "assets": {
+                "listing": [{"savings account": 4200}, {"extra truck": 12000}],
+                "total_value": 16200,
+                "receives_benefits": False,
+                "is_eligible": False,
+            },
+        },
+        expected_state={
+            "assets": {
+                "listing": [{"Savings account": 4200}, {"truck": 12000}],
+                "total_value": 16200,
+                "receives_benefits": False,
+                "is_eligible": False,
+            },
+        },
+    )
+    assert passed is True
     assert mismatches == []

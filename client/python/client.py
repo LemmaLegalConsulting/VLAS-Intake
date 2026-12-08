@@ -14,7 +14,9 @@ from loguru import logger
 from openai import AsyncOpenAI
 from pipecat.audio.mixers.base_audio_mixer import BaseAudioMixer
 from pipecat.frames.frames import (
+    Frame,
     InterimTranscriptionFrame,
+    InterruptionFrame,
     LLMMessagesUpdateFrame,
     MixerControlFrame,
     TranscriptionFrame,
@@ -53,6 +55,7 @@ from intake_bot.services.flux_stt import FLUX_MULTILINGUAL_MODEL
 from intake_bot.utils.ev import (
     get_bedrock_mantle_base_url,
     get_bedrock_project_id,
+    get_deepgram_spanish_tts_voice,
     get_deepgram_tts_voice,
     is_bedrock_mantle_url,
 )
@@ -155,6 +158,23 @@ class InterimTranscriptionFinalizer(FrameProcessor):
             await self.push_frame(final)
 
 
+class _ClientProtobufFrameSerializer(ProtobufFrameSerializer):
+    """Ignore server-originated InterruptionFrames on the automated test client.
+
+    In Pipecat 1.18, FastAPIWebsocketOutputTransport sends an InterruptionFrame
+    whenever the server's STT detects the caller started speaking (so browser
+    playback buffers can flush stale bot audio). On a Pipecat-based test client,
+    pushing that frame into the client's own pipeline aborts the client's TTS
+    mid-utterance.
+    """
+
+    async def deserialize(self, data: str | bytes) -> Frame | None:
+        frame = await super().deserialize(data)
+        if isinstance(frame, InterruptionFrame):
+            return None
+        return frame
+
+
 class SilenceMixer(BaseAudioMixer):
     """No-op mixer that enables continuous audio output from the transport.
 
@@ -198,13 +218,12 @@ def _require_env(*names: str) -> str:
 
 def _build_websocket_metadata(
     call_id: str,
-    phone_number: str,
+    phone_number: str = "",
     idle_timeout_secs: float | None = None,
 ) -> dict[str, object]:
-    metadata: dict[str, object] = {
-        "call_id": call_id,
-        "caller_phone_number": phone_number,
-    }
+    metadata: dict[str, object] = {"call_id": call_id}
+    if phone_number.strip():
+        metadata["caller_phone_number"] = phone_number
     auth_token = _get_env("WS_AUTH_TOKEN")
     if auth_token is not None:
         metadata["auth_token"] = auth_token
@@ -289,7 +308,7 @@ async def run_client(
             audio_in_enabled=True,
             audio_out_enabled=True,
             add_wav_header=False,
-            serializer=ProtobufFrameSerializer(),
+            serializer=_ClientProtobufFrameSerializer(),
             audio_out_mixer=SilenceMixer(),
         ),
     )
@@ -306,7 +325,11 @@ async def run_client(
         if script_language == "Spanish"
         else [Language.EN, Language.ES]
     )
-    client_tts_voice = get_deepgram_tts_voice()
+    client_tts_voice = (
+        get_deepgram_spanish_tts_voice()
+        if script_language == "Spanish"
+        else get_deepgram_tts_voice()
+    )
     stt = DeepgramFluxSTTService(
         api_key=deepgram_api_key,
         settings=DeepgramFluxSTTService.Settings(
@@ -530,8 +553,8 @@ async def main():
         "-p",
         "--phone",
         type=str,
-        default="8665345243",
-        help="caller phone number (default: 8665345243)",
+        default="",
+        help="simulate a caller ID (default: no caller ID; the caller gives a callback number)",
     )
     parser.add_argument(
         "--call-id",

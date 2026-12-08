@@ -560,23 +560,29 @@ async def test_all_llm_party_name_correction_replaces_instead_of_appending():
         )[1:],
         spoken("Do you know optional details?"),
         tool_response(name="finish_party_details", arguments={})[1:],
-        spoken("John Smith is the complete list. Correct?"),
         tool_response(
             name="correct_party",
             arguments={"party_number": 1, "remove": False, "last": "Smyth"},
         )[1:],
-        spoken("John Smyth is the complete list. Correct?"),
         tool_response(name="finish_adverse_parties", arguments={"confirmed": True})[1:],
         spoken("Have you experienced domestic violence?"),
-    ) as (api, _):
+    ) as (api, _requests):
         llm._client = api
         async with TextSession(
             llm=llm, initial_node=node_record_adverse_parties(), flush_timeout_secs=1
         ) as session:
             await session.start()
             await session.send_user_turn("John Smith.")
-            await session.send_user_turn("I don't know.")
-            await session.send_user_turn("The last name is Smyth, not Smith.")
+            summary_turn = await session.send_user_turn("I don't know.")
+            assert summary_turn.assistant_text == (
+                "John Smith. Is the list complete and correct?",
+            )
+            corrected_turn = await session.send_user_turn(
+                "The last name is Smyth, not Smith."
+            )
+            assert corrected_turn.assistant_text == (
+                "John Smyth. Is the list complete and correct?",
+            )
             turn = await session.send_user_turn("Yes.")
     assert turn.state["adverse_parties"]["adverse_parties"] == [
         {"first": "John", "last": "Smyth"}
@@ -594,9 +600,46 @@ async def test_all_llm_collects_unknown_optional_party_details_without_validatio
         )[1:],
         spoken("Do you know his phone number, birth date, or suffix?"),
         tool_response(name="finish_party_details", arguments={})[1:],
+        tool_response(name="finish_adverse_parties", arguments={"confirmed": True})[1:],
+        spoken("Have you experienced domestic violence?"),
+    ) as (api, _requests):
+        llm._client = api
+        async with TextSession(
+            llm=llm, initial_node=node_record_adverse_parties(), flush_timeout_secs=1
+        ) as session:
+            await session.start()
+            await session.send_user_turn("My husband Aldous Snow.")
+            summary_turn = await session.send_user_turn(
+                "I don't know any of those details."
+            )
+            assert summary_turn.assistant_text == (
+                "Aldous Snow. Is the list complete and correct?",
+            )
+            turn = await session.send_user_turn("Yes, and nobody else.")
+    assert turn.state["adverse_parties"]["adverse_parties"] == [
+        {"first": "Aldous", "last": "Snow"}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_all_llm_multiple_adverse_parties_in_one_turn_queues_details_and_reads_back_both():
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    async with replay_client(
+        spoken("Who is on the other side?"),
+        tool_response(
+            name="record_organization_party",
+            arguments={"organization_name": "Franklin Properties LLC"},
+        )[1:],
+        tool_response(
+            name="record_individual_party",
+            arguments={"first": "Gerald", "last": "Franklin"},
+        )[1:],
         spoken(
-            "The other party is Aldous Snow. Is that correct, and is there anyone else?"
+            "Do you know the business phone number or an individual contact for Franklin Properties LLC?"
         ),
+        tool_response(name="finish_party_details", arguments={})[1:],
+        spoken("Do you know Gerald Franklin's phone number, date of birth, or suffix?"),
+        tool_response(name="finish_party_details", arguments={})[1:],
         tool_response(name="finish_adverse_parties", arguments={"confirmed": True})[1:],
         spoken("Have you experienced domestic violence?"),
     ) as (api, requests):
@@ -605,11 +648,16 @@ async def test_all_llm_collects_unknown_optional_party_details_without_validatio
             llm=llm, initial_node=node_record_adverse_parties(), flush_timeout_secs=1
         ) as session:
             await session.start()
-            await session.send_user_turn("My husband Aldous Snow.")
-            await session.send_user_turn("I don't know any of those details.")
-            turn = await session.send_user_turn("Yes, and nobody else.")
+            await session.send_user_turn("Franklin Properties LLC and Gerald Franklin.")
+            await session.send_user_turn("I don't have that information.")
+            summary_turn = await session.send_user_turn("I don't know.")
+            assert summary_turn.assistant_text == (
+                "Franklin Properties LLC; Gerald Franklin. Is the list complete and correct?",
+            )
+            turn = await session.send_user_turn("Okay, sounds good.")
     assert turn.state["adverse_parties"]["adverse_parties"] == [
-        {"first": "Aldous", "last": "Snow"}
+        {"organization_name": "Franklin Properties LLC"},
+        {"first": "Gerald", "last": "Franklin"},
     ]
     assert turn.current_node == "record_domestic_violence"
     assert not any(

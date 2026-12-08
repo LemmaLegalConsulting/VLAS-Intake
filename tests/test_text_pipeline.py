@@ -67,9 +67,20 @@ async def test_alternate_name_tool_advertises_fields_and_advances_to_address(ali
         chunk({"content": "Have you used another name?"}),
         chunk(finish_reason="stop"),
     ]
-    readback = [
-        chunk({"content": "Your maiden name is Avery Rae Sample, correct?"}),
-        chunk(finish_reason="stop"),
+    proposed = [
+        chunk(
+            {
+                "tool_calls": [
+                    tool(
+                        0,
+                        id="propose-alias",
+                        name="propose_additional_names",
+                        arguments=json.dumps({"names": aliases}),
+                    )
+                ]
+            }
+        ),
+        chunk(finish_reason="tool_calls"),
     ]
     recorded = [
         chunk(
@@ -90,7 +101,7 @@ async def test_alternate_name_tool_advertises_fields_and_advances_to_address(ali
         chunk({"content": "What is your mailing address?"}),
         chunk(finish_reason="stop"),
     ]
-    responses = [opening, *([readback] if aliases else []), recorded, address]
+    responses = [opening, *([proposed] if aliases else []), recorded, address]
     async with replay_client(*responses) as (api, requests):
         llm._client = api
         async with TextSession(llm=llm, initial_node=node_record_names()) as session:
@@ -143,27 +154,49 @@ async def test_all_llm_streamed_name_is_saved_once_and_advances(index, split_nam
         dispatched.extend(function_calls)
 
     opening = [
+        chunk({"content": "What is your full legal name?"}),
+        chunk(finish_reason="stop"),
+    ]
+    propose = [
         chunk(
             {
-                "content": "Your legal name is Avery, A V E R Y. Example, E X A M P L E. Is that spelling correct?"
+                "tool_calls": [
+                    tool(
+                        0,
+                        id="call-propose",
+                        name="propose_legal_name",
+                        arguments=json.dumps(
+                            {
+                                "caller_spellings": [],
+                                "first": "Avery",
+                                "middle": "",
+                                "last": "Example",
+                            }
+                        ),
+                    )
+                ]
             }
         ),
-        chunk(finish_reason="stop"),
+        chunk(finish_reason="tool_calls"),
     ]
     next_question = [
         chunk({"content": "Which Virginia city or county did this happen in?"}),
         chunk(finish_reason="stop"),
     ]
     async with replay_client(
-        opening, tool_response(index, split_name=split_name)[1:], next_question
+        opening, propose, tool_response(index, split_name=split_name)[1:], next_question
     ) as (api, requests):
         llm._client = api
         async with TextSession(llm=llm, initial_node=node_record_name()) as session:
             await session.start()
+            await session.send_user_turn("Avery Example.")
             turn = await session.send_user_turn("Yes, that is correct.")
 
-    assert len(requests) == 3
-    assert [call.tool_call_id for call in dispatched] == ["call-synthetic"]
+    assert len(requests) == 4
+    assert [call.tool_call_id for call in dispatched] == [
+        "call-propose",
+        "call-synthetic",
+    ]
     assert turn.current_node == "record_service_area"
     assert len(turn.state["names"]["names"]) == 1
     assert turn.state["names"]["names"][0]["first"] == "Avery"
@@ -822,13 +855,19 @@ async def test_mailing_address_schema_and_completion(
         chunk({"content": "What is your mailing address?"}),
         chunk(finish_reason="stop"),
     ]
-    confirmation = [
+    propose = [
         chunk(
             {
-                "content": "245 Oak Ridge Road, Amelia, Virginia 23002, Amelia County. Is that correct?"
+                "tool_calls": [
+                    tool(
+                        id="propose-address",
+                        name="propose_address",
+                        arguments=json.dumps(args),
+                    )
+                ]
             }
         ),
-        chunk(finish_reason="stop"),
+        chunk(finish_reason="tool_calls"),
     ]
     submission = [
         chunk(
@@ -840,10 +879,10 @@ async def test_mailing_address_schema_and_completion(
         chunk({"content": "Could you clarify your address?"}),
         chunk(finish_reason="stop"),
     ]
-    confirms = name == "record_address" and bool(args)
+    confirms = name == "record_address" and finished
     responses = [
         opening,
-        *([confirmation] if confirms else []),
+        *([propose] if confirms else []),
         submission,
         *([] if finished else [repair]),
     ]
@@ -885,19 +924,26 @@ async def test_mailing_address_schema_and_completion(
 
 @pytest.mark.asyncio
 async def test_text_session_returns_when_terminal_node_ends_pipeline():
+    address_args = {
+        "street": "245 Oak Ridge Road",
+        "city": "Amelia",
+        "state": "Virginia",
+        "zip": "23002",
+        "county": "Amelia",
+    }
     llm = ScriptedLLMService(
         [
             ScriptedLLMResponse(text="What is your mailing address?"),
             ScriptedLLMResponse(
                 function_call=ScriptedFunctionCall(
+                    name="propose_address",
+                    arguments=address_args,
+                )
+            ),
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall(
                     name="record_address",
-                    arguments={
-                        "street": "245 Oak Ridge Road",
-                        "city": "Amelia",
-                        "state": "Virginia",
-                        "zip": "23002",
-                        "county": "Amelia",
-                    },
+                    arguments=address_args,
                 )
             ),
         ]
@@ -909,9 +955,12 @@ async def test_text_session_returns_when_terminal_node_ends_pipeline():
         call_id="text-terminal",
     ) as session:
         initial = await session.start()
-        turn = await session.send_user_turn(
-            "245 Oak Ridge Road, Amelia, Virginia 23002"
+        readback = await session.send_user_turn(
+            "245 Oak Ridge Road, Amelia, Virginia 23002, Amelia County."
         )
+        assert not session.finished
+        assert "245 Oak Ridge Road" in readback.assistant_text[0]
+        turn = await session.send_user_turn("Yes, that is correct.")
 
     assert initial.assistant_text == ("What is your mailing address?",)
     assert turn.state["address"]["address"]["street"] == "245 Oak Ridge Road"

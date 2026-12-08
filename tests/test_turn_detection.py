@@ -87,6 +87,12 @@ async def test_flux_start_of_turn_proposes_barge_in():
     assert stt._user_is_speaking is True
 
 
+def test_python_client_metadata_omits_caller_id_by_default(monkeypatch):
+    monkeypatch.delenv("WS_AUTH_TOKEN", raising=False)
+
+    assert _build_websocket_metadata("call-1") == {"call_id": "call-1"}
+
+
 def test_python_client_metadata_includes_configured_auth_token(monkeypatch):
     monkeypatch.setenv("WS_AUTH_TOKEN", "shared-secret")
 

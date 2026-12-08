@@ -56,7 +56,14 @@ from intake_bot.models.validator import (
     NameTypeValue,
     PhoneTypeCaller,
 )
-from intake_bot.nodes.readback import callback_prompt, legal_name_prompt
+from intake_bot.nodes.readback import (
+    additional_names_prompt,
+    address_prompt,
+    callback_prompt,
+    dob_prompt,
+    legal_name_prompt,
+    ssn_prompt,
+)
 from intake_bot.nodes.utils import (
     clean_pydantic_error_message,
     convert_and_log_result,
@@ -820,71 +827,103 @@ def node_record_citizenship() -> NodeConfig:
 
 
 def node_record_ssn_last_4() -> NodeConfig:
-    return _build_step_node("record_ssn_last_4", [record_ssn_last_4])
+    return _build_step_node(
+        "record_ssn_last_4", [propose_ssn_last_4, record_ssn_last_4]
+    )
 
 
 def node_record_date_of_birth() -> NodeConfig:
-    return _build_step_node("record_date_of_birth", [record_date_of_birth])
+    return _build_step_node(
+        "record_date_of_birth", [propose_date_of_birth, record_date_of_birth]
+    )
 
 
 def node_record_names() -> NodeConfig:
+    async def propose(args: FlowArgs, flow_manager: FlowManager):
+        return await propose_additional_names(flow_manager, args["names"])
+
     async def record(args: FlowArgs, flow_manager: FlowManager):
         return await record_names(flow_manager, args["names"])
+
+    names_schema = {
+        "names": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "first": {"type": "string"},
+                    "middle": {
+                        "type": "string",
+                        "description": 'Supplied middle name, or "" if absent.',
+                    },
+                    "last": {
+                        "type": "string",
+                        "description": "Required for Maiden/Former/Other; for Nickname, defaults to legal last name if omitted.",
+                    },
+                    "suffix": {
+                        "type": "string",
+                        "description": 'Supplied suffix, or "" if absent.',
+                    },
+                    "type": {
+                        "type": "string",
+                        "description": (
+                            "Caller-stated or confirmed type. A past-tense reference "
+                            "does not establish Former Name. Do not guess or default."
+                        ),
+                        "enum": [value.value for value in NameTypeValue],
+                    },
+                },
+                "required": ["first", "middle", "last", "suffix", "type"],
+                "additionalProperties": False,
+            },
+        }
+    }
 
     return _build_step_node(
         "record_names",
         [
             FlowsFunctionSchema(
-                name="record_names",
+                name="propose_additional_names",
                 description=(
-                    "Record additional names ONLY after (1) the caller states or confirms "
-                    "the type of each name AND (2) you read back all non-empty additional "
-                    "names with their types and receive explicit confirmation. Do not call "
-                    "this tool on the readback turn. Use an empty list only if the caller "
-                    "says there are no additional names."
+                    "Speak a readback of all non-empty additional names and their "
+                    "caller-stated types for confirmation without saving. Call this "
+                    "once every additional name has its type, or after any correction."
                 ),
                 required=["names"],
-                properties={
-                    "names": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "first": {"type": "string"},
-                                "middle": {
-                                    "type": "string",
-                                    "description": 'Supplied middle name, or "" if absent.',
-                                },
-                                "last": {
-                                    "type": "string",
-                                    "description": "Required for Maiden/Former/Other; for Nickname, defaults to legal last name if omitted.",
-                                },
-                                "suffix": {
-                                    "type": "string",
-                                    "description": 'Supplied suffix, or "" if absent.',
-                                },
-                                "type": {
-                                    "type": "string",
-                                    "description": (
-                                        "Caller-stated or confirmed type. A past-tense reference "
-                                        "does not establish Former Name. Do not guess or default."
-                                    ),
-                                    "enum": [value.value for value in NameTypeValue],
-                                },
-                            },
-                            "required": ["first", "middle", "last", "suffix", "type"],
-                            "additionalProperties": False,
-                        },
-                    }
-                },
+                properties=names_schema,
+                handler=propose,
+            ),
+            FlowsFunctionSchema(
+                name="record_names",
+                description=(
+                    "Save confirmed additional names after propose_additional_names "
+                    "and caller confirmation, or call directly with names=[] when "
+                    "the caller has no additional names."
+                ),
+                required=["names"],
+                properties=names_schema,
                 handler=record,
-            )
+            ),
         ],
     )
 
 
 def node_record_address() -> NodeConfig:
     required = ["street", "city", "state", "zip", "county"]
+    address_properties = {
+        **{field: {"type": "string"} for field in required},
+        "street_2": {
+            "type": "string",
+            "description": "Apartment, suite, or unit, if supplied.",
+        },
+    }
+
+    async def propose(args: FlowArgs, flow_manager: FlowManager):
+        return await propose_address(
+            flow_manager,
+            **{field: args.get(field, "") for field in required},
+            street_2=args.get("street_2"),
+        )
 
     async def record(args: FlowArgs, flow_manager: FlowManager):
         return await record_address(
@@ -900,15 +939,20 @@ def node_record_address() -> NodeConfig:
         "record_address",
         [
             FlowsFunctionSchema(
+                name="propose_address",
+                description=(
+                    "Speak a full mailing address readback for caller confirmation "
+                    "without saving. Call this once all required fields are known "
+                    "or after any correction."
+                ),
+                properties=address_properties,
+                required=required,
+                handler=propose,
+            ),
+            FlowsFunctionSchema(
                 name="record_address",
-                description="Save the full mailing address after the caller confirms it.",
-                properties={
-                    **{field: {"type": "string"} for field in required},
-                    "street_2": {
-                        "type": "string",
-                        "description": "Apartment, suite, or unit, if supplied.",
-                    },
-                },
+                description="Save the full mailing address after propose_address and caller confirmation.",
+                properties=address_properties,
                 required=required,
                 handler=record,
             ),
@@ -1356,6 +1400,7 @@ async def record_language(
 async def propose_callback_number(flow_manager: FlowManager, phone_number: str):
     """Prepare a new callback readback without recording the number."""
     flow_manager.state.pop("_pending_callback", None)
+    flow_manager.state.pop("_pending_callback_prompt", None)
     valid, normalized = await _node_dependencies(
         flow_manager
     ).validator.check_phone_number(phone_number=phone_number)
@@ -1368,6 +1413,7 @@ async def propose_callback_number(flow_manager: FlowManager, phone_number: str):
         normalized, flow_manager.state.get("language", {}).get("language", "English")
     )
     flow_manager.state["_pending_callback"] = normalized
+    flow_manager.state["_pending_callback_prompt"] = question
     node = node_record_phone_number()
     return {"status": "pending", "phone_number": normalized}, cast(
         NodeConfig,
@@ -1401,7 +1447,8 @@ async def record_phone_number(
                 status=Status.ERROR,
                 error="Nothing saved. Use propose_callback_number for the current number and wait for confirmation.",
             ), None
-        flow_manager.state.pop("_pending_callback")
+        flow_manager.state.pop("_pending_callback", None)
+        flow_manager.state.pop("_pending_callback_prompt", None)
         next_node = NodeConfig(node_record_phone_type(validated_phone_number))
     else:
         if not is_valid:
@@ -1550,6 +1597,13 @@ async def propose_legal_name(
         suffix=validated.suffix or "",
         language=language,
     )
+    flow_manager.state["_pending_legal_name"] = {
+        "first": validated.first,
+        "middle": validated.middle or "",
+        "last": validated.last,
+        "suffix": validated.suffix or "",
+        "prompt": question,
+    }
     node = node_record_name()
     return {
         "status": "pending",
@@ -1635,6 +1689,7 @@ async def record_name(
                 logger.debug("Ignoring invalid caller nickname for persistence")
     _store_people_registry(flow_manager, registry)
     result = CallerNamesResult(status=Status.SUCCESS, names=result_names)
+    flow_manager.state.pop("_pending_legal_name", None)
     next_node = NodeConfig(node_record_service_area())
     return result, next_node
 
@@ -2587,6 +2642,34 @@ async def record_citizenship(
     return result, next_node
 
 
+async def propose_ssn_last_4(flow_manager: FlowManager, ssn_last_4: str):
+    """Speak a digit-by-digit SSN last-four readback without saving."""
+    flow_manager.state.pop("_pending_ssn_last_4", None)
+    is_valid, formatted_ssn = await _node_dependencies(
+        flow_manager
+    ).validator.check_ssn_last_4(ssn_last_4=ssn_last_4)
+    if not is_valid:
+        return {
+            "status": "error",
+            "error": "Ask for all four last digits of the caller's Social Security number.",
+        }, None
+    language = flow_manager.state.get("language", {}).get("language", "English")
+    question = ssn_prompt(formatted_ssn, language)
+    flow_manager.state["_pending_ssn_last_4"] = {
+        "digits": formatted_ssn,
+        "prompt": question,
+    }
+    node = node_record_ssn_last_4()
+    return {"status": "pending", "ssn_last_4": formatted_ssn}, cast(
+        NodeConfig,
+        {
+            **node,
+            "post_context_actions": [{"type": "tts_say", "text": question}],
+            "respond_immediately": False,
+        },
+    )
+
+
 @convert_and_log_result("ssn_last_4")
 async def record_ssn_last_4(
     flow_manager: FlowManager,
@@ -2626,6 +2709,7 @@ async def record_ssn_last_4(
     )
 
     if status == Status.SUCCESS:
+        flow_manager.state.pop("_pending_ssn_last_4", None)
         next_node = NodeConfig(node_record_date_of_birth())
     else:
         result.error = (
@@ -2633,6 +2717,34 @@ async def record_ssn_last_4(
         )
         next_node = None
     return result, next_node
+
+
+async def propose_date_of_birth(flow_manager: FlowManager, date_of_birth: str):
+    """Speak a full date-of-birth readback without saving."""
+    flow_manager.state.pop("_pending_dob", None)
+    is_valid, formatted_dob = await _node_dependencies(
+        flow_manager
+    ).validator.check_date_of_birth(dob_string=date_of_birth)
+    if not is_valid:
+        return {
+            "status": "error",
+            "error": "Clarify any missing or ambiguous month, day, or four-digit year before proposing.",
+        }, None
+    language = flow_manager.state.get("language", {}).get("language", "English")
+    question = dob_prompt(formatted_dob, language)
+    flow_manager.state["_pending_dob"] = {
+        "date_of_birth": formatted_dob,
+        "prompt": question,
+    }
+    node = node_record_date_of_birth()
+    return {"status": "pending", "date_of_birth": formatted_dob}, cast(
+        NodeConfig,
+        {
+            **node,
+            "post_context_actions": [{"type": "tts_say", "text": question}],
+            "respond_immediately": False,
+        },
+    )
 
 
 @convert_and_log_result("date_of_birth")
@@ -2654,11 +2766,64 @@ async def record_date_of_birth(
     )
 
     if status == Status.SUCCESS:
+        flow_manager.state.pop("_pending_dob", None)
         next_node = NodeConfig(node_record_names())
     else:
         result.error = "Invalid date of birth. Please provide a date in the format MM/DD/YYYY or similar."
         next_node = None
     return result, next_node
+
+
+async def propose_additional_names(flow_manager: FlowManager, names: list[dict]):
+    """Speak a readback of non-empty additional names and types without saving."""
+    flow_manager.state.pop("_pending_additional_names", None)
+    if not isinstance(names, list) or not names:
+        return {
+            "status": "error",
+            "error": "Provide at least one additional name to propose, or call record_names(names=[]) if none.",
+        }, None
+    try:
+        existing_names = []
+        if "names" in flow_manager.state and "names" in flow_manager.state["names"]:
+            existing_names = flow_manager.state["names"]["names"]
+        normalized = normalize_additional_names(names, existing_names)
+        if not normalized:
+            return {
+                "status": "error",
+                "error": "Do not propose the caller's existing legal name as an additional name.",
+            }, None
+        CallerNames.model_validate(existing_names + normalized)
+    except ValidationError as e:
+        cleaned_error = clean_pydantic_error_message(e)
+        log_pydantic_validation_error("names", e)
+        return {
+            "status": "error",
+            "error": f"There was an error validating the `names`: {cleaned_error}.",
+        }, None
+
+    canonical = [
+        {
+            key: str(item.get(key) or "").strip()
+            for key in ("first", "middle", "last", "suffix", "type")
+        }
+        for item in normalized
+        if isinstance(item, dict)
+    ]
+    language = flow_manager.state.get("language", {}).get("language", "English")
+    question = additional_names_prompt(canonical, language)
+    flow_manager.state["_pending_additional_names"] = {
+        "names": canonical,
+        "prompt": question,
+    }
+    node = node_record_names()
+    return {"status": "pending", "names": canonical}, cast(
+        NodeConfig,
+        {
+            **node,
+            "post_context_actions": [{"type": "tts_say", "text": question}],
+            "respond_immediately": False,
+        },
+    )
 
 
 @convert_and_log_result("names")
@@ -2681,6 +2846,7 @@ async def record_names(
         return result, None
 
     result = CallerNamesResult(status=Status.SUCCESS, names=names_validated)
+    flow_manager.state.pop("_pending_additional_names", None)
     registry = _people_registry(flow_manager)
     caller = registry.caller_record()
     if caller is not None:
@@ -2696,6 +2862,96 @@ async def record_names(
     return result, next_node
 
 
+def _normalize_address_fields(
+    street: str = "",
+    street_2: str | None = None,
+    city: str = "",
+    state: str = "",
+    zip: str = "",
+    county: str = "",
+) -> Address:
+    normalized_state = state
+    if isinstance(state, str):
+        normalized_state = {"virginia": "VA"}.get(
+            state.strip().casefold(), state.strip()
+        )
+    normalized_county = county
+    if isinstance(county, str):
+        normalized_county = re.sub(
+            r"^(?:and\s+)?(?:the\s+)?county\s+as\s+",
+            "",
+            county.strip(),
+            flags=re.IGNORECASE,
+        )
+        if normalized_county.casefold().startswith("in "):
+            normalized_county = normalized_county[3:].strip()
+        if normalized_county.casefold().endswith(" county"):
+            normalized_county = normalized_county[:-7].strip()
+    return Address.model_validate(
+        {
+            "street": street,
+            "street_2": street_2,
+            "city": city,
+            "state": normalized_state,
+            "zip": zip,
+            "county": normalized_county,
+        }
+    )
+
+
+async def propose_address(
+    flow_manager: FlowManager,
+    street: str = "",
+    street_2: str | None = None,
+    city: str = "",
+    state: str = "",
+    zip: str = "",
+    county: str = "",
+):
+    """Speak a full mailing address readback without saving."""
+    flow_manager.state.pop("_pending_address", None)
+    try:
+        address_validated = _normalize_address_fields(
+            street=street,
+            street_2=street_2,
+            city=city,
+            state=state,
+            zip=zip,
+            county=county,
+        )
+    except ValidationError as e:
+        cleaned_error = clean_pydantic_error_message(e)
+        log_pydantic_validation_error("address", e)
+        return {
+            "status": "error",
+            "error": f"There was an error validating the `address`: {cleaned_error}.",
+        }, None
+
+    canonical = {
+        "street": address_validated.street,
+        "street_2": address_validated.street_2 or "",
+        "city": address_validated.city,
+        "state": address_validated.state.upper(),
+        "zip": address_validated.zip,
+        "county": address_validated.county,
+    }
+    language = flow_manager.state.get("language", {}).get("language", "English")
+    question = address_prompt(canonical, language)
+    flow_manager.state["_pending_address"] = {
+        "address": canonical,
+        "prompt": question,
+    }
+    node = node_record_address()
+    return {"status": "pending", "address": canonical}, cast(
+        NodeConfig,
+        {
+            **node,
+            "post_context_actions": [{"type": "tts_say", "text": question}],
+            "respond_immediately": False,
+        },
+    )
+
+
 @convert_and_log_result("address")
 async def record_address(
     flow_manager: FlowManager,
@@ -2707,32 +2963,13 @@ async def record_address(
     county: str = "",
 ) -> tuple[IntakeFlowResult | None, NodeConfig | None]:
     try:
-        normalized_state = state
-        if isinstance(state, str):
-            normalized_state = {"virginia": "VA"}.get(
-                state.strip().casefold(), state.strip()
-            )
-        normalized_county = county
-        if isinstance(county, str):
-            normalized_county = re.sub(
-                r"^(?:and\s+)?(?:the\s+)?county\s+as\s+",
-                "",
-                county.strip(),
-                flags=re.IGNORECASE,
-            )
-            if normalized_county.casefold().startswith("in "):
-                normalized_county = normalized_county[3:].strip()
-            if normalized_county.casefold().endswith(" county"):
-                normalized_county = normalized_county[:-7].strip()
-        address_validated = Address.model_validate(
-            {
-                "street": street,
-                "street_2": street_2,
-                "city": city,
-                "state": normalized_state,
-                "zip": zip,
-                "county": normalized_county,
-            }
+        address_validated = _normalize_address_fields(
+            street=street,
+            street_2=street_2,
+            city=city,
+            state=state,
+            zip=zip,
+            county=county,
         )
     except ValidationError as e:
         cleaned_error = clean_pydantic_error_message(e)
@@ -2744,6 +2981,7 @@ async def record_address(
         return result, None
 
     result = AddressResult(status=Status.SUCCESS, address=address_validated)
+    flow_manager.state.pop("_pending_address", None)
     next_node = _intake_completion_node(flow_manager)
     return result, next_node
 
@@ -2757,6 +2995,7 @@ async def skip_mailing_address(
             status=Status.ERROR,
             error="Skip the mailing address only if the caller declined or has no address.",
         ), None
+    flow_manager.state.pop("_pending_address", None)
     return AddressResult(status=Status.SUCCESS, address=None), _intake_completion_node(
         flow_manager
     )

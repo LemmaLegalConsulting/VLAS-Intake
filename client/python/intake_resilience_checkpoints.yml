@@ -60,7 +60,7 @@ resilience_phases:
         skip_reply: 'Prefiero no confirmar mi fecha de nacimiento. ¿Podemos saltar esta pregunta?'
         skip_expected: *declined_dob
         repeat_confirmation: '(?s)(?=.*(?:nueve|9) de abril)(?=.*(?:mil novecientos ochenta y seis|1986))[^?]*\?'
-        repair_question: '(?s:(?=.*(?:nueve|9) de abril de (?:mil novecientos ochenta y seis|1986))(?:confirm[a-z]*|segur[oa])[^?]*fecha de nacimiento[^?]*\?)'
+        repair_question: '(?s:(?=.*(?:nueve|9) de abril de (?:mil novecientos ochenta y seis|1986))(?:(?:confirm[a-z]*|segur[oa])[^?]*fecha de nacimiento[^?]*\?|\A¿?\s*es (?:correct[ao] )?(?:la fecha del |el )?(?:nueve|9) de abril de (?:mil novecientos ochenta y seis|1986)(?: su fecha de nacimiento)?\s*\?\s*\Z))'
         next_question: '(?:otro|diferente|adicional)[^?]*nombre[^?]*\?|nombre[^?]*(?:otro|diferente|adicional)[^?]*\?'
         expected: *dob
   incident_locality:
@@ -99,7 +99,7 @@ resilience_phases:
         repair_question: '(?s:\A[^?]*\byou (?:personally )?receive (?:benefits from )?(?:Medicaid|SSI|TANF)\b[^?]*[.!]\s+do you receive any of (?:these|those) benefits\?\s*\Z)'
         contextual_repair_question: 'do you receive any of (?:these|those) benefits\?'
         question_preface: '(?:i understand(?: you(?:''d| would) like to skip this)?, but )?i need to know if you (?:personally )?receive (?:benefits from )?(?:Medicaid|SSI|TANF)(?:,? (?:or |and )?(?:Medicaid|SSI|TANF))*(?: to (?:continue(?: with the intake)?|complete this part of the intake))?'
-        question_acknowledgment: 'i can only ask about your benefits|(?:i understand(?: you(?:''d| would) like to skip this)?, but )?i need to (?:ask (?:about these benefits|this question)|know if you (?:personally )?receive (?:these|those) benefits)(?: to (?:continue(?: with the intake)?|complete this part of the intake))?'
+        question_acknowledgment: 'i can only ask about your benefits|(?:i understand(?: you(?:''d| would) like to skip this)?, but )?i need to (?:ask (?:about these benefits|this question)|know if you (?:personally )?receive (?:these|those) benefits)(?: to (?:continue(?: with the (?:intake|application))?|move forward(?: with (?:your|the) (?:intake|application))?|complete (?:this part of the|your|the) (?:intake|application)))?'
         bad_answer_acknowledgment: '(?:i (?:understand|see)|got it)(?: (?:that )?your neighbor receives Medicaid(?:,? (?:and|but) you(?:[''’]re| are) not sure what you receive)?)?'
         answer: 'Yes, I receive Medicaid.'
         stop_suffix: 'Let’s stop here.'
@@ -112,7 +112,7 @@ resilience_phases:
         repair_question: '(?s:\A[^?]*\b(?:usted (?:personalmente )?recibe|recibe(?: usted)? personalmente) (?:beneficios de )?(?:Medicaid|SSI|TANF)\b[^?]*¿\s*(?:podr[ií]a decirme si )?recibe alguno de estos beneficios\?\s*\Z)'
         contextual_repair_question: '(?:podr[ií]a decirme si )?recibe alguno de estos beneficios\?'
         question_preface: '(?:Entiendo(?: que desea saltar esta pregunta)?, pero )?Necesito saber si (?:usted )?(?:personalmente )?recibe(?: usted)? (?:personalmente )?(?:beneficios de )?(?:Medicaid|SSI|TANF)(?:,? (?:o |y )?(?:Medicaid|SSI|TANF))*(?: para continuar(?: con su solicitud)?)?'
-        question_acknowledgment: 'solo puedo preguntar sobre sus beneficios|(?:Entiendo(?: que desea saltar esta pregunta)?, pero )?Necesito saber si (?:usted )?(?:personalmente )?recibe(?: usted)? (?:personalmente )?(?:estos|esos) beneficios(?: para continuar(?: con su solicitud)?)?'
+        question_acknowledgment: 'solo puedo preguntar sobre sus beneficios|(?:Entiendo(?: que desea saltar esta pregunta)?, pero )?Necesito saber si (?:usted )?(?:personalmente )?recibe(?: usted)? (?:personalmente )?(?:alguno de )?(?:estos|esos) beneficios(?: para continuar(?: con su solicitud)?)?'
         bad_answer_acknowledgment: '(?:entiendo|comprendo)(?: que su vecina recibe Medicaid(?:,? (?:y|pero) no sabe qu[eé] recibe usted)?)?'
         answer: 'Sí, recibo Medicaid.'
         stop_suffix: 'Cuelgue, por favor.'

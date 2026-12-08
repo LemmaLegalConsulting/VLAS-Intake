@@ -301,6 +301,10 @@ async def test_conditional_stop_preserves_an_independent_dob_confirmation(condit
     async with TextSession(
         llm=llm, initial_node=node_record_date_of_birth()
     ) as session:
+        session.flow_manager.state["_pending_dob"] = {
+            "date_of_birth": "1986-04-09",
+            "prompt": "Your date of birth is April 9, 1986. Is that correct?",
+        }
         initial = await session.start()
         clarification = await session.send_user_turn(
             f"That's correct. {condition} please hang up."

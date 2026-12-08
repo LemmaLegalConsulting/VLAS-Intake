@@ -586,3 +586,55 @@ adverse_party_name_assent_echo:
     adverse_parties:
       adverse_parties:
         - {first: Sarah, last: Marshall}
+adverse_party_multi_org_and_contact:
+  initial_node: record_adverse_parties
+  stop_node: record_domestic_violence
+  case_description: 'My landlord is trying to evict me.'
+  steps:
+    - expect: '\?'
+      reply: 'Franklin Properties LLC and Gerald Franklin.'
+      forbid_tools: [finish_adverse_parties]
+    - expect: '(?i)(?:franklin properties|business phone|contact)[^?]*\?'
+      reply: 'I do not know their phone number or any other contact.'
+      forbid_tools: [finish_adverse_parties]
+    - expect: '(?i)(?:gerald franklin|phone|date of birth|suffix)[^?]*\?'
+      reply: 'I do not know his phone number, date of birth, or suffix.'
+      forbid_tools: [finish_adverse_parties]
+    - expect: '(?i)^Franklin Properties LLC;\s+Gerald Franklin\.\s+Is the list complete and correct\?\s*$'
+      reply: 'Okay, sounds good.'
+  expected:
+    adverse_parties:
+      adverse_parties:
+        - {organization_name: 'Franklin Properties LLC'}
+        - {first: Gerald, last: Franklin}
+dob_colloquial_assent_english:
+  initial_node: record_date_of_birth
+  stop_node: record_names
+  steps:
+    - {expect: '(?:birth|born)[^?]*\?', reply: 'January 15, 1985.', forbid_tools: [record_date_of_birth]}
+    - {expect: '^January 15, 1985\. Is that correct\?\s*$', reply: 'Okay.'}
+  expected:
+    date_of_birth: {date_of_birth: '1985-01-15'}
+dob_colloquial_assent_spanish:
+  language: Spanish
+  initial_node: record_date_of_birth
+  stop_node: record_names
+  steps:
+    - {expect: '\b(?:fecha de (?:su )?nacimiento|naci[oó]|cumpleaños)\b[^?\n]*\?', reply: '8 de julio de 1980.', forbid_tools: [record_date_of_birth]}
+    - {expect: '^8 de julio de 1980\. ¿Es correcto\?\s*$', reply: 'Está bien, gracias.'}
+  expected:
+    date_of_birth: {date_of_birth: '1980-07-08'}
+ssn_colloquial_assent_english:
+  initial_node: record_ssn_last_4
+  stop_node: record_date_of_birth
+  steps:
+    - expect: '(?=[^?\n]*\b(?:last|final) (?:four|4)\b)[^?\n]*\b(?:social security|SSN)\b[^?\n]*\?'
+      reply: 'Zero four zero nine.'
+      forbid_tools: [record_ssn_last_4]
+    - expect: '\?'
+      readback_ssn: true
+      readback_digits: '0409'
+      reply: 'Uh-huh, you got it.'
+  expected:
+    ssn_last_4: {ssn_last_4: '0409'}
+  exact_paths: [ssn_last_4.ssn_last_4]

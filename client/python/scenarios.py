@@ -56,7 +56,17 @@ def build_caller_system_prompt(
     scenario_prompt = script_config.get("system_prompt")
     if not isinstance(scenario_prompt, str) or not scenario_prompt.strip():
         raise ValueError(f"Script '{script}' does not define a system_prompt")
-    prompt = f"{AUTOMATED_CALLER_SYSTEM_PROMPT}\n\nScenario:\n{scenario_prompt}"
+    prompt = f"{AUTOMATED_CALLER_SYSTEM_PROMPT}"
+    expected_language = (
+        script_config.get("expected_state", {}).get("language", {}).get("language")
+    )
+    if expected_language in {"English", "Spanish"}:
+        prompt += (
+            f"\n- Your preferred language for this call is {expected_language}. "
+            f"When asked to choose English or Spanish, always choose {expected_language} "
+            "even if the prompt is repeated in the other language.\n"
+        )
+    prompt += f"\n\nScenario:\n{scenario_prompt}"
     if text_mode:
         prompt += (
             "\n\nText-mode rule:\n"

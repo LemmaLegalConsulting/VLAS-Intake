@@ -56,7 +56,7 @@ from intake_bot.nodes.nodes import (
     send_general_referral_and_end,
     system_phone_number,
 )
-from intake_bot.nodes.readback import legal_name_prompt, readback_error
+from intake_bot.nodes.readback import legal_name_prompt, transition_readback_error
 from intake_bot.nodes.validator import IntakeValidator
 from intake_bot.services.dialpad import REFERRAL
 from intake_bot.services.flux_stt import IntakeFluxSTTService
@@ -654,13 +654,14 @@ async def test_propose_legal_name_speaks_confirmed_readback_english_and_spanish(
         == "Your legal name is Jon, J O N. Patrick, P A T R I C K. Adamson, A D A M S O N. Is that spelling correct?"
     )
     assert (
-        readback_error(
+        transition_readback_error(
             "record_name",
             {"first": "Jon", "middle": "Patrick", "last": "Adamson"},
             [
                 {"role": "assistant", "content": spoken},
                 {"role": "user", "content": "Yes, that's right."},
             ],
+            flow_manager.state,
         )
         is None
     )
@@ -678,13 +679,14 @@ async def test_propose_legal_name_speaks_confirmed_readback_english_and_spanish(
     es_spoken = es_next["post_context_actions"][0]["text"]
     assert es_spoken == "Su nombre legal es Ana, A N A. Peña, P E Ñ A. ¿Es correcto?"
     assert (
-        readback_error(
+        transition_readback_error(
             "record_name",
             {"first": "Ana", "middle": "", "last": "Peña"},
             [
                 {"role": "assistant", "content": es_spoken},
                 {"role": "user", "content": "Sí, es correcto."},
             ],
+            flow_manager.state,
         )
         is None
     )

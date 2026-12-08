@@ -61,11 +61,11 @@ class Caller(Protocol):
 
 _JOINED_QUESTION = re.compile(
     r"(?:\b(?:and|also|y|además)\s+|[;:]\s*)"
-    r"(?:what|which|who|where|when|why|"
+    r"(?:what(?!\s+(?:is|are)\s+(?:the\s+)?sources?\b)|which|who|where|when|why|"
     r"how(?!\s+(?:often|frequently)\s+(?:(?:you|they|he|she)\s+(?:receive|get|earn|are paid)|(?:it(?:['’]s| is)|they(?:['’]re| are))\s+(?:received|paid))\b)|"
     r"(?:do|are|can|could|would) you|is (?:this|that|your)|"
     r"(?:(?:please|i (?:need|want) you to) )?(?:(?:tell|give|show) me|(?:state|provide|confirm|share) your)|"
-    r"qu[eé]|cu[aá]l(?:es)?|d[oó]nde|cu[aá]ndo|c[oó]mo|qui[eé]n|tiene|recibe|puede|es su|"
+    r"qu[eé]|cu[aá]l(?:es)?(?!\s+(?:es|son)\s+(?:la|las)\s+fuentes?\b)|d[oó]nde|cu[aá]ndo|c[oó]mo|qui[eé]n|tiene|recibe|puede|es su|"
     r"(?:por favor[,]? )?(?:d[ií]game|deme|ind[ií]queme|conf[ií]rmeme))\b",
     re.IGNORECASE,
 )
@@ -518,6 +518,8 @@ class AutomatedCaller:
             )
             reply = (response.choices[0].message.content or "").strip()
             if not reply:
+                if attempt + 1 < DEFAULT_CALLER_RETRY_ATTEMPTS:
+                    continue
                 raise RuntimeError("The caller model returned an empty reply")
             echo = self._is_assistant_echo(reply, content)
             bot_like = self._is_bot_like_reply(reply)
@@ -801,13 +803,6 @@ def _new_call_id(script_name: str) -> str:
     return f"text-test-{script_name}-{uuid.uuid4().hex[:10]}"
 
 
-def _scenario_phone_number(script_config: dict[str, Any], fallback: str) -> str:
-    expected_state = script_config.get("expected_state", {})
-    phone = expected_state.get("phone", {}) if isinstance(expected_state, dict) else {}
-    configured = phone.get("phone_number") if isinstance(phone, dict) else None
-    return str(configured).strip() if configured else fallback
-
-
 def _build_caller_client(base_url: str | None = None) -> AsyncOpenAI:
     # GPT-OSS on Bedrock Mantle uses /v1, separate from Gemma 4's /openai/v1.
     resolved_base_url = (base_url or "").strip() or get_bedrock_mantle_base_url(
@@ -897,8 +892,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--phone",
-        default="8665345243",
-        help="Caller phone number (default: 8665345243)",
+        default="",
+        help="Simulate a caller ID (default: no caller ID; the caller gives a callback number)",
     )
     parser.add_argument(
         "--max-turns",
@@ -989,7 +984,7 @@ async def _run_one_from_cli(
                 bot_llm=bot_llm,
                 caller=caller,
                 call_id=call_id,
-                caller_phone_number=_scenario_phone_number(script_config, args.phone),
+                caller_phone_number=args.phone,
                 node_dependencies=NodeDependencies(
                     validator=IntakeValidator(
                         gemma_classifier or cast(Any, classifier)

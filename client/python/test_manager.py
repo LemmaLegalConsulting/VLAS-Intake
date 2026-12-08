@@ -131,6 +131,7 @@ _ASSET_NAME_ALIASES: dict[str, str] = {
     "jewelry": "jewelry",
     "savings account": "savings account",
     "cuenta de ahorros": "savings account",
+    "extra truck": "truck",
 }
 
 
@@ -168,6 +169,8 @@ class StateValidator:
             "household_members",
             # Internal prompt-history bookkeeping, not an intake answer.
             "_llm_active_section",
+            # Internal turn tracking, not an intake answer.
+            "_user_turn_started_count",
             # Internal case-type interview draft state, not an intake answer.
             "_case_type_draft",
             # Supplemental zero-income notes have no canonical wording in older
@@ -179,6 +182,9 @@ class StateValidator:
             # Internal canonical people registry; not part of the caller-facing
             # intake contract.
             "people",
+            # Explicit yes/no answer recorded at the qualifying-benefits step;
+            # mirrored into assets.receives_benefits and used by LegalServer.
+            "assets_benefits_answer",
         }
     )
 

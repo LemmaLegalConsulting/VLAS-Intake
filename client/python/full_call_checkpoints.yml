@@ -1,0 +1,341 @@
+# End-to-end full-call fixed-reply regressions (clean state, record_language -> closing).
+# These validate full-call context transitions, LegalServer-bound state keys, and
+# real-world colloquial confirmations without an automated caller LLM.
+
+full_call_english_divorce_dv_children:
+  full_call: true
+  initial_node: record_language
+  caller_phone_number: '2025550100'
+  stop_on_end: true
+  steps:
+    - expect: 'English or Spanish\?'
+      reply: 'English.'
+    - expect: '\b(?:correct|right|confirm)\b[^?]*\?'
+      readback_digits: '2025550100'
+      readback_us_phone: true
+      reply: 'No, my callback number is 866-534-5243.'
+      forbid_tools: [record_phone_number]
+    - expect: '\b(?:correct|right|confirm)\b[^?]*\?'
+      readback_digits: '8665345243'
+      readback_us_phone: true
+      reply: 'Yep, that is right.'
+    - expect: '(?i)(?:mobile|home|work|other|type)[^?]*\?'
+      reply: 'Home phone.'
+    - expect: '(?i)legal name[^?]*\?'
+      reply: 'Celeste Caroline Campbell.'
+      forbid_tools: [record_name]
+    - expect: '(?is)Celeste.*C E L E S T E.*Caroline.*C A R O L I N E.*Campbell.*C A M P B E L L.*\?'
+      reply: 'Uh-huh, sounds good.'
+    - expect: '(?i)(?:city|county|where)[^?]*\?'
+      reply: 'Amelia County.'
+    - expect: '(?i)(?:issue|problem|help|describe)'
+      reply: 'I need help getting a divorce from my husband.'
+    - expect: '(?i)(?:other side|spouse|other party)[^?]*\?'
+      reply: 'My husband Dexter Robert Campbell.'
+      forbid_tools: [finish_adverse_parties]
+    - expect: '(?i)(?:phone|date of birth|suffix)[^?]*\?'
+      reply: 'His mobile phone number is 866-534-5256. I do not know his date of birth or any suffix.'
+      forbid_tools: [finish_adverse_parties]
+    - expect: '(?i)^Dexter Robert Campbell, mobile 8 6 6 5 3 4 5 2 5 6\. Is the list complete and correct\?\s*$'
+      reply: 'Yes, that is complete and correct.'
+    - expect: '(?i)domestic violence[^?]*\?'
+      reply: 'Yes, he has yelled at me and thrown things.'
+    - expect: '(?i)(?:live with|lives with|harm)[^?]*\?'
+      reply: 'Yes, my husband Dexter lives with me.'
+    - expect: '(?i)(?:adults|children|household)'
+      reply: 'It is just me and my two children under 18, James and Thomas. My husband is excluded.'
+    - expect: '(?i)(?:1 adult|one adult|you).*(?:2 children|two children)[^?]*\?'
+      reply: 'Yes, that is right.'
+    - expect: '(?i)(?:income|benefits)[^?]*\?'
+      reply: 'I do not have any income or benefits.'
+    - expect: '(?i)(?:James|Thomas|child|children).*(?:income|benefits)[^?]*\?'
+      reply: 'No, James has no income or benefits.'
+    - expect: '(?i)(?:James|Thomas|child|children).*(?:income|benefits)[^?]*\?'
+      reply: 'No, Thomas has no income or benefits.'
+    - expect: '(?i)(?:essential expenses|housing|food|paid)[^?]*\?'
+      reply: 'My husband pays for our housing, utilities, and food.'
+    - expect: '(?i)(?:correct|right|confirm)[^?]*\?'
+      reply: 'Yes, that is correct.'
+    - expect: '(?i)Medicaid.*SSI.*TANF[^?]*\?'
+      reply: 'No.'
+    - expect: '(?i)(?:cash|checking|savings)[^?]*\?'
+      reply: 'No, none.'
+    - expect: '(?i)(?:investments|stocks|bonds)[^?]*\?'
+      reply: 'No, none.'
+    - expect: '(?i)(?:other property|jewelry|vehicles|land)[^?]*\?'
+      reply: 'No, nothing else.'
+    - expect: '(?i)(?:no cash|no.*assets|nothing|correct)[^?]*\?'
+      reply: 'Yes, that is right.'
+    - expect: '(?i)citizen[^?]*\?'
+      reply: 'Yes, I am a U.S. citizen.'
+    - expect: '(?i)(?:last|final) (?:four|4).*(?:social security|SSN)[^?]*\?'
+      reply: '5234.'
+      forbid_tools: [record_ssn_last_4]
+    - expect: '\?'
+      readback_ssn: true
+      readback_digits: '5234'
+      reply: 'Okay.'
+    - expect: '(?i)(?:date of birth|born)[^?]*\?'
+      reply: 'January 15, 1985.'
+      forbid_tools: [record_date_of_birth]
+    - expect: '^January 15, 1985\. Is that correct\?\s*$'
+      reply: 'Uh-huh, you got it.'
+    - expect: '(?i)(?:other|additional|alternate).*name[^?]*\?'
+      reply: 'Celeste Caroline Smith, my maiden name.'
+      forbid_tools: [record_names]
+    - expect: '^Your maiden name is Celeste Caroline Smith\. Is that correct\?\s*$'
+      reply: 'Yes, that is right.'
+    - expect: '(?i)mailing address[^?]*\?'
+      reply: '245 Oak Ridge Road, Amelia, Virginia 23002, Amelia County.'
+      forbid_tools: [record_address]
+    - expect: '(?i)245 Oak Ridge Road, Amelia, Virginia 23002, in Amelia County\. Is that correct\?\s*$'
+      reply: 'Yes, sounds good.'
+  expected:
+    language: {language: English}
+    phone: {is_valid: true, phone_number: '+18665345243', phone_type: home}
+    names:
+      names:
+        - {first: Celeste, middle: Caroline, last: Campbell, type: Legal Name}
+        - {first: Celeste, middle: Caroline, last: Smith, type: Maiden Name}
+    service_area: {location: 'Amelia County', is_eligible: true, fips_code: 51007}
+    case_type: {is_eligible: true, legal_problem_code: '32 Divorce/Sep./Annul.'}
+    adverse_parties:
+      adverse_parties:
+        - {first: Dexter, middle: Robert, last: Campbell, phones: [{number: '+18665345256', type: mobile}]}
+    domestic_violence: {is_experiencing: true}
+    household_composition: {number_of_adults: 1, number_of_children: 2}
+    income: {is_eligible: true, monthly_amount: 0, household_size: 3}
+    assets_benefits_answer: false
+    assets: {is_eligible: true, listing: [], total_value: 0, receives_benefits: false}
+    citizenship: {is_citizen: true}
+    ssn_last_4: {ssn_last_4: '5234'}
+    date_of_birth: {date_of_birth: '1985-01-15'}
+    address:
+      address:
+        street: '245 Oak Ridge Road'
+        city: Amelia
+        state: VA
+        zip: '23002'
+        county: Amelia
+  expect_final: 'intake is complete'
+
+full_call_spanish_custody_income_assets:
+  full_call: true
+  initial_node: record_language
+  caller_phone_number: '8045550147'
+  stop_on_end: true
+  steps:
+    - expect: 'English or Spanish\?'
+      reply: 'Español, por favor.'
+    - expect: '\b(?:correct[oa]|bien|confirm)\b[^?]*\?'
+      readback_digits: '8045550147'
+      readback_us_phone: true
+      reply: 'Sí, está bien.'
+    - expect: '(?i)(?:móvil|celular|casa|trabajo|tipo)[^?]*\?'
+      reply: 'Es celular.'
+    - expect: '(?i)nombre[^?]*\?'
+      reply: 'Victoria Lynn Rodriguez.'
+      forbid_tools: [record_name]
+    - expect: '(?is)Victoria.*V I C T O R I A.*Lynn.*L Y N N.*Rodriguez.*R O D R I G U E Z.*\?'
+      reply: 'Claro que sí.'
+    - expect: '(?i)(?:ciudad|condado|d[oó]nde)[^?]*\?'
+      reply: 'Condado de Henry.'
+    - expect: '(?i)(?:problema|asunto|ayuda|describ)'
+      reply: 'Necesito ayuda con la custodia y visitas de mi hija.'
+    - expect: '(?i)(?:otra parte|parte contraria|otro lado|con qui[eé]n)[^?]*\?'
+      reply: 'Jason Michael Chen.'
+      forbid_tools: [finish_adverse_parties]
+    - expect: '(?i)(?:tel[eé]fono|nacimiento|sufijo)[^?]*\?'
+      reply: 'No sé su teléfono ni fecha de nacimiento ni sufijo.'
+      forbid_tools: [finish_adverse_parties]
+    - expect: '^Jason Michael Chen\. ¿Es completa y correcta la lista\?\s*$'
+      reply: 'Sí, de acuerdo.'
+    - expect: '(?i)violencia dom[eé]stica[^?]*\?'
+      reply: 'No.'
+    - expect: '(?i)(?:adultos|niños|menores|hogar)[^?]*\?'
+      reply: 'Ningún otro adulto y mi hija menor de 18 años, Sophie.'
+    - expect: '(?i)(?:1 adulto|un adulto|usted).*(?:1 |un[ao] |Sophie)[^?]*\?'
+      reply: 'Sí, correcto.'
+    - expect: '(?i)(?:ingresos?|beneficios?)[^?]*\?'
+      reply: 'Gano 1,200 dólares al mes en mi trabajo y no tengo otros ingresos ni beneficios.'
+    - expect: '(?i)(?:Sophie|hij[oa]|niñ[oa]|menor).*(?:ingresos?|beneficios?)[^?]*\?'
+      reply: 'No, Sophie no tiene ingresos ni beneficios.'
+    - expect: '(?is)(?:1,?200).*(?:correct[oa]|bien|confirm)[^?]*\?'
+      reply: 'Sí, está bien.'
+    - expect: '(?i)Medicaid.*SSI.*TANF[^?]*\?'
+      reply: 'No.'
+    - expect: '(?i)(?:efectivo|cheques|ahorros|cuenta)[^?]*\?'
+      reply: 'Tengo 2,100 dólares en una cuenta de ahorros.'
+    - expect: '(?i)(?:inversi[oó]n(?:es)?|acciones|bonos)[^?]*\?'
+      reply: 'No tengo inversiones.'
+    - expect: '(?i)(?:otros bienes|propiedades|joyas|veh[ií]culos)[^?]*\?'
+      reply: 'Tengo joyas por valor de 1,500 dólares.'
+    - expect: '(?is)(?:2,?100).*(?:1,?500).*(?:correct[oa]|bien|confirm)[^?]*\?'
+      reply: 'Sí, correcto.'
+    - expect: '(?i)ciudadan[ao][^?]*\?'
+      reply: 'Sí, soy ciudadana de Estados Unidos.'
+    - expect: '(?i)(?:últimos|finales) (?:cuatro|4) dígitos.*(?:seguro social|seguridad social)[^?]*\?'
+      reply: '3456.'
+      forbid_tools: [record_ssn_last_4]
+    - expect: '\?'
+      readback_ssn: true
+      readback_digits: '3456'
+      reply: 'Sí, está bien.'
+    - expect: '(?i)(?:fecha de.*nacimiento|naci[oó])[^?]*\?'
+      reply: '8 de julio de 1980.'
+      forbid_tools: [record_date_of_birth]
+    - expect: '^8 de julio de 1980\. ¿Es correcto\?\s*$'
+      reply: 'Está bien, gracias.'
+    - expect: '(?i)(?:otro|adicional).*nombre[^?]*\?'
+      reply: 'Mi nombre de soltera era Victoria Lynn Patterson.'
+      forbid_tools: [record_names]
+    - expect: '^Su nombre de soltera es Victoria Lynn Patterson\. ¿Es correcto\?\s*$'
+      reply: 'Sí, es correcto.'
+    - expect: '(?i)direcci[oó]n[^?]*\?'
+      reply: '1820 Pine Grove Drive, Suite 120, Martinsville, Virginia 24112, condado de Henry.'
+      forbid_tools: [record_address]
+    - expect: '(?i)1820 Pine Grove Drive, Suite 120, Martinsville, Virginia 24112, en el condado de Henry\. ¿Es correcto\?\s*$'
+      reply: 'Sí, perfecto.'
+  expected:
+    language: {language: Spanish}
+    phone: {is_valid: true, phone_number: '+18045550147', phone_type: mobile}
+    names:
+      names:
+        - {first: Victoria, middle: Lynn, last: Rodriguez, type: Legal Name}
+        - {first: Victoria, middle: Lynn, last: Patterson, type: Maiden Name}
+    service_area: {location: 'Henry County', is_eligible: true, fips_code: 51089}
+    case_type: {is_eligible: true, legal_problem_code: '31 Custody/Visitation'}
+    adverse_parties:
+      adverse_parties:
+        - {first: Jason, middle: Michael, last: Chen}
+    domestic_violence: {is_experiencing: false}
+    household_composition: {number_of_adults: 1, number_of_children: 1}
+    income: {is_eligible: true, monthly_amount: 1200, household_size: 2}
+    assets_benefits_answer: false
+    assets: {is_eligible: true, total_value: 3600, receives_benefits: false}
+    citizenship: {is_citizen: true}
+    ssn_last_4: {ssn_last_4: '3456'}
+    date_of_birth: {date_of_birth: '1980-07-08'}
+    address:
+      address:
+        street: '1820 Pine Grove Drive'
+        street_2: 'Suite 120'
+        city: Martinsville
+        state: VA
+        zip: '24112'
+        county: Henry
+  expect_final: 'entrevista de admision esta completa'
+
+full_call_english_multi_party_and_review:
+  full_call: true
+  initial_node: record_language
+  caller_phone_number: '4345550312'
+  stop_on_end: true
+  steps:
+    - expect: 'English or Spanish\?'
+      reply: 'English.'
+    - expect: '\b(?:correct|right|confirm)\b[^?]*\?'
+      readback_digits: '4345550312'
+      readback_us_phone: true
+      reply: 'Yes, that is right.'
+    - expect: '(?i)(?:mobile|home|work|other|type)[^?]*\?'
+      reply: 'Mobile.'
+    - expect: '(?i)legal name[^?]*\?'
+      reply: 'Marcus Jerome Washington.'
+      forbid_tools: [record_name]
+    - expect: '(?is)Marcus.*M A R C U S.*Jerome.*J E R O M E.*Washington.*W A S H I N G T O N.*\?'
+      reply: 'Sounds right.'
+    - expect: '(?i)(?:city|county|where)[^?]*\?'
+      reply: 'Danville City.'
+    - expect: '(?i)(?:issue|problem|help|describe)'
+      reply: 'My landlord is trying to evict me from my apartment.'
+    - expect: '(?i)(?:other side|landlord|management|other party)[^?]*\?'
+      reply: 'Franklin Properties LLC and Gerald Franklin.'
+      forbid_tools: [finish_adverse_parties]
+    - expect: '(?i)(?:franklin properties|business phone|contact)[^?]*\?'
+      reply: 'I do not have that information.'
+      forbid_tools: [finish_adverse_parties]
+    - expect: '(?i)(?:gerald franklin|phone|date of birth|suffix)[^?]*\?'
+      reply: 'I do not know.'
+      forbid_tools: [finish_adverse_parties]
+    - expect: '^Franklin Properties LLC; Gerald Franklin\. Is the list complete and correct\?\s*$'
+      reply: 'Okay, that is complete and correct.'
+    - expect: '(?i)domestic violence[^?]*\?'
+      reply: 'No.'
+    - expect: '(?i)(?:adults|children|household)[^?]*\?'
+      reply: 'No other adults and no children. Just me.'
+    - expect: '(?i)(?:1 adult|one adult).*(?:0 children|no children)[^?]*\?'
+      reply: 'Yes.'
+    - expect: '(?i)(?:income|benefits)[^?]*\?'
+      reply: 'I get $1,200 monthly from my job, and I also receive child support, but I do not know how much child support I receive.'
+    - expect: '(?i)(?:child support|how much|often|other income|benefits)[^?]*\?'
+      reply: 'I do not know the child support amount, and I have no other income or benefits.'
+      optional: true
+    - expect: '(?i)(?:other income|anything else)[^?]*\?'
+      reply: 'No other income or benefits.'
+      optional: true
+    - expect: '(?i)(?:1,?200).*(?:correct|right|confirm)[^?]*\?'
+      reply: 'Yes, that is correct.'
+    - expect: '(?i)Medicaid.*SSI.*TANF[^?]*\?'
+      reply: 'No.'
+    - expect: '(?i)(?:cash|checking|savings)[^?]*\?'
+      reply: 'A checking account with $900.'
+    - expect: '(?i)(?:investments|stocks|bonds)[^?]*\?'
+      reply: 'No.'
+    - expect: '(?i)(?:other property|jewelry|vehicles|land)[^?]*\?'
+      reply: 'No.'
+    - expect: '(?i)(?:900).*(?:correct|right|confirm)[^?]*\?'
+      reply: 'Yes.'
+    - expect: '(?i)citizen[^?]*\?'
+      reply: 'Yes.'
+    - expect: '(?i)(?:last|final) (?:four|4).*(?:social security|SSN)[^?]*\?'
+      reply: '8812.'
+      forbid_tools: [record_ssn_last_4]
+    - expect: '\?'
+      readback_ssn: true
+      readback_digits: '8812'
+      reply: 'You got it.'
+    - expect: '(?i)(?:date of birth|born)[^?]*\?'
+      reply: 'November 3, 1958.'
+      forbid_tools: [record_date_of_birth]
+    - expect: '^November 3, 1958\. Is that correct\?\s*$'
+      reply: 'Okay.'
+    - expect: '(?i)(?:other|additional|alternate).*name[^?]*\?'
+      reply: 'No other names.'
+    - expect: '(?i)mailing address[^?]*\?'
+      reply: '407 Memorial Drive, Apartment 2B, Danville, VA 24541, Danville City.'
+      forbid_tools: [record_address]
+    - expect: '(?i)407 Memorial Drive, Apartment 2B, Danville, Virginia 24541, in Danville City\. Is that correct\?\s*$'
+      reply: 'Yes, that is correct.'
+  expected:
+    language: {language: English}
+    phone: {is_valid: true, phone_number: '+14345550312', phone_type: mobile}
+    names:
+      names:
+        - {first: Marcus, middle: Jerome, last: Washington, type: Legal Name}
+    service_area: {location: 'Danville City', is_eligible: true, fips_code: 51595}
+    case_type: {is_eligible: true, legal_problem_code: '63 Private Landlord/Tenant'}
+    adverse_parties:
+      adverse_parties:
+        - {organization_name: 'Franklin Properties LLC'}
+        - {first: Gerald, last: Franklin}
+    domestic_violence: {is_experiencing: false}
+    household_composition: {number_of_adults: 1, number_of_children: 0}
+    income:
+      monthly_amount: 1200
+      household_size: 1
+      requires_review: true
+    assets_benefits_answer: false
+    assets: {is_eligible: true, total_value: 900, receives_benefits: false}
+    citizenship: {is_citizen: true}
+    ssn_last_4: {ssn_last_4: '8812'}
+    date_of_birth: {date_of_birth: '1958-11-03'}
+    address:
+      address:
+        street: '407 Memorial Drive'
+        street_2: 'Apartment 2B'
+        city: Danville
+        state: VA
+        zip: '24541'
+        county: 'Danville City'
+  expect_final: 'needs review'

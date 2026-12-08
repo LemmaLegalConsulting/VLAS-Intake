@@ -2672,6 +2672,11 @@ async def test_pipeline_finished_preserves_caller_ended_intake(
         flow = session.flow_manager
         if scenario != "nameless":
             flow.state["names"] = {"names": [{"first": "Avery", "last": "Example"}]}
+        if field == "date_of_birth" and expected_matter and arguments:
+            flow.state["_pending_dob"] = {
+                "date_of_birth": arguments["date_of_birth"],
+                "prompt": question,
+            }
         register_intake_persistence(session.worker, flow, get_telemetry(flow))
         await session.start()
         turn = await session.send_user_turn(
@@ -2797,12 +2802,22 @@ async def test_pipeline_finished_omits_unconfirmed_ssn_from_legalserver(
     readback = {
         "wrong_identifier": "The case number ends in zero zero four two. Is that correct?",
         "wrong_confirmation_field": "Your SSN ends in zero zero four two. Is that the correct phone number?",
-        "corrected_after_misread": "Your SSN ends in zero zero four three. Is that correct?",
-    }.get(ending, "Your SSN ends in zero zero four two. Is that correct?")
-    responses = [
-        ScriptedLLMResponse(text=question),
-        ScriptedLLMResponse(text=readback),
-    ]
+    }.get(ending)
+    if readback is not None:
+        responses = [
+            ScriptedLLMResponse(text=question),
+            ScriptedLLMResponse(text=readback),
+        ]
+    else:
+        first_proposal = "0043" if ending == "corrected_after_misread" else "0042"
+        responses = [
+            ScriptedLLMResponse(text=question),
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall(
+                    "propose_ssn_last_4", {"ssn_last_4": first_proposal}
+                )
+            ),
+        ]
     if ending in {"other_step_failure", "ssn_step_timeout"}:
         # Only the SSN question's own reply is ineligible for ordinary
         # failure retention. The other-step script will exhaust and raise.
@@ -2823,15 +2838,15 @@ async def test_pipeline_finished_omits_unconfirmed_ssn_from_legalserver(
                     text="¿Cuáles son los últimos cuatro dígitos de su número de Seguro Social?"
                 ),
                 ScriptedLLMResponse(
-                    text="Su número de Seguro Social termina en cero cero cuatro dos. ¿Es correcto?"
+                    function_call=ScriptedFunctionCall(
+                        "propose_ssn_last_4", {"ssn_last_4": "0042"}
+                    )
                 ),
             ]
         responses.append(
             ScriptedLLMResponse(
-                text=(
-                    "Su número de Seguro Social termina en cero cero cuatro ocho. ¿Es correcto?"
-                    if ending == "corrected_spanish"
-                    else "Your SSN ends in zero zero four eight. Is that correct?"
+                function_call=ScriptedFunctionCall(
+                    "propose_ssn_last_4", {"ssn_last_4": "0048"}
                 )
             )
         )
@@ -2871,7 +2886,15 @@ async def test_pipeline_finished_omits_unconfirmed_ssn_from_legalserver(
         responses = [
             ScriptedLLMResponse(text="¿Cuál es su nombre legal?"),
             ScriptedLLMResponse(
-                text="Su nombre legal es Ana, A N A, y Peña, P E Ñ A. ¿Es correcto?"
+                function_call=ScriptedFunctionCall(
+                    "propose_legal_name",
+                    {
+                        "caller_spellings": [],
+                        "first": "Ana",
+                        "middle": "",
+                        "last": "Peña",
+                    },
+                )
             ),
             ScriptedLLMResponse(
                 function_call=ScriptedFunctionCall(
@@ -2901,6 +2924,8 @@ async def test_pipeline_finished_omits_unconfirmed_ssn_from_legalserver(
             "confirmed_spanish_name",
         }:
             flow.state["names"] = {"names": [{"first": "Avery", "last": "Example"}]}
+        if ending in {"corrected_spanish", "confirmed_spanish_name"}:
+            flow.state["language"] = {"language": "Spanish"}
         register_intake_persistence(session.worker, flow, get_telemetry(flow))
         await session.start()
         if ending.endswith("disconnect"):

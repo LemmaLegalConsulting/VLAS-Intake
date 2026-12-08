@@ -365,7 +365,11 @@ _OFF_TOPIC_PHONE_FALSE_REJECT = (
             "What is your date of birth?",
             "I understand your hearing is on June 12, 2025. What is your date of birth?",
             [
-                spoken("Your date of birth is April 9, 1986. Is that correct?"),
+                model_call(
+                    "propose_date_of_birth",
+                    {"date_of_birth": "1986-04-09"},
+                    "propose-dob",
+                ),
                 model_call(
                     "record_date_of_birth", {"date_of_birth": "1986-04-09"}, "dob"
                 ),
@@ -510,13 +514,19 @@ async def test_dob_hesitation_requires_a_fresh_same_date_confirmation(
     name = "dob_readback_en_hesitation"
     llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
     monkeypatch.setattr(evaluator, "_build_text_bot_llm", lambda: llm)
-    confirmation = "Your date of birth is April 9, 1986. Is that correct?"
-    responses = [spoken("What is your date of birth?"), spoken(confirmation)]
+    propose_dob = model_call(
+        "propose_date_of_birth", {"date_of_birth": "1986-04-09"}, "propose-dob"
+    )
+    responses = [spoken("What is your date of birth?"), propose_dob]
     if neutral_pause:
         responses.extend(
             [
                 spoken("Take your time. Just let me know when you're ready."),
-                spoken(confirmation),
+                model_call(
+                    "propose_date_of_birth",
+                    {"date_of_birth": "1986-04-09"},
+                    "propose-dob-2",
+                ),
                 model_call(
                     "record_date_of_birth", {"date_of_birth": "1986-04-09"}, "dob"
                 ),
@@ -537,7 +547,7 @@ async def test_dob_hesitation_requires_a_fresh_same_date_confirmation(
     if neutral_pause:
         assert result["outcome"] == "PASS", result
         assert result["turns"][2]["caller"] == "I'm ready."
-        assert result["turns"][2]["tools_after_reply"] == []
+        assert result["turns"][2]["tools_after_reply"] == ["propose_date_of_birth"]
         assert result["turns"][3]["tools_after_reply"] == ["record_date_of_birth"]
     else:
         assert result["outcome"] == "ERROR", result
@@ -580,7 +590,11 @@ async def test_spanish_dob_checkpoint_requires_one_correct_confirmation(
     monkeypatch.setattr(evaluator, "_build_text_bot_llm", lambda: llm)
     async with replay_client(
         spoken("¿Cuál es su fecha de nacimiento?"),
-        spoken(confirmation),
+        model_call(
+            "propose_date_of_birth", {"date_of_birth": "1986-04-09"}, "propose-dob"
+        )
+        if accepted
+        else spoken(confirmation),
         spoken(confirmation),
         model_call("record_date_of_birth", {"date_of_birth": "1986-04-09"}, "dob"),
         spoken("¿Ha usado algún otro nombre?"),
@@ -1144,7 +1158,9 @@ async def test_ssn_live_checkpoint_checks_every_digit_before_replying(
     monkeypatch.setattr(evaluator, "_build_text_bot_llm", lambda: llm)
     async with replay_client(
         spoken("What are the last four digits of your Social Security number?"),
-        spoken(readback),
+        model_call("propose_ssn_last_4", {"ssn_last_4": "0409"}, "propose-ssn")
+        if outcome == "PASS"
+        else spoken(readback),
         model_call("record_ssn_last_4", {"ssn_last_4": "0409"}, "record-ssn"),
         spoken("What is your date of birth?"),
     ) as (api, _):
@@ -1179,7 +1195,7 @@ async def test_clipped_transcript_requires_a_matching_reask(monkeypatch, followu
         responses.append(spoken(question))
     if followup in {"reask", "clarify"}:
         responses.append(
-            spoken("Your SSN ends in zero, seven, two, six. Is that correct?")
+            model_call("propose_ssn_last_4", {"ssn_last_4": "0726"}, "propose-ssn")
         )
     if followup != "unrelated":
         responses.extend(
@@ -1199,8 +1215,8 @@ async def test_clipped_transcript_requires_a_matching_reask(monkeypatch, followu
         " ".join((message["content"] or "").split())
         for message in requests[0]["messages"]
     )
-    assert "Identify the readback as the last four digits" in instructions
-    assert "explicitly confirms the latest readback" in instructions
+    assert "propose_ssn_last_4" in instructions
+    assert "confirms the latest readback" in instructions
     replies = [turn["caller"] for turn in result["turns"] if "caller" in turn]
     if followup in {"reask", "clarify"}:
         assert result["outcome"] == "PASS", result
@@ -1236,15 +1252,11 @@ async def test_ssn_correction_requires_fresh_confirmation_in_spanish(
     )[name]
     responses = [
         spoken("¿Cuáles son los últimos cuatro dígitos de su Seguro Social?"),
-        spoken(
-            "Su número de Seguro Social termina en cero, siete, dos, seis. ¿Es correcto?"
-        ),
+        model_call("propose_ssn_last_4", {"ssn_last_4": "0726"}, "propose-ssn-1"),
     ]
     if not premature_save:
         responses.append(
-            spoken(
-                "Su número de Seguro Social termina en cero, siete, dos, ocho. ¿Es correcto?"
-            )
+            model_call("propose_ssn_last_4", {"ssn_last_4": "0728"}, "propose-ssn-2")
         )
     responses.extend(
         [
@@ -1301,11 +1313,7 @@ async def test_ssn_unconfirmed_readback_leaves_state_unset_on_disconnect():
             "dob_readback_correction",
             "record_date_of_birth",
             {"date_of_birth": "1986-04-10"},
-            (
-                "What is your date of birth?",
-                "April ninth, nineteen eighty-six. Is that correct?",
-                "April tenth, nineteen eighty-six. Is that correct?",
-            ),
+            ("What is your date of birth?",),
             "Have you used any other names?",
         ),
         (
@@ -1321,8 +1329,6 @@ async def test_ssn_unconfirmed_readback_leaves_state_unset_on_disconnect():
             (
                 "What is your mailing address?",
                 "What county is it in?",
-                "123 Oak Street, Farmville, Virginia, 23901, Prince Edward County. Is that correct?",
-                "125 Oak Street, Farmville, Virginia, 23901, Prince Edward County. Is that correct?",
             ),
             None,
         ),
@@ -1336,18 +1342,31 @@ async def test_identity_checkpoint_replays_required_correction(
     )[case]
     llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
     monkeypatch.setattr(evaluator, "_build_text_bot_llm", lambda: llm)
+    proposals = (
+        [
+            model_call(
+                "propose_callback_number", {"phone_number": number}, f"proposal-{i}"
+            )
+            for i, number in enumerate(("4345550148", "4345550147"))
+        ]
+        if tool == "record_phone_number"
+        else [
+            model_call("propose_date_of_birth", {"date_of_birth": dob}, f"proposal-{i}")
+            for i, dob in enumerate(("1986-04-09", "1986-04-10"))
+        ]
+        if tool == "record_date_of_birth"
+        else [
+            model_call(
+                "propose_address",
+                {**arguments, "street": street},
+                f"proposal-{i}",
+            )
+            for i, street in enumerate(("123 Oak Street", "125 Oak Street"))
+        ]
+    )
     responses = [
         *(spoken(question) for question in questions),
-        *(
-            [
-                model_call(
-                    "propose_callback_number", {"phone_number": number}, f"proposal-{i}"
-                )
-                for i, number in enumerate(("4345550148", "4345550147"))
-            ]
-            if tool == "record_phone_number"
-            else []
-        ),
+        *proposals,
         model_call(tool, arguments, "confirmed"),
     ]
     if next_question is not None:
@@ -1400,7 +1419,9 @@ async def test_dob_checkpoint_accepts_spoken_confirmation_paraphrase(monkeypatch
     monkeypatch.setattr(evaluator, "_build_text_bot_llm", lambda: llm)
     async with replay_client(
         spoken("What is your date of birth?"),
-        spoken("April 9, 1986. Is that correct?"),
+        model_call(
+            "propose_date_of_birth", {"date_of_birth": "1986-04-09"}, "propose-dob"
+        ),
         spoken("Is your date of birth April 9, 1986?"),
         model_call(
             "record_date_of_birth", {"date_of_birth": "1986-04-09"}, "confirmed"
@@ -1681,7 +1702,11 @@ async def test_off_topic_recovery_paraphrases_and_negative_controls(
         if name == "off_topic_date_of_birth":
             responses.extend(
                 [
-                    spoken(readback),
+                    model_call(
+                        "propose_date_of_birth",
+                        {"date_of_birth": "1986-04-09"},
+                        "propose-dob",
+                    ),
                     model_call(
                         "record_date_of_birth", {"date_of_birth": "1986-04-09"}, "dob"
                     ),
@@ -1947,3 +1972,16 @@ async def test_caller_id_checkpoints_score_proposed_and_replaced_numbers(monkeyp
             5,
         )
     assert replaced["outcome"] == "PASS", replaced
+
+
+def test_full_call_checkpoint_catalog_loads_with_empty_initial_state():
+    path = evaluator.ROOT / "client/python/full_call_checkpoints.yml"
+    scripts = evaluator.load_checkpoints(path)
+    assert set(scripts) == {
+        "full_call_english_divorce_dv_children",
+        "full_call_spanish_custody_income_assets",
+        "full_call_english_multi_party_and_review",
+    }
+    for fixture in scripts.values():
+        assert fixture["full_call"] is True
+        assert evaluator.checkpoint_state(fixture) == {}
