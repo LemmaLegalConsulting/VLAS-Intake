@@ -529,11 +529,13 @@ class _ChildCollectionCache:
         state.records.append(payload)
         state.consumed[fingerprint] += 1
 
-    def has_upsert_conflict(
+    def has_unsafe_upsert_conflict(
         self,
         resource: str,
         payload: dict[str, Any],
         match_fields: tuple[str, ...],
+        *,
+        update_on_conflict: bool,
     ) -> bool:
         state = self._collections.get(resource)
         if state is None:
@@ -546,6 +548,15 @@ class _ChildCollectionCache:
         return any(
             _upsert_key(resource, record, selector_fields) == target_match
             and _CHILD_FINGERPRINTS[resource](record) != target_fingerprint
+            and (
+                not update_on_conflict
+                # Notes cannot filter the upsert by active status. Don't update
+                # an inactive note even when replacing an active note is allowed.
+                or (
+                    resource == "notes"
+                    and not _normalize_bool(record.get("active"), True)
+                )
+            )
             for record in state.records
         )
 
@@ -688,9 +699,8 @@ async def _ensure_child_record(
             _fallback_content=fallback_content,
         )
 
-    if (
-        cache.has_upsert_conflict(resource, payload, match_fields)
-        and not update_on_conflict
+    if allow_upsert and cache.has_unsafe_upsert_conflict(
+        resource, payload, match_fields, update_on_conflict=update_on_conflict
     ):
         allow_upsert = False
     request_payload = (
@@ -775,7 +785,6 @@ async def _post_fallback_note(
         body=body,
         note_type={"lookup_value_name": "General Notes"},
     ).model_dump(exclude_none=True)
-    payload["active"] = True
     result = await _ensure_child_record(
         _cache_for(session, matter_uuid, deadline, cache),
         "notes",
@@ -1005,8 +1014,8 @@ async def _save_note(
     match_fields: tuple[str, ...] = ("subject", "note_type", "body"),
     update_on_conflict: bool = False,
 ) -> RecordResult:
+    # LegalServer supplies the read-only active status on note creation.
     payload_data = payload.model_dump(exclude_none=True)
-    payload_data["active"] = True
     return await _ensure_child_record(
         _cache_for(session, matter_uuid, deadline, cache),
         "notes",
@@ -1101,7 +1110,7 @@ async def _save_case_description_note(
         "case description",
         case_description,
         cache,
-        ("subject", "note_type", "active"),
+        ("subject", "note_type"),
         update_on_conflict=True,
     )
 
@@ -1275,7 +1284,7 @@ async def save_intake_legalserver(state: dict) -> LegalServerPersistenceResult:
                         "intake review",
                         review_text,
                         cache,
-                        ("subject", "note_type", "active"),
+                        ("subject", "note_type"),
                         update_on_conflict=True,
                     )
                 )

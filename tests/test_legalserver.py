@@ -1077,8 +1077,9 @@ class TestChildReconciliation:
         post_payload = next(
             call["kwargs"]["json"] for call in session.calls if call["method"] == "POST"
         )
-        assert post_payload["active"] is True
-        assert post_payload["update"]["active"] is True
+        assert "active" not in post_payload
+        assert "update" not in post_payload
+        assert "update_data" not in post_payload
 
     @pytest.mark.asyncio
     async def test_changed_case_description_updates_stable_note(self):
@@ -1108,7 +1109,13 @@ class TestChildReconciliation:
         post_payload = next(
             call["kwargs"]["json"] for call in session.calls if call["method"] == "POST"
         )
+        assert "active" not in post_payload
+        assert post_payload["update"] == {
+            "subject": "Case Description",
+            "note_type": "General Notes",
+        }
         assert post_payload["update_data"]["body"] == "new description"
+        assert "active" not in post_payload["update_data"]
 
     @pytest.mark.asyncio
     async def test_changed_fallback_updates_stable_note(self):
@@ -1140,6 +1147,8 @@ class TestChildReconciliation:
             "note_type": "General Notes",
         }
         assert post_payload["update_data"]["body"] == "New unresolved content"
+        assert "active" not in post_payload
+        assert "active" not in post_payload["update_data"]
 
     @pytest.mark.asyncio
     async def test_fallback_note_preserves_text_from_other_intake_steps(self):
