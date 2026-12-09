@@ -1,0 +1,9 @@
+# Interpret caller language in the model, not in regex guards
+
+Understanding what a caller meant (language preference, assent, phone-number corrections, who a number belongs to) is the model's job and is improved through prompts, tool schemas, structured output, and examples. Deterministic guards in `readback.py` and related modules must not parse natural language to decide caller intent, and must not grow new regexes or cue/word lists to cover newly discovered phrasings.
+
+Guards stay structural and conservative: check that a readback happened, that a tool argument is an allowed value or well-formed, that spoken digits exist in the transcript at all, and that a model-supplied evidence quote actually appears in the caller's turns. When a guard cannot cheaply decide, it fails open to a confirmation question to the caller. It must not reject in a way that loops the caller (for example, repeatedly asking for a number they already gave).
+
+When a phrasing is misinterpreted, fix the root cause in this order: prompt wording and few-shot examples, tool schema (enums, required `caller_quote`/evidence fields, explicit `caller_explicitly_chose`-style flags), a separate small classification call, then a simpler guard rule (such as re-asking the whole value). A new pattern needs a failing case from real or simulated calls, not only a reviewer's hypothetical, and any proposal that adds substantial pattern logic to one guard is a signal to reconsider the design rather than continue enumerating edge cases.
+
+Test this behaviour end to end with caller scripts and a table of failing phrasings measured as a pass rate against the model plus prompt, not with a growing set of per-regex assertions. Review findings that only identify another unhandled phrasing for a regex guard are notes, not blockers; blockers are safety invariants, data corruption, and caller-visible loops.

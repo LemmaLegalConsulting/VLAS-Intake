@@ -4,4 +4,4 @@ Before running or adding regression, full-call, or exploratory Gemma 4 intake te
 
 ## Architecture decisions
 
-Architecture decision records live under `docs/adr/`. Reference guides for Bedrock Mantle, LegalServer uncoded intake, and the temporary Pipecat tool-stream workaround live under `docs/`.
+Architecture decision records live under `docs/adr/`; read them before changing design-level behavior, especially before adding regexes or other deterministic handling of caller language to `readback.py`. Reference guides for Bedrock Mantle, LegalServer uncoded intake, and the temporary Pipecat tool-stream workaround live under `docs/`.
