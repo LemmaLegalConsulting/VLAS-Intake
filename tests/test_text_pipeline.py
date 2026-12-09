@@ -926,6 +926,7 @@ async def test_mailing_address_schema_and_completion(
 async def test_text_session_returns_when_terminal_node_ends_pipeline():
     address_args = {
         "street": "245 Oak Ridge Road",
+        "street_2": "apartment three",
         "city": "Amelia",
         "state": "Virginia",
         "zip": "23002",
@@ -956,14 +957,19 @@ async def test_text_session_returns_when_terminal_node_ends_pipeline():
     ) as session:
         initial = await session.start()
         readback = await session.send_user_turn(
-            "245 Oak Ridge Road, Amelia, Virginia 23002, Amelia County."
+            "245 Oak Ridge Road, apartment three, Amelia, Virginia 23002, Amelia County."
         )
         assert not session.finished
-        assert "245 Oak Ridge Road" in readback.assistant_text[0]
+        assert "245 Oak Ridge Road, Apartment 3" in readback.assistant_text[0]
         turn = await session.send_user_turn("Yes, that is correct.")
 
     assert initial.assistant_text == ("What is your mailing address?",)
     assert turn.state["address"]["address"]["street"] == "245 Oak Ridge Road"
+    assert turn.state["address"]["address"]["street_2"] == "Apartment 3"
+    assert turn.current_node == "complete_intake"
+    recorder = get_telemetry(session.flow_manager)
+    assert recorder is not None
+    assert recorder.snapshot()["completed"] is True
     assert session.finished
 
 

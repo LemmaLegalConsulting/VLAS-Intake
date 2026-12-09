@@ -1195,11 +1195,16 @@ def _next_party_node(flow: FlowManager) -> NodeConfig:
     return _party_node()
 
 
+_PARTY_PAYLOAD_FIELDS = frozenset(
+    {"first", "middle", "last", "suffix", "dob", "organization_name"}
+)
+
+
 def _party_payload(args: dict[str, Any]) -> dict[str, Any]:
     party = {
         key: value
         for key, value in args.items()
-        if key not in ("phone", "phone_type") and value != ""
+        if key in _PARTY_PAYLOAD_FIELDS and value != ""
     }
     if args.get("phone"):
         phone = {"number": args["phone"]}

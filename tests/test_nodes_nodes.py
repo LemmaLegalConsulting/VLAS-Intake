@@ -815,7 +815,18 @@ async def test_record_address_valid(flow_manager, prompt_loader):
 
 
 @pytest.mark.asyncio
-async def test_record_address_valid_no_street_2(flow_manager, prompt_loader):
+@pytest.mark.parametrize(
+    ("review_state", "closing_prompt"),
+    [
+        ({}, "complete_intake_thanks"),
+        ({"case_type": {"requires_review": True}}, "complete_intake_case_review"),
+        ({"income": {"requires_review": True}}, "complete_intake_review"),
+    ],
+)
+async def test_record_address_valid_no_street_2(
+    flow_manager, prompt_loader, review_state, closing_prompt
+):
+    flow_manager.state.update(review_state)
     result, next_node = await record_address(
         flow_manager,
         street="456 Oak Ave",
@@ -832,13 +843,12 @@ async def test_record_address_valid_no_street_2(flow_manager, prompt_loader):
     assert result["address"]["state"] == "VA"
     assert result["address"]["zip"] == "22201"
     assert result["address"]["county"] == "Arlington"
+    assert next_node["name"] == "complete_intake"
     assert next_node["pre_actions"][0]["text"] == prompt_loader.get_spoken_prompt(
-        "complete_intake_thanks", "English"
+        closing_prompt, "English"
     )
     assert next_node["post_actions"] == [{"type": "end_conversation"}]
     assert next_node["respond_immediately"] is False
-    assert "intake is complete" in next_node["pre_actions"][0]["text"].lower()
-    assert next_node["pre_actions"][0]["text"].endswith("Goodbye.")
 
 
 @pytest.mark.asyncio
@@ -3049,6 +3059,7 @@ async def test_caller_ended_conversation(flow_manager, prompt_loader):
 
 def test_node_end_conversation(prompt_loader):
     node = node_end_conversation()
+    assert node["name"] == "end_conversation"
     assert node["pre_actions"][0]["text"] == prompt_loader.get_spoken_prompt(
         "end_goodbye", "English"
     )
@@ -3057,10 +3068,99 @@ def test_node_end_conversation(prompt_loader):
 
 def test_node_caller_ended_conversation(prompt_loader):
     node = node_caller_ended_conversation("Spanish")
+    assert node["name"] == "caller_ended_conversation"
     assert node["pre_actions"][0]["text"] == prompt_loader.get_spoken_prompt(
         "end_goodbye", "Spanish"
     )
     assert "post_actions" in node
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("apt. 4", "Apt 4"),
+        ("apartment three", "Apartment 3"),
+        ("apartamento cuatro", "Apartamento 4"),
+        ("unidad dos cero uno", "Unidad 201"),
+        ("Suite 12", "Suite 12"),
+        ("Unit 04-B", "Unit 04-B"),
+        ("Rear entrance", "Rear entrance"),
+    ],
+)
+def test_normalize_address_unit(raw, expected):
+    from intake_bot.models.validator import normalize_address_unit
+
+    assert normalize_address_unit(raw) == expected
+
+
+@pytest.mark.asyncio
+async def test_record_address_normalizes_accented_state_consistently(flow_manager):
+    from intake_bot.models.validator import normalize_address_components
+    from intake_bot.nodes.nodes import propose_address
+    from intake_bot.nodes.readback import transition_readback_error
+
+    result, _next_node = await record_address(
+        flow_manager,
+        street="123 Calle José",
+        street_2="apartamento tres",
+        city="Martinsville",
+        state="Vírginia",
+        zip="24112",
+        county="Henry County",
+    )
+    assert result["status"] == Status.SUCCESS
+    assert result["address"]["street"] == "123 Calle Jose"
+    assert result["address"]["street_2"] == "Apartamento 3"
+    assert result["address"]["state"] == "VA"
+    assert result["address"]["county"] == "Henry"
+
+    # Non-VA full state name must round-trip through propose_address -> record_address confirmation.
+    nc_args = {
+        "street": "100 Main St",
+        "street_2": "",
+        "city": "Raleigh",
+        "state": "North Carolina",
+        "zip": "27601",
+        "county": "in the county as Wake County",
+    }
+    propose_res, _ = await propose_address(flow_manager, **nc_args)
+    assert propose_res["status"] == "pending"
+    assert propose_res["address"]["state"] == "North Carolina"
+    assert propose_res["address"]["county"] == "Wake"
+    pending_prompt = flow_manager.state["_pending_address"]["prompt"]
+    assert (
+        transition_readback_error(
+            "record_address",
+            nc_args,
+            [
+                {"role": "assistant", "content": pending_prompt},
+                {"role": "user", "content": "Yes, that is correct."},
+            ],
+            flow_manager.state,
+        )
+        is None
+    )
+    # Normalization is idempotent on nested county prefixes.
+    once = normalize_address_components(county="in the county as Henry")
+    twice = normalize_address_components(county=once["county"])
+    assert once["county"] == "Henry"
+    assert twice["county"] == "Henry"
+
+
+@pytest.mark.asyncio
+async def test_propose_callback_number_invalid_clears_existing_pending(
+    flow_manager, patch_validator
+):
+    from intake_bot.nodes.nodes import propose_callback_number
+
+    patch_validator.check_phone_number = AsyncMock(return_value=(False, "123"))
+    flow_manager.state["_pending_callback"] = "+14345550126"
+    flow_manager.state["_pending_callback_prompt"] = "Your callback number is..."
+    result, next_node = await propose_callback_number(flow_manager, "123")
+    assert result["status"] == "error"
+    assert next_node is None
+    assert "_pending_callback" not in flow_manager.state
+    assert "_pending_callback_prompt" not in flow_manager.state
 
 
 @pytest.mark.asyncio

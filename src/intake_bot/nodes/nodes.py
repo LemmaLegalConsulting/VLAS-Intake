@@ -55,6 +55,7 @@ from intake_bot.models.validator import (
     HouseholdMembers,
     NameTypeValue,
     PhoneTypeCaller,
+    normalize_address_components,
 )
 from intake_bot.nodes.readback import (
     additional_names_prompt,
@@ -500,7 +501,7 @@ def _build_step_node(
 
 
 def _build_static_tts_node(
-    text: str, post_actions: list[dict] | None = None
+    text: str, post_actions: list[dict] | None = None, *, name: str | None = None
 ) -> NodeConfig:
     node: dict[str, Any] = {
         "task_messages": [],
@@ -508,6 +509,8 @@ def _build_static_tts_node(
         "functions": [],
         "respond_immediately": False,
     }
+    if name is not None:
+        node["name"] = name
     if post_actions is not None:
         node["post_actions"] = post_actions
     return cast(NodeConfig, node)
@@ -986,6 +989,7 @@ def node_complete_intake(
             language,
         ),
         post_actions=[{"type": "end_conversation"}],
+        name="complete_intake",
     )
 
 
@@ -997,6 +1001,7 @@ def _intake_completion_node(flow_manager: FlowManager) -> NodeConfig:
                 "complete_intake_case_review", _caller_language(flow_manager)
             ),
             post_actions=[{"type": "end_conversation"}],
+            name="complete_intake",
         )
     requires_review = bool(
         flow_manager.state.get("household_identity_review")
@@ -1250,6 +1255,7 @@ def _node_referral_and_end(
     return _build_static_tts_node(
         spoken_text,
         post_actions=[{"type": "end_conversation"}],
+        name="referral_end",
     )
 
 
@@ -2870,31 +2876,31 @@ def _normalize_address_fields(
     zip: str = "",
     county: str = "",
 ) -> Address:
-    normalized_state = state
-    if isinstance(state, str):
-        normalized_state = {"virginia": "VA"}.get(
-            state.strip().casefold(), state.strip()
+    if all(isinstance(val, str) for val in (street, city, state, zip, county)) and (
+        street_2 is None or isinstance(street_2, str)
+    ):
+        normalized = normalize_address_components(
+            street=street,
+            street_2=street_2,
+            city=city,
+            state=state,
+            zip=zip,
+            county=county,
         )
-    normalized_county = county
-    if isinstance(county, str):
-        normalized_county = re.sub(
-            r"^(?:and\s+)?(?:the\s+)?county\s+as\s+",
-            "",
-            county.strip(),
-            flags=re.IGNORECASE,
+        return Address.model_validate(
+            {
+                **normalized,
+                "street_2": normalized["street_2"] or None,
+            }
         )
-        if normalized_county.casefold().startswith("in "):
-            normalized_county = normalized_county[3:].strip()
-        if normalized_county.casefold().endswith(" county"):
-            normalized_county = normalized_county[:-7].strip()
     return Address.model_validate(
         {
             "street": street,
             "street_2": street_2,
             "city": city,
-            "state": normalized_state,
+            "state": state,
             "zip": zip,
-            "county": normalized_county,
+            "county": county,
         }
     )
 
@@ -2931,7 +2937,7 @@ async def propose_address(
         "street": address_validated.street,
         "street_2": address_validated.street_2 or "",
         "city": address_validated.city,
-        "state": address_validated.state.upper(),
+        "state": address_validated.state,
         "zip": address_validated.zip,
         "county": address_validated.county,
     }
@@ -3087,6 +3093,7 @@ def node_end_conversation(language: str = "English") -> NodeConfig:
     return _build_static_tts_node(
         prompts.get_spoken_prompt("end_goodbye", language),
         post_actions=[{"type": "end_conversation"}],
+        name="end_conversation",
     )
 
 
@@ -3098,10 +3105,8 @@ async def caller_ended_conversation(
 
 
 def node_caller_ended_conversation(language: str = "English") -> NodeConfig:
-    return {
-        **_build_static_tts_node(
-            prompts.get_spoken_prompt("end_goodbye", language),
-            post_actions=[{"type": "end_conversation"}],
-        ),
-        "name": CALLER_ENDED_NODE,
-    }
+    return _build_static_tts_node(
+        prompts.get_spoken_prompt("end_goodbye", language),
+        post_actions=[{"type": "end_conversation"}],
+        name=CALLER_ENDED_NODE,
+    )

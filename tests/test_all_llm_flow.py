@@ -596,7 +596,12 @@ async def test_all_llm_collects_unknown_optional_party_details_without_validatio
         spoken("Who is on the other side?"),
         tool_response(
             name="record_individual_party",
-            arguments={"first": "Aldous", "last": "Snow"},
+            # Undeclared model fields must not bypass the flat phone parameter.
+            arguments={
+                "first": "Aldous",
+                "last": "Snow",
+                "phones": [{"number": "+14345550147"}],
+            },
         )[1:],
         spoken("Do you know his phone number, birth date, or suffix?"),
         tool_response(name="finish_party_details", arguments={})[1:],

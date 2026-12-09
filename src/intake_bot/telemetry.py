@@ -20,6 +20,7 @@ TERMINAL_NODES = frozenset(
     {
         "complete_intake",
         "end_conversation",
+        "referral_end",
         "caller_ended_conversation",
         "service_area_unserved",
         "service_area_unresolved",

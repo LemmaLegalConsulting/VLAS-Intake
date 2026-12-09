@@ -1,3 +1,4 @@
+import re
 import unicodedata
 from datetime import date
 from enum import Enum
@@ -29,6 +30,82 @@ def normalize_to_ascii(v: str | None) -> str | None:
 ######################################################################
 # Address
 ######################################################################
+
+
+_UNIT_LABELS = {
+    "apartment": "Apartment",
+    "apt": "Apt",
+    "suite": "Suite",
+    "ste": "Ste",
+    "unit": "Unit",
+    "apartamento": "Apartamento",
+    "unidad": "Unidad",
+}
+_UNIT_DIGITS = {
+    word: str(digit)
+    for words in (
+        "zero one two three four five six seven eight nine",
+        "cero uno dos tres cuatro cinco seis siete ocho nueve",
+    )
+    for digit, word in enumerate(words.split())
+}
+
+
+def normalize_address_unit(value: str) -> str:
+    """Format a labeled numeric unit without guessing at other unit identifiers."""
+    match = re.fullmatch(r"([a-z]+)\.?\s+(.+)", value.strip(), re.IGNORECASE)
+    if match is None:
+        return value
+    raw_label, identifier = match.groups()
+    label = _UNIT_LABELS.get(raw_label.casefold())
+    if label is None:
+        return value
+    if re.fullmatch(r"[0-9]+", identifier):
+        return f"{label} {identifier}"
+    words = identifier.casefold().split()
+    if all(word in _UNIT_DIGITS for word in words):
+        return f"{label} {''.join(_UNIT_DIGITS[word] for word in words)}"
+    return value
+
+
+def normalize_address_components(
+    *,
+    street: str = "",
+    street_2: str | None = None,
+    city: str = "",
+    state: str = "",
+    zip: str = "",
+    county: str = "",
+) -> dict[str, str]:
+    """Normalize address fields identically for confirmation checks and persistence."""
+    raw_state = (normalize_to_ascii(state) or "").strip()
+    norm_state = {"virginia": "VA"}.get(
+        raw_state.casefold(),
+        raw_state.upper() if len(raw_state) == 2 else raw_state,
+    )
+    raw_county = (normalize_to_ascii(county) or "").strip()
+    norm_county = raw_county
+    while True:
+        updated = re.sub(
+            r"^(?:(?:in\s+)?(?:(?:and\s+)?(?:the\s+)?county\s+as\s+)|in\s+)",
+            "",
+            norm_county,
+            flags=re.IGNORECASE,
+        ).strip()
+        if updated.casefold().endswith(" county"):
+            updated = updated[:-7].strip()
+        if updated == norm_county:
+            break
+        norm_county = updated
+    raw_street_2 = (normalize_to_ascii(street_2) or "").strip()
+    return {
+        "street": (normalize_to_ascii(street) or "").strip(),
+        "street_2": normalize_address_unit(raw_street_2) if raw_street_2 else "",
+        "city": (normalize_to_ascii(city) or "").strip(),
+        "state": norm_state,
+        "zip": (normalize_to_ascii(zip) or "").strip(),
+        "county": norm_county,
+    }
 
 
 class Address(BaseModel):
@@ -65,6 +142,11 @@ class Address(BaseModel):
         if not v:
             return None
         return v
+
+    @field_validator("street_2")
+    @classmethod
+    def normalize_unit(cls, v: str | None) -> str | None:
+        return normalize_address_unit(v) if v is not None else None
 
     model_config = ConfigDict(use_enum_values=True)
 

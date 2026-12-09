@@ -20,6 +20,7 @@ from typing import Any
 
 from intake_bot.caller_stop import answer_before_caller_stop, is_readback_assent
 from intake_bot.models.intake_names import normalize_additional_names
+from intake_bot.models.validator import normalize_address_components
 from intake_bot.services.reference_data import non_va_state_name
 
 _DIGITS = {
@@ -586,24 +587,14 @@ def _pending_additional_names_confirmed(
 
 
 def _canonical_address(args: Mapping[str, object]) -> dict[str, str]:
-    raw_state = str(args.get("state") or "").strip()
-    norm_state = {"virginia": "VA"}.get(raw_state.casefold(), raw_state.upper())
-    raw_county = str(args.get("county") or "").strip()
-    norm_county = re.sub(
-        r"^(?:and\s+)?(?:the\s+)?county\s+as\s+", "", raw_county, flags=re.IGNORECASE
+    return normalize_address_components(
+        street=str(args.get("street") or ""),
+        street_2=str(args.get("street_2") or ""),
+        city=str(args.get("city") or ""),
+        state=str(args.get("state") or ""),
+        zip=str(args.get("zip") or ""),
+        county=str(args.get("county") or ""),
     )
-    if norm_county.casefold().startswith("in "):
-        norm_county = norm_county[3:].strip()
-    if norm_county.casefold().endswith(" county"):
-        norm_county = norm_county[:-7].strip()
-    return {
-        "street": str(args.get("street") or "").strip(),
-        "street_2": str(args.get("street_2") or "").strip(),
-        "city": str(args.get("city") or "").strip(),
-        "state": norm_state,
-        "zip": str(args.get("zip") or "").strip(),
-        "county": norm_county,
-    }
 
 
 def _pending_address_confirmed(
