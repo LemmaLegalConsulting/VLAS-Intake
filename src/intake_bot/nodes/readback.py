@@ -447,12 +447,15 @@ def _pending_confirmed(
     *,
     pending_digits: str = "",
     allowed_digit_tokens: Sequence[str] = (),
+    require_current_prompt: bool = False,
 ) -> bool:
     exchange = _latest_readback_exchange(messages)
     if exchange is None:
         return False
     question, answer = exchange
-    if question != prompt.strip() and not _prompt_was_spoken(messages, prompt):
+    if question != prompt.strip() and (
+        require_current_prompt or not _prompt_was_spoken(messages, prompt)
+    ):
         return False
     return is_natural_readback_confirmation(
         answer,
@@ -475,7 +478,9 @@ def pending_callback_confirmed(
     language = state.get("language", {}).get("language", "English")
     prompt = state.get("_pending_callback_prompt") or callback_prompt(number, language)
     digits = _normalize_us_phone_digits(re.sub(r"\D", "", number))
-    return _pending_confirmed(messages, prompt, pending_digits=digits)
+    return _pending_confirmed(
+        messages, prompt, pending_digits=digits, require_current_prompt=True
+    )
 
 
 def _canonical_legal_name(args: Mapping[str, object]) -> dict[str, str]:

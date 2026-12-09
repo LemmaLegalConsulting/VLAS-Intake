@@ -243,6 +243,20 @@ def test_natural_readback_confirmation_blocks_conflicting_digits_but_allows_matc
 # ---------------------------------------------------------------------------
 
 
+def test_rejected_callback_cannot_be_confirmed_by_an_unrelated_yes():
+    number = "+14345550148"
+    state = {"_pending_callback": number}
+    messages = [
+        {"role": "assistant", "content": callback_prompt(number, "English")},
+        {"role": "user", "content": "No, it starts with 804."},
+        {"role": "assistant", "content": "Can you repeat the full callback number?"},
+        {"role": "user", "content": "Yes."},
+    ]
+    assert transition_readback_error(
+        "record_phone_number", {"phone_number": number}, messages, state
+    )
+
+
 def test_pending_callback_confirmed_checks_prompt_and_digits():
     prompt = callback_prompt("+14345550148", "English")
     state = {"_pending_callback": "+14345550148", "_pending_callback_prompt": prompt}
