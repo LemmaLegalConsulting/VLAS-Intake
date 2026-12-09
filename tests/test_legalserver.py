@@ -2658,7 +2658,17 @@ async def test_pipeline_finished_preserves_caller_ended_intake(
     monkeypatch.setattr(
         "intake_bot.services.legalserver.aiohttp.ClientSession", lambda **kwargs: fake
     )
+    confirmed_dob = (
+        field == "date_of_birth" and bool(expected_matter) and arguments is not None
+    )
     responses = [ScriptedLLMResponse(text=question)] if question else []
+    if confirmed_dob:
+        responses = [
+            ScriptedLLMResponse(text="What is your date of birth?"),
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall("propose_date_of_birth", arguments)
+            ),
+        ]
     if field == "case_type":
         # The application speaks the initial question and owns classification.
         async def unclassified(*args, **kwargs):
@@ -2668,7 +2678,12 @@ async def test_pipeline_finished_preserves_caller_ended_intake(
     if arguments is not None:
         responses.append(
             ScriptedLLMResponse(
-                function_call=ScriptedFunctionCall(f"record_{field}", arguments)
+                function_call=ScriptedFunctionCall(
+                    f"record_{field}",
+                    {**arguments, "caller_quote": answer}
+                    if confirmed_dob
+                    else arguments,
+                )
             )
         )
     llm = ScriptedLLMService(responses)
@@ -2681,13 +2696,10 @@ async def test_pipeline_finished_preserves_caller_ended_intake(
         flow = session.flow_manager
         if scenario != "nameless":
             flow.state["names"] = {"names": [{"first": "Avery", "last": "Example"}]}
-        if field == "date_of_birth" and expected_matter and arguments:
-            flow.state["_pending_dob"] = {
-                "date_of_birth": arguments["date_of_birth"],
-                "prompt": question,
-            }
         register_intake_persistence(session.worker, flow, get_telemetry(flow))
         await session.start()
+        if confirmed_dob:
+            await session.send_user_turn("April 9, 1986.")
         turn = await session.send_user_turn(
             f"{answer} Please end this call now.".strip()
         )
@@ -2869,7 +2881,12 @@ async def test_pipeline_finished_omits_unconfirmed_ssn_from_legalserver(
             ScriptedLLMResponse(
                 function_call=ScriptedFunctionCall(
                     "record_ssn_last_4",
-                    {"ssn_last_4": confirmed_digits},
+                    {
+                        "ssn_last_4": confirmed_digits,
+                        "caller_quote": "Sí."
+                        if ending == "corrected_spanish"
+                        else "Yes.",
+                    },
                 )
             )
         )
@@ -2907,7 +2924,13 @@ async def test_pipeline_finished_omits_unconfirmed_ssn_from_legalserver(
             ),
             ScriptedLLMResponse(
                 function_call=ScriptedFunctionCall(
-                    "record_name", {"first": "Ana", "middle": "", "last": "Peña"}
+                    "record_name",
+                    {
+                        "first": "Ana",
+                        "middle": "",
+                        "last": "Peña",
+                        "caller_quote": "Sí.",
+                    },
                 )
             ),
         ]

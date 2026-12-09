@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+from unittest.mock import AsyncMock
 
 import pytest
+from pipecat.frames.frames import LLMTextFrame
+from pipecat.services.llm_service import FunctionCallParams
 
 from intake_bot.bot import AllLLMService
 from intake_bot.nodes.nodes import (
@@ -21,16 +24,20 @@ from intake_bot.nodes.readback import (
     dob_prompt,
     final_answer_error,
     final_service_area_location,
-    is_natural_readback_confirmation,
     language_choice_error,
     legal_name_prompt,
-    pending_callback_confirmed,
     ssn_prompt,
     transition_readback_error,
 )
 from intake_bot.nodes.utils import save_state_to_json
-from intake_bot.testing.text_pipeline import TextSession
-from tests.fixtures.tool_stream import replay_client
+from intake_bot.readback_turn import CallerReply, ReadbackSpeakFrame, _Readback
+from intake_bot.testing.text_pipeline import (
+    ScriptedFunctionCall,
+    ScriptedLLMResponse,
+    ScriptedLLMService,
+    TextSession,
+)
+from tests.fixtures.tool_stream import chunk, replay_client, tool
 from tests.test_all_llm_income_transitions import model_call, spoken
 
 # ---------------------------------------------------------------------------
@@ -150,282 +157,156 @@ def test_app_owned_prompt_builders_english_and_spanish():
 
 
 # ---------------------------------------------------------------------------
-# Natural real-world confirmation vs. blockers
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "reply",
-    [
-        "Yes.",
-        "Yeah, that's right.",
-        "Yep.",
-        "Okay.",
-        "OK, thank you.",
-        "Uh-huh.",
-        "Mm-hmm.",
-        "Sounds good.",
-        "You got it.",
-        "Yes ma'am, thank you.",
-        "Yes, that spelling is correct.",
-        "Yes, that's my nickname.",
-        "Yes, there are no other parties.",
-        "Yes, and nobody else.",
-        "Yes, that's right, no middle name.",
-        "Sí.",
-        "Sí, es correcto.",
-        "Está bien.",
-        "Claro que sí.",
-        "De acuerdo.",
-        "Dale.",
-        "Sí, señora, gracias.",
-        "Sí, eso es correcto, no hay otras partes.",
-        "Yes. Please hang up.",
-        "Sí. Cuelgue, por favor.",
-    ],
-)
-def test_natural_readback_confirmation_accepts_real_world_en_and_es_assent(reply):
-    assert is_natural_readback_confirmation(reply) is True
-
-
-@pytest.mark.parametrize(
-    "reply",
-    [
-        "",
-        "No.",
-        "No, that's wrong.",
-        "Yes, except the last digit is 8.",
-        "Yes, but my middle name is Marie.",
-        "Sí, pero es el ocho de abril.",
-        "Actually, change it to 1987.",
-        "Wait, give me a second.",
-        "Okay, hold on a moment.",
-        "Espere un momento.",
-        "Maybe, I am not sure yet.",
-        "Tal vez.",
-        "I don't know.",
-        "I decline to confirm.",
-        "Prefiero no decirlo.",
-        "Is that right?",
-        "¿Es correcto?",
-        "I live in Richmond.",
-        "My court hearing is June 12.",
-        "Please hang up.",
-    ],
-)
-def test_natural_readback_confirmation_blocks_negations_corrections_pauses_uncertainty_and_off_topic(
-    reply,
-):
-    assert is_natural_readback_confirmation(reply) is False
-
-
-def test_natural_readback_confirmation_blocks_conflicting_digits_but_allows_matching_echo():
-    assert is_natural_readback_confirmation("Yes, 0409.", pending_digits="0409") is True
-    assert (
-        is_natural_readback_confirmation("Yes, 0408.", pending_digits="0409") is False
-    )
-    assert (
-        is_natural_readback_confirmation(
-            "Yes, April 9, 1986.", allowed_digit_tokens=("1986", "4", "04", "9", "09")
-        )
-        is True
-    )
-    assert (
-        is_natural_readback_confirmation(
-            "Yes, April 10, 1986.", allowed_digit_tokens=("1986", "4", "04", "9", "09")
-        )
-        is False
-    )
-
-
-# ---------------------------------------------------------------------------
-# Unified pending-proposal structural gates across all 7 readback fields
+# Structural guard checks: meaning belongs to the model, not a cue list.
 # ---------------------------------------------------------------------------
 
 
 def test_rejected_callback_cannot_be_confirmed_by_an_unrelated_yes():
     number = "+14345550148"
-    state = {"_pending_callback": number}
+    prompt = callback_prompt(number)
+    state = {"_pending_callback": number, "_pending_callback_prompt": prompt}
     messages = [
-        {"role": "assistant", "content": callback_prompt(number, "English")},
+        {"role": "assistant", "content": prompt},
         {"role": "user", "content": "No, it starts with 804."},
         {"role": "assistant", "content": "Can you repeat the full callback number?"},
         {"role": "user", "content": "Yes."},
     ]
     assert transition_readback_error(
-        "record_phone_number", {"phone_number": number}, messages, state
+        "record_phone_number",
+        {"phone_number": number, "caller_quote": "Yes."},
+        messages,
+        state,
     )
 
 
-def test_pending_callback_confirmed_checks_prompt_and_digits():
-    prompt = callback_prompt("+14345550148", "English")
-    state = {"_pending_callback": "+14345550148", "_pending_callback_prompt": prompt}
-    ok_messages = [
-        {"role": "assistant", "content": prompt},
-        {"role": "user", "content": "Uh-huh, sounds right."},
-    ]
-    assert pending_callback_confirmed(ok_messages, state) is True
-    assert (
-        transition_readback_error(
-            "record_phone_number", {"phone_number": "4345550148"}, ok_messages, state
-        )
-        is None
-    )
-    # Mismatched number is blocked even with assent.
-    assert (
-        transition_readback_error(
-            "record_phone_number", {"phone_number": "4345550199"}, ok_messages, state
-        )
-        is not None
-    )
-    # Missing pending proposal is blocked.
-    assert (
-        transition_readback_error(
-            "record_phone_number", {"phone_number": "4345550148"}, ok_messages, {}
-        )
-        is not None
-    )
+_name = {"first": "Avery", "middle": "", "last": "Example", "suffix": ""}
+_names = [{**_name, "type": "Maiden Name"}]
+_address = {
+    "street": "125 Oak Street",
+    "street_2": "Apt 4B",
+    "city": "Farmville",
+    "state": "VA",
+    "zip": "23901",
+    "county": "Prince Edward",
+}
+_parties = [{"organization_name": "Franklin Properties LLC"}]
 
 
-def test_transition_readback_error_requires_matching_pending_proposal_for_all_fields():
-    # Legal name
-    name_prompt = legal_name_prompt(first="Avery", last="Example", language="English")
-    name_state = {
-        "_pending_legal_name": {
-            "first": "Avery",
-            "middle": "",
-            "last": "Example",
-            "suffix": "",
-            "prompt": name_prompt,
-        }
-    }
-    name_msgs = [
-        {"role": "assistant", "content": name_prompt},
-        {"role": "user", "content": "Okay, yes."},
-    ]
-    assert (
-        transition_readback_error(
+@pytest.mark.parametrize(
+    ("tool", "prompt", "state", "matching", "mismatch"),
+    [
+        (
+            "record_phone_number",
+            callback_prompt("+14345550148"),
+            {
+                "_pending_callback": "+14345550148",
+                "_pending_callback_prompt": callback_prompt("+14345550148"),
+            },
+            {"phone_number": "4345550148"},
+            {"phone_number": "4345550147"},
+        ),
+        (
             "record_name",
-            {"first": "Avery", "middle": "", "last": "Example"},
-            name_msgs,
-            name_state,
-        )
-        is None
-    )
-    assert (
-        transition_readback_error(
-            "record_name",
-            {"first": "Avery", "middle": "", "last": "Different"},
-            name_msgs,
-            name_state,
-        )
-        is not None
-    )
-    assert (
-        transition_readback_error(
-            "record_name",
-            {"first": "Avery", "middle": "", "last": "Example"},
-            name_msgs,
-            {},
-        )
-        is not None
-    )
-
-    # SSN
-    s_prompt = ssn_prompt("0409", "English")
-    ssn_state = {"_pending_ssn_last_4": {"digits": "0409", "prompt": s_prompt}}
-    ssn_msgs = [
-        {"role": "assistant", "content": s_prompt},
-        {"role": "user", "content": "Yep."},
-    ]
-    assert (
-        transition_readback_error(
-            "record_ssn_last_4", {"ssn_last_4": "0409"}, ssn_msgs, ssn_state
-        )
-        is None
-    )
-    assert (
-        transition_readback_error(
-            "record_ssn_last_4", {"ssn_last_4": "0408"}, ssn_msgs, ssn_state
-        )
-        is not None
-    )
-
-    # DOB (including pause then re-ask)
-    d_prompt = dob_prompt("1986-04-09", "English")
-    dob_state = {"_pending_dob": {"date_of_birth": "1986-04-09", "prompt": d_prompt}}
-    pause_msgs = [
-        {"role": "assistant", "content": d_prompt},
-        {"role": "user", "content": "Wait a second."},
-        {"role": "assistant", "content": "Take your time."},
-        {"role": "user", "content": "Okay, I'm ready."},
-    ]
-    # "Take your time." has no '?', so "Okay, I'm ready." cannot commit DOB.
-    assert (
-        transition_readback_error(
+            legal_name_prompt(**_name),
+            {"_pending_legal_name": {**_name, "prompt": legal_name_prompt(**_name)}},
+            _name,
+            {**_name, "nickname": "Not read back"},
+        ),
+        (
+            "record_names",
+            additional_names_prompt(_names),
+            {
+                "_pending_additional_names": {
+                    "names": _names,
+                    "prompt": additional_names_prompt(_names),
+                }
+            },
+            {"names": _names},
+            {"names": [{**_names[0], "first": "Different"}]},
+        ),
+        (
+            "record_ssn_last_4",
+            ssn_prompt("0409"),
+            {"_pending_ssn_last_4": {"digits": "0409", "prompt": ssn_prompt("0409")}},
+            {"ssn_last_4": "04-09"},
+            {"ssn_last_4": "0408"},
+        ),
+        (
             "record_date_of_birth",
+            dob_prompt("1986-04-09"),
+            {
+                "_pending_dob": {
+                    "date_of_birth": "1986-04-09",
+                    "prompt": dob_prompt("1986-04-09"),
+                }
+            },
             {"date_of_birth": "1986-04-09"},
-            pause_msgs,
-            dob_state,
-        )
-        is not None
-    )
-    resumed_msgs = [
-        *pause_msgs,
-        {"role": "assistant", "content": d_prompt},
-        {"role": "user", "content": "Okay."},
-    ]
-    assert (
-        transition_readback_error(
-            "record_date_of_birth",
-            {"date_of_birth": "1986-04-09"},
-            resumed_msgs,
-            dob_state,
-        )
-        is None
-    )
-
-    # Adverse parties (empty list allowed directly; non-empty requires pending_summary)
-    assert (
-        transition_readback_error(
+            {"date_of_birth": "1986-04-10"},
+        ),
+        (
+            "record_address",
+            address_prompt(_address),
+            {
+                "_pending_address": {
+                    "address": _address,
+                    "prompt": address_prompt(_address),
+                }
+            },
+            _address,
+            {**_address, "street_2": "Apt 4C"},
+        ),
+        (
             "finish_adverse_parties",
+            adverse_parties_prompt(_parties),
+            {
+                "_llm_parties": {
+                    "parties": _parties,
+                    "pending_summary": {
+                        "parties": _parties,
+                        "prompt": adverse_parties_prompt(_parties),
+                    },
+                }
+            },
             {"confirmed": True},
-            [],
-            {"_llm_parties": {"parties": []}},
-        )
-        is None
-    )
-    parties = [{"organization_name": "Franklin Properties LLC"}]
-    p_prompt = adverse_parties_prompt(parties, "English")
-    party_state = {
-        "_llm_parties": {
-            "parties": parties,
-            "pending_summary": {"parties": parties, "prompt": p_prompt},
-        }
-    }
-    party_msgs = [
-        {"role": "assistant", "content": p_prompt},
-        {"role": "user", "content": "Yes, that's correct."},
-    ]
+            None,
+        ),
+    ],
+)
+def test_transition_readback_error_checks_each_value_and_quote(
+    tool, prompt, state, matching, mismatch
+):
+    # No traditional assent word is necessary, even in Spanish.
+    text = "Le atinó a todo lo que dije."
+    readback = CallerReply(_Readback(ReadbackSpeakFrame(prompt), tool), object(), text)
+    arguments = {**matching, "caller_quote": text}
+    assert transition_readback_error(tool, arguments, [], state, readback) is None
+    assert transition_readback_error(tool, arguments, [], state) is not None
+    assert transition_readback_error(tool, matching, [], state, readback) is not None
     assert (
         transition_readback_error(
-            "finish_adverse_parties", {"confirmed": True}, party_msgs, party_state
-        )
-        is None
-    )
-    # Adding a new party invalidates pending_summary match.
-    mutated_state = {
-        "_llm_parties": {
-            "parties": [*parties, {"first": "Gerald", "last": "Franklin"}],
-            "pending_summary": {"parties": parties, "prompt": p_prompt},
-        }
-    }
-    assert (
-        transition_readback_error(
-            "finish_adverse_parties", {"confirmed": True}, party_msgs, mutated_state
+            tool, {**arguments, "caller_quote": prompt}, [], state, readback
         )
         is not None
     )
+    if mismatch is None:
+        draft = state["_llm_parties"]
+        changed = {
+            "_llm_parties": {
+                **draft,
+                "parties": [*_parties, {"first": "Gerald", "last": "Franklin"}],
+            }
+        }
+        assert (
+            transition_readback_error(tool, arguments, [], changed, readback)
+            is not None
+        )
+    else:
+        assert (
+            transition_readback_error(
+                tool, {**mismatch, "caller_quote": text}, [], state, readback
+            )
+            is not None
+        )
 
 
 @pytest.mark.asyncio
@@ -462,7 +343,9 @@ async def test_premature_and_mismatched_writes_require_proposal_first():
         model_call("propose_date_of_birth", {"date_of_birth": "1986-04-09"}, "propose"),
         model_call("record_date_of_birth", {"date_of_birth": "1980-04-09"}, "mismatch"),
         model_call(
-            "record_date_of_birth", {"date_of_birth": "1986-04-09"}, "confirmed"
+            "record_date_of_birth",
+            {"date_of_birth": "1986-04-09", "caller_quote": "Okay, sounds right."},
+            "confirmed",
         ),
         spoken("Have you used any other names?"),
     ) as (api, _):
@@ -478,6 +361,90 @@ async def test_premature_and_mismatched_writes_require_proposal_first():
             saved = await session.send_user_turn("Okay, sounds right.")
             assert saved.current_node == "record_names"
             assert saved.state["date_of_birth"]["date_of_birth"] == "1986-04-09"
+
+
+@pytest.mark.asyncio
+async def test_identical_model_readback_does_not_reopen_a_spent_proposal():
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    pending = {"date_of_birth": "1986-04-09"}
+    text = "Exactly the date I gave you."
+    async with replay_client(
+        spoken("What is your date of birth?"),
+        model_call("propose_date_of_birth", pending, "propose"),
+        spoken(dob_prompt(pending["date_of_birth"])),
+        model_call("record_date_of_birth", {**pending, "caller_quote": text}, "fake"),
+        model_call("propose_date_of_birth", pending, "repeat"),
+        model_call("record_date_of_birth", {**pending, "caller_quote": text}, "real"),
+        spoken("Have you used any other names?"),
+    ) as (api, _):
+        llm._client = api
+        async with TextSession(
+            llm=llm, initial_node=node_record_date_of_birth()
+        ) as session:
+            await session.start()
+            await session.send_user_turn("April ninth, nineteen eighty-six.")
+            await session.send_user_turn("Could you repeat that?")
+            repeated = await session.send_user_turn(text)
+            assert "date_of_birth" not in repeated.state
+            assert repeated.assistant_text == (dob_prompt(pending["date_of_birth"]),)
+            saved = await session.send_user_turn(text)
+            assert saved.state["date_of_birth"] == pending
+
+
+@pytest.mark.asyncio
+async def test_correction_and_commit_in_same_model_batch_require_a_new_reply():
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    corrected = {"date_of_birth": "1986-04-10"}
+    correction = "Yes, except it was the tenth."
+    confirmation = "You have it now."
+    async with replay_client(
+        spoken("What is your date of birth?"),
+        model_call("propose_date_of_birth", {"date_of_birth": "1986-04-09"}, "propose"),
+        [
+            chunk(
+                {
+                    "tool_calls": [
+                        tool(
+                            0,
+                            id="correction",
+                            name="propose_date_of_birth",
+                            arguments=json.dumps(corrected),
+                        )
+                    ]
+                }
+            ),
+            chunk(
+                {
+                    "tool_calls": [
+                        tool(
+                            1,
+                            id="premature",
+                            name="record_date_of_birth",
+                            arguments=json.dumps(
+                                {**corrected, "caller_quote": correction}
+                            ),
+                        )
+                    ]
+                }
+            ),
+            chunk(finish_reason="tool_calls"),
+        ],
+        model_call(
+            "record_date_of_birth", {**corrected, "caller_quote": confirmation}, "save"
+        ),
+        spoken("Have you used any other names?"),
+    ) as (api, _):
+        llm._client = api
+        async with TextSession(
+            llm=llm, initial_node=node_record_date_of_birth()
+        ) as session:
+            await session.start()
+            await session.send_user_turn("April ninth, nineteen eighty-six.")
+            repeated = await session.send_user_turn(correction)
+            assert "date_of_birth" not in repeated.state
+            assert repeated.assistant_text == (dob_prompt(corrected["date_of_birth"]),)
+            saved = await session.send_user_turn(confirmation)
+            assert saved.state["date_of_birth"] == corrected
 
 
 @pytest.mark.asyncio
@@ -505,6 +472,89 @@ async def test_ssn_skip_requires_an_explicit_refusal_even_after_digits():
             )
             assert skipped.current_node == "record_date_of_birth"
             assert skipped.state["ssn_last_4"]["ssn_last_4"] == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stale_reply", ["Can you repeat that?", "I prefer not to answer."]
+)
+@pytest.mark.parametrize(
+    ("field", "node", "arguments", "question", "next_question"),
+    [
+        (
+            "date_of_birth",
+            node_record_date_of_birth,
+            {"date_of_birth": ""},
+            "What is your date of birth?",
+            "Have you used any other names?",
+        ),
+        (
+            "ssn_last_4",
+            node_record_ssn_last_4,
+            {"ssn_unavailable_reason": "refused"},
+            "What are the last four digits of your Social Security number?",
+            "What is your date of birth?",
+        ),
+    ],
+)
+async def test_late_skip_cannot_use_a_new_turns_refusal(
+    monkeypatch, stale_reply, field, node, arguments, question, next_question
+):
+    refusal = "I prefer not to answer."
+    tool_name = f"record_{field}"
+    skip = ScriptedLLMResponse(
+        function_call=ScriptedFunctionCall(
+            tool_name, {**arguments, "caller_quote": refusal}
+        )
+    )
+    llm = ScriptedLLMService(
+        [
+            ScriptedLLMResponse(text=question),
+            skip,
+            ScriptedLLMResponse(text=question),
+            skip,
+            ScriptedLLMResponse(text=next_question),
+        ]
+    )
+    delayed = []
+    dispatch = llm.run_function_calls
+
+    async def delay_first_dispatch(calls):
+        if not delayed:
+            # Capture attribution in the originating inference, but wait for
+            # the later caller turn to finalize before invoking its handler.
+            session.flow_manager.readback_turns.remember_calls(calls, {tool_name})
+            delayed.extend(calls)
+            await llm.push_frame(LLMTextFrame(question))
+        else:
+            await dispatch(calls)
+
+    monkeypatch.setattr(llm, "run_function_calls", delay_first_dispatch)
+    async with TextSession(llm=llm, initial_node=node()) as session:
+        await session.start()
+        assert field not in (await session.send_user_turn(stale_reply)).state
+        assert field not in (await session.send_user_turn(refusal)).state
+        (call,) = delayed
+        result = AsyncMock()
+        handler = llm._functions[tool_name].handler
+        await handler(
+            FunctionCallParams(
+                function_name=tool_name,
+                tool_call_id=call.tool_call_id,
+                arguments=call.arguments,
+                context=call.context,
+                llm=llm,
+                pipeline_worker=session.worker,
+                result_callback=result,
+            )
+        )
+        assert result.await_args.args[0]["status"] == "error"
+        assert field not in session.flow_manager.state
+        assert session.flow_manager.current_node == tool_name
+
+        skipped = await session.send_user_turn(refusal)
+        assert skipped.current_node != tool_name
+        assert skipped.state[field][field] == ""
 
 
 # ---------------------------------------------------------------------------

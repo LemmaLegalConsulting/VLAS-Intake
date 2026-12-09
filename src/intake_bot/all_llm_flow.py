@@ -7,6 +7,7 @@ remain the persistence interface.
 
 import copy
 import json
+from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, cast
@@ -19,7 +20,11 @@ from pipecat.flows import (
     FlowManager,
     NodeConfig,
 )
-from pipecat.flows.types import FlowsFunctionSchema
+from pipecat.flows.types import (
+    FlowsDirectFunction,
+    FlowsDirectFunctionWrapper,
+    FlowsFunctionSchema,
+)
 from pydantic import ValidationError
 
 from intake_bot.all_llm_income import (
@@ -41,9 +46,14 @@ from intake_bot.models.validator import (
     IncomeDetail,
     IncomePeriod,
 )
-from intake_bot.nodes.readback import adverse_parties_prompt
+from intake_bot.nodes.readback import (
+    READBACK_COMMIT_TOOLS,
+    READBACK_QUOTE,
+    adverse_parties_prompt,
+)
 from intake_bot.nodes.utils import clean_pydantic_error_message, convert_and_log_result
 from intake_bot.people import PeopleRegistry
+from intake_bot.readback_turn import readback_action
 from intake_bot.services.phonenumber import phone_number_is_valid
 from intake_bot.services.reference_data import ReferenceDataLoader
 from intake_bot.utils.globals import DATA_DIR
@@ -53,6 +63,40 @@ from intake_bot.utils.globals import DATA_DIR
 def _prompts() -> dict[str, Any]:
     with (Path(DATA_DIR) / "all_llm_prompts.yml").open() as stream:
         return yaml.safe_load(stream)
+
+
+def _readback_commit_tool(
+    tool: FlowsFunctionSchema | FlowsDirectFunction,
+) -> FlowsFunctionSchema | FlowsDirectFunction:
+    if isinstance(tool, FlowsFunctionSchema):
+        if tool.name not in READBACK_COMMIT_TOOLS:
+            return tool
+    elif getattr(tool, "__name__", None) in READBACK_COMMIT_TOOLS:
+        wrapper = FlowsDirectFunctionWrapper(tool)
+
+        async def record(args, flow):
+            return await wrapper.invoke(args, flow)
+
+        tool = FlowsFunctionSchema(
+            name=wrapper.name,
+            description=wrapper.description,
+            properties={
+                key: value
+                for key, value in wrapper.properties.items()
+                if key != "nickname"
+            },
+            required=wrapper.required,
+            handler=record,
+            cancel_on_interruption=wrapper.cancel_on_interruption,
+            timeout_secs=wrapper.timeout_secs,
+        )
+    else:
+        return tool
+    return replace(
+        tool,
+        properties={**tool.properties, "caller_quote": READBACK_QUOTE},
+        required=[*tool.required, "caller_quote"],
+    )
 
 
 def prepare_node(node: NodeConfig, state: dict[str, Any]) -> NodeConfig:
@@ -135,6 +179,9 @@ def prepare_node(node: NodeConfig, state: dict[str, Any]) -> NodeConfig:
         f"Caller language: {language}. Speak every question and summary in {language}, even though these instructions are in English.\n"
         + instruction
     )
+    if key in READBACK_COMMIT_TOOLS or key == "record_adverse_parties":
+        instruction += "\n" + _prompts()["readback_confirmation"]
+        functions = [_readback_commit_tool(tool) for tool in functions]
     instruction = instruction_prefix + instruction
     return cast(
         NodeConfig,
@@ -1175,7 +1222,7 @@ def _party_summary_node(flow: FlowManager) -> NodeConfig:
         NodeConfig,
         {
             **node,
-            "post_context_actions": [{"type": "tts_say", "text": summary}],
+            "post_context_actions": [readback_action(summary)],
             "respond_immediately": False,
         },
     )

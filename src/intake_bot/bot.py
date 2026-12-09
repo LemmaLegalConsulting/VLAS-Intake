@@ -109,6 +109,8 @@ from intake_bot.nodes.nodes import (
     sms_service,
 )
 from intake_bot.nodes.readback import (
+    READBACK_COMMIT_TOOLS,
+    READBACK_INVALIDATING_TOOLS,
     final_answer_error,
     final_service_area_location,
     transition_readback_error,
@@ -118,6 +120,13 @@ from intake_bot.nodes.validator import IntakeValidator
 
 # PIPECAT_TOOL_STREAM_WORKAROUND TODO(remove): see the module's deletion checklist.
 from intake_bot.pipecat_tool_stream_workaround import UnsupportedToolStreamError
+from intake_bot.readback_turn import (
+    READBACK_ACTION,
+    ReadbackTurns,
+    caller_inference_reply,
+    inference_reply,
+    readback_action,
+)
 from intake_bot.services.flux_stt import FLUX_MULTILINGUAL_MODEL, IntakeFluxSTTService
 from intake_bot.services.flux_tts import (
     IntakeFluxTTSService,
@@ -259,8 +268,19 @@ class StateContextFlowManager(FlowManager):
         self._active_answer_handlers: dict[str, Any] = {}
         self._last_rejected_ending_source: object = None
         self._transition_mute: NodeTransitionMuteStrategy | None = None
+        self.readback_turns = ReadbackTurns()
+        cast(Any, self._llm)._readback_turns = self.readback_turns
+        self.readback_turns.bind_context(
+            self._context_aggregator.user(), self._context_aggregator.assistant()
+        )
+        self.register_action(READBACK_ACTION, self._readback_say)
         stop: CallerStopTurn | None = getattr(self._llm, "caller_stop", None)
         if stop is not None:
+            stop.capture_readback_reply = lambda: (
+                self.readback_turns.current_readback_reply(
+                    caller_inference_reply.get(), self.current_node
+                )
+            )
             stop.settle = self._settle_caller_stop
             stop.try_final_answer = self._try_record_final_answer
             stop.speak = self._speak_stop_frame
@@ -391,18 +411,39 @@ class StateContextFlowManager(FlowManager):
                     properties=FunctionCallResultProperties(run_llm=False),
                 )
                 return
-            if name == "record_ssn_last_4" and self.current_node != name:
+            if (name in READBACK_COMMIT_TOOLS and self._pending_transition) or (
+                name in {"record_date_of_birth", "record_ssn_last_4"}
+                and self.current_node != name
+            ):
                 await grouped_result(
                     {"status": "ignored"},
                     properties=FunctionCallResultProperties(run_llm=False),
                 )
                 return
+            reply = (
+                self.readback_turns.take_call(
+                    params.tool_call_id, params.arguments, self.current_node
+                )
+                if name in READBACK_COMMIT_TOOLS
+                else None
+            )
             if error := transition_readback_error(
-                name, params.arguments, messages, self.state
+                name, params.arguments, messages, self.state, reply
             ):
                 await grouped_result({"status": "error", "error": error})
                 return
-            await transition(replace(params, result_callback=grouped_result))
+            if name in READBACK_INVALIDATING_TOOLS:
+                self.readback_turns.reset()
+            arguments = params.arguments
+            if name in READBACK_COMMIT_TOOLS:
+                arguments = {
+                    key: value
+                    for key, value in arguments.items()
+                    if key != "caller_quote"
+                }
+            await transition(
+                replace(params, arguments=arguments, result_callback=grouped_result)
+            )
 
         return grouped_transition
 
@@ -458,6 +499,13 @@ class StateContextFlowManager(FlowManager):
                 handler = None
             else:
                 arguments["location"] = location
+        stop = getattr(self._llm, "caller_stop", None)
+        held = stop.held_readback_reply if stop is not None else None
+        reply = self.readback_turns.current_readback_reply(
+            held or caller_inference_reply.get(),
+            self.current_node,
+            held_for_stop=held is not None,
+        )
         if handler is None or final_answer_error(
             name,
             arguments,
@@ -465,8 +513,11 @@ class StateContextFlowManager(FlowManager):
             answer,
             self.state,
             from_clarification=from_clarification,
+            reply=replace(reply, text=answer) if reply else None,
         ):
             return "rejected", name
+        if name in READBACK_COMMIT_TOOLS:
+            arguments.pop("caller_quote", None)
         status = await self._record_final_answer(
             handler,
             arguments,
@@ -667,7 +718,18 @@ class StateContextFlowManager(FlowManager):
             language = self.state.get("language", {}).get("language", "English")
             await self._llm.push_frame(TTSSpeakFrame(case_type.issue_prompt(language)))
             return True
+        if prompt := self.readback_turns.pending_prompt(self.current_node):
+            await self._readback_say(readback_action(prompt), self)
+            return True
         return False
+
+    async def _readback_say(self, action: ActionConfig, _flow: FlowManager) -> None:
+        # Same audio path as Flows' tts_say; only these app-issued frames carry a
+        # unique ID that can authorize a reply, independent of their text.
+        assert self.current_node is not None
+        await self.worker.queue_frame(
+            self.readback_turns.issue(self.current_node, action["text"])
+        )
 
     async def _set_node(
         self, node_id: str, node_config: NodeConfig, *, via: str | None = None
@@ -675,6 +737,7 @@ class StateContextFlowManager(FlowManager):
         stop = getattr(self._llm, "caller_stop", None)
         if via is not None and stop is not None and stop.ending:
             return
+        self.readback_turns.reset()
         self._active_answer_handlers = {}
         node_config = prepare_node(node_config, self.state)
         # FlowManager's bare LLMService annotation defaults to the base adapter,
@@ -1129,6 +1192,7 @@ class AllLLMService(OpenAILLMService):
     _intake_language: str = "English"
     _intake_chat_target: _IntakeChatTarget | None = None
     _response_dispatched: bool = False
+    _readback_turns: ReadbackTurns | None = None
 
     def __init__(self, **kwargs: Any) -> None:
         kwargs.setdefault("run_in_parallel", False)
@@ -1155,6 +1219,8 @@ class AllLLMService(OpenAILLMService):
         self._response_dispatched = bool(calls)
         if self.caller_stop.collect(calls):
             return
+        if self._readback_turns is not None:
+            self._readback_turns.remember_calls(calls, READBACK_COMMIT_TOOLS)
         for index, call in enumerate(calls):
             self._intake_tool_batch_last[call.tool_call_id] = index == len(calls) - 1
         await super().run_function_calls(calls)
@@ -1208,9 +1274,15 @@ class AllLLMService(OpenAILLMService):
         )
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
-        if isinstance(frame, LLMContextFrame):
+        if not isinstance(frame, LLMContextFrame):
+            await super().process_frame(frame, direction)
+            return
+        token = caller_inference_reply.set(inference_reply(frame))
+        try:
             self.caller_stop.protect(frame)
-        await super().process_frame(frame, direction)
+            await super().process_frame(frame, direction)
+        finally:
+            caller_inference_reply.reset(token)
 
     async def _process_context(self, context: LLMContext) -> None:
         if self._speculation_gate.is_speculating:
@@ -1637,6 +1709,7 @@ async def run_bot(
         flow_manager.state["tts_voice"] = tts_voice
         flow_manager.state["_user_turn_started_count"] = 0
         flow_manager._transition_mute = transition_mute_strategy
+        flow_manager.readback_turns.bind_output(output, tts=tts)
         llm_model = str(llm._settings.model)
         chat_target = getattr(llm, "_intake_chat_target", None)
         service_tier = chat_target.service_tier if chat_target is not None else None

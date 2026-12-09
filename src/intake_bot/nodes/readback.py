@@ -6,8 +6,8 @@ Readback-gated intake fields follow a single structural contract:
    readback prompt via ``tts_say``.
 2. The commit tool (``record_*`` / ``finish_adverse_parties``) only succeeds
    when the submitted value matches the pending proposal, the caller replied
-   after the readback, and the caller's reply is a natural confirmation without
-   negation, correction, pause, uncertainty, refusal, or conflicting digits.
+   to that completed app-issued readback, and the model quotes that actual reply.
+   Interpreting the reply is the model's job.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from typing import Any
 from intake_bot.caller_stop import answer_before_caller_stop, is_readback_assent
 from intake_bot.models.intake_names import normalize_additional_names
 from intake_bot.models.validator import normalize_address_components
+from intake_bot.readback_turn import CallerReply, quote_in_reply
 from intake_bot.services.reference_data import non_va_state_name
 
 _DIGITS = {
@@ -290,10 +291,10 @@ def adverse_parties_prompt(
 
 
 # ---------------------------------------------------------------------------
-# Natural real-world confirmation verification (structural + blocker-based)
+# Existing locality and no-value guards (not used to interpret readback replies)
 # ---------------------------------------------------------------------------
 
-_HARMLESS_NO_PHRASES = re.compile(
+_LOCALITY_HARMLESS_NO_PHRASES = re.compile(
     r"\b(?:"
     r"no (?:problem|worries|issue|issues|middle name|suffix|apartment|unit|apt)|"
     r"there (?:is nobody|are no other parties|is no one) else|"
@@ -304,7 +305,7 @@ _HARMLESS_NO_PHRASES = re.compile(
     r")\b"
 )
 
-_BLOCKER_TERMS = re.compile(
+_LOCALITY_BLOCKER_TERMS = re.compile(
     r"\b(?:"
     # Negation, correction, contrast
     r"no|not|nope|nah|wrong|incorrect|actually|except|but|instead|"
@@ -326,7 +327,7 @@ _BLOCKER_TERMS = re.compile(
     r")\b"
 )
 
-_CONFIRMATION_CUES = re.compile(
+_LOCALITY_CONFIRMATION_CUES = re.compile(
     r"\b(?:"
     # English natural confirmations (including colloquial & polite variants)
     r"yes|yeah|yep|yup|uh huh|uhhuh|mm hmm|mmhmm|mhm|sure|ok|okay|alright|all right|"
@@ -361,13 +362,8 @@ def _strip_apostrophes_for_words(text: str) -> str:
     return " ".join(re.findall(r"[a-z0-9]+", ascii_text.replace("'", "")))
 
 
-def is_natural_readback_confirmation(
-    answer: str,
-    *,
-    pending_digits: str = "",
-    allowed_digit_tokens: Sequence[str] = (),
-) -> bool:
-    """Accept natural EN/ES confirmations while blocking corrections, pauses, and uncertainty."""
+def _locality_confirmation(answer: str) -> bool:
+    """Preserve the existing incident-locality guard, not used for app readbacks."""
     raw = answer.strip()
     if not raw or "?" in raw or "¿" in raw:
         return False
@@ -380,25 +376,10 @@ def is_natural_readback_confirmation(
     if not words:
         return False
 
-    # Check for conflicting digits if the caller echoed numbers back.
-    if pending_digits:
-        spoken_digits = readback_digits(raw)
-        if spoken_digits:
-            norm_spoken = _normalize_us_phone_digits(spoken_digits)
-            norm_pending = _normalize_us_phone_digits(pending_digits)
-            if norm_spoken != norm_pending:
-                return False
-    elif allowed_digit_tokens:
-        spoken_numbers = re.findall(r"\d+", raw)
-        if spoken_numbers and any(
-            tok not in allowed_digit_tokens for tok in spoken_numbers
-        ):
-            return False
-
-    cleaned = _HARMLESS_NO_PHRASES.sub(" ", words)
-    if _BLOCKER_TERMS.search(cleaned):
+    cleaned = _LOCALITY_HARMLESS_NO_PHRASES.sub(" ", words)
+    if _LOCALITY_BLOCKER_TERMS.search(cleaned):
         return False
-    return bool(_CONFIRMATION_CUES.search(cleaned))
+    return bool(_LOCALITY_CONFIRMATION_CUES.search(cleaned))
 
 
 def _latest_readback_exchange(messages: Sequence[object]) -> tuple[str, str] | None:
@@ -428,62 +409,6 @@ def _latest_readback_exchange(messages: Sequence[object]) -> tuple[str, str] | N
     return question.strip(), answer.strip()
 
 
-def _prompt_was_spoken(messages: Sequence[object], prompt: str) -> bool:
-    """Confirm the app-owned prompt was spoken in the current step's history."""
-    target = prompt.strip()
-    if not target:
-        return False
-    return any(
-        isinstance(msg, dict)
-        and msg.get("role") == "assistant"
-        and isinstance(content := msg.get("content"), str)
-        and content.strip() == target
-        for msg in reversed(messages)
-    )
-
-
-def _pending_confirmed(
-    messages: Sequence[object],
-    prompt: str,
-    *,
-    pending_digits: str = "",
-    allowed_digit_tokens: Sequence[str] = (),
-    require_current_prompt: bool = False,
-) -> bool:
-    exchange = _latest_readback_exchange(messages)
-    if exchange is None:
-        return False
-    question, answer = exchange
-    if question != prompt.strip() and (
-        require_current_prompt or not _prompt_was_spoken(messages, prompt)
-    ):
-        return False
-    return is_natural_readback_confirmation(
-        answer,
-        pending_digits=pending_digits,
-        allowed_digit_tokens=allowed_digit_tokens,
-    )
-
-
-# ---------------------------------------------------------------------------
-# Per-step pending-proposal verification helpers
-# ---------------------------------------------------------------------------
-
-
-def pending_callback_confirmed(
-    messages: Sequence[object], state: Mapping[str, Any]
-) -> bool:
-    number = state.get("_pending_callback")
-    if not isinstance(number, str) or not number.strip():
-        return False
-    language = state.get("language", {}).get("language", "English")
-    prompt = state.get("_pending_callback_prompt") or callback_prompt(number, language)
-    digits = _normalize_us_phone_digits(re.sub(r"\D", "", number))
-    return _pending_confirmed(
-        messages, prompt, pending_digits=digits, require_current_prompt=True
-    )
-
-
 def _canonical_legal_name(args: Mapping[str, object]) -> dict[str, str]:
     return {
         key: str(args.get(key) or "").strip()
@@ -492,7 +417,7 @@ def _canonical_legal_name(args: Mapping[str, object]) -> dict[str, str]:
 
 
 def _pending_legal_name_confirmed(
-    messages: Sequence[object],
+    reply: CallerReply | None,
     arguments: Mapping[str, object],
     state: Mapping[str, Any],
 ) -> bool:
@@ -506,11 +431,11 @@ def _pending_legal_name_confirmed(
     if _canonical_legal_name(arguments) != expected:
         return False
     prompt = str(pending.get("prompt") or "")
-    return _pending_confirmed(messages, prompt)
+    return bool(reply and reply.confirms(prompt, arguments.get("caller_quote")))
 
 
 def _pending_ssn_confirmed(
-    messages: Sequence[object],
+    reply: CallerReply | None,
     arguments: Mapping[str, object],
     state: Mapping[str, Any],
 ) -> bool:
@@ -523,11 +448,11 @@ def _pending_ssn_confirmed(
     if not re.fullmatch(r"[0-9]{4}", candidate) or candidate != expected_digits:
         return False
     prompt = str(pending.get("prompt") or "")
-    return _pending_confirmed(messages, prompt, pending_digits=expected_digits)
+    return bool(reply and reply.confirms(prompt, arguments.get("caller_quote")))
 
 
 def _pending_dob_confirmed(
-    messages: Sequence[object],
+    reply: CallerReply | None,
     arguments: Mapping[str, object],
     state: Mapping[str, Any],
 ) -> bool:
@@ -538,19 +463,8 @@ def _pending_dob_confirmed(
     supplied = arguments.get("date_of_birth")
     if not isinstance(supplied, str) or supplied.strip() != expected:
         return False
-    try:
-        parsed = date.fromisoformat(expected)
-    except ValueError:
-        return False
-    allowed_tokens = (
-        str(parsed.year),
-        str(parsed.month),
-        f"{parsed.month:02d}",
-        str(parsed.day),
-        f"{parsed.day:02d}",
-    )
     prompt = str(pending.get("prompt") or "")
-    return _pending_confirmed(messages, prompt, allowed_digit_tokens=allowed_tokens)
+    return bool(reply and reply.confirms(prompt, arguments.get("caller_quote")))
 
 
 def _canonical_additional_names(
@@ -569,9 +483,10 @@ def _canonical_additional_names(
 
 
 def _pending_additional_names_confirmed(
-    messages: Sequence[object],
+    reply: CallerReply | None,
     names: Sequence[Mapping[str, Any]],
     state: Mapping[str, Any],
+    quote: object,
 ) -> bool:
     pending = state.get("_pending_additional_names")
     if not isinstance(pending, Mapping):
@@ -583,7 +498,7 @@ def _pending_additional_names_confirmed(
     if _canonical_additional_names(names, existing) != expected:
         return False
     prompt = str(pending.get("prompt") or "")
-    return _pending_confirmed(messages, prompt)
+    return bool(reply and reply.confirms(prompt, quote))
 
 
 def _canonical_address(args: Mapping[str, object]) -> dict[str, str]:
@@ -598,7 +513,7 @@ def _canonical_address(args: Mapping[str, object]) -> dict[str, str]:
 
 
 def _pending_address_confirmed(
-    messages: Sequence[object],
+    reply: CallerReply | None,
     arguments: Mapping[str, object],
     state: Mapping[str, Any],
 ) -> bool:
@@ -611,13 +526,14 @@ def _pending_address_confirmed(
     if _canonical_address(arguments) != dict(expected):
         return False
     prompt = str(pending.get("prompt") or "")
-    return _pending_confirmed(messages, prompt)
+    return bool(reply and reply.confirms(prompt, arguments.get("caller_quote")))
 
 
 def _pending_adverse_parties_confirmed(
-    messages: Sequence[object],
+    reply: CallerReply | None,
     parties: Sequence[Mapping[str, Any]],
     state: Mapping[str, Any],
+    quote: object,
 ) -> bool:
     if not parties:
         return True
@@ -630,16 +546,7 @@ def _pending_adverse_parties_confirmed(
     if pending.get("parties") != list(parties):
         return False
     prompt = str(pending.get("prompt") or "")
-    return _pending_confirmed(messages, prompt)
-
-
-def _latest_caller_reply(messages: Sequence[object]) -> str:
-    for message in reversed(messages):
-        if isinstance(message, dict) and message.get("role") == "user":
-            content = message.get("content")
-            if isinstance(content, str) and content.strip():
-                return content
-    return ""
+    return bool(reply and reply.confirms(prompt, quote))
 
 
 def _is_explicit_refusal(reply: str) -> bool:
@@ -862,7 +769,7 @@ def final_service_area_location(
                 )
             )
             if (
-                is_natural_readback_confirmation(reply)
+                _locality_confirmation(reply)
                 and asked_matches
                 and (is_readback_assent(proposed) or proposed == candidate)
             ):
@@ -1023,13 +930,62 @@ def language_choice_error(language: object, messages: Sequence[object]) -> str |
 # ---------------------------------------------------------------------------
 
 
+READBACK_COMMIT_TOOLS = frozenset(
+    {
+        "record_phone_number",
+        "record_name",
+        "record_names",
+        "record_ssn_last_4",
+        "record_date_of_birth",
+        "record_address",
+        "finish_adverse_parties",
+    }
+)
+
+READBACK_INVALIDATING_TOOLS = frozenset(
+    {
+        "propose_callback_number",
+        "propose_legal_name",
+        "propose_additional_names",
+        "propose_ssn_last_4",
+        "propose_date_of_birth",
+        "propose_address",
+        "propose_adverse_parties",
+        "record_individual_party",
+        "record_organization_party",
+        "record_party_details",
+        "finish_party_details",
+        "correct_party",
+        "skip_mailing_address",
+    }
+)
+
+READBACK_QUOTE = {
+    "type": "string",
+    "description": (
+        "For a readback commit, quote the caller's latest direct confirmation verbatim, "
+        "including any words that qualify it. Do not quote the assistant or an earlier reply. "
+        "For a permitted no-value answer, quote an explicit refusal if given; otherwise use an empty string."
+    ),
+}
+
+
+def _repeat_readback_error(proposal_tool: str) -> str:
+    return (
+        f"Nothing saved. Call {proposal_tool} to read back the complete pending value again "
+        "(with any caller correction applied); do not ask for known details again. "
+        "Wait for a new direct confirmation and quote it before recording."
+    )
+
+
 def transition_readback_error(
     name: str,
     arguments: Mapping[str, object],
     messages: Sequence[object],
     state: Mapping[str, Any],
+    reply: CallerReply | None = None,
 ) -> str | None:
-    """Validate confirmations against app-owned pending proposals."""
+    """Validate skips against the originating reply and confirmations against pending proposals."""
     if name == "record_language":
         return language_choice_error(arguments.get("language"), messages)
 
@@ -1047,76 +1003,77 @@ def transition_readback_error(
         if (
             len(candidate) == 10
             and candidate == expected
-            and pending_callback_confirmed(messages, state)
+            and reply
+            and reply.confirms(
+                str(state.get("_pending_callback_prompt") or ""),
+                arguments.get("caller_quote"),
+            )
         ):
             return None
-        return (
-            "Nothing saved. Call propose_callback_number with the complete callback "
-            "number and wait for caller confirmation before recording."
-        )
+        return _repeat_readback_error("propose_callback_number")
 
     if name == "record_name":
-        if _pending_legal_name_confirmed(messages, arguments, state):
+        if not arguments.get("nickname") and _pending_legal_name_confirmed(
+            reply, arguments, state
+        ):
             return None
-        return (
-            "Nothing saved. Call propose_legal_name with the complete legal name "
-            "and wait for caller confirmation before recording."
-        )
+        return _repeat_readback_error("propose_legal_name")
 
     if name == "record_ssn_last_4":
         digits = arguments.get("ssn_last_4")
         if not digits:
-            if _is_explicit_refusal(_latest_caller_reply(messages)):
+            if reply is not None and _is_explicit_refusal(reply.text):
                 return None
             return (
                 "Nothing saved. Skip only after the caller explicitly declines or "
                 "says they do not know."
             )
-        if _pending_ssn_confirmed(messages, arguments, state):
+        if _pending_ssn_confirmed(reply, arguments, state):
             return None
-        return (
-            "Nothing saved. Call propose_ssn_last_4 with the four digits and wait "
-            "for caller confirmation before recording."
-        )
+        return _repeat_readback_error("propose_ssn_last_4")
 
     if name == "record_date_of_birth":
         value = arguments.get("date_of_birth")
         if not value:
+            if reply is not None and quote_in_reply(
+                arguments.get("caller_quote"), reply.text
+            ):
+                return None
+            ask_again = (
+                _repeat_readback_error("propose_date_of_birth")
+                if state.get("_pending_dob")
+                else "Ask for the caller's date of birth."
+            )
+            return (
+                "Nothing saved. Skip only if the caller explicitly declines or says they do not know. "
+                + ask_again
+            )
+        if _pending_dob_confirmed(reply, arguments, state):
             return None
-        if _pending_dob_confirmed(messages, arguments, state):
-            return None
-        return (
-            "Nothing saved. Call propose_date_of_birth with YYYY-MM-DD and wait "
-            "for caller confirmation before recording."
-        )
+        return _repeat_readback_error("propose_date_of_birth")
 
     if name == "record_names":
         names = arguments.get("names")
         if not isinstance(names, Sequence) or isinstance(names, str) or not names:
             return None
-        if _pending_additional_names_confirmed(messages, names, state):
+        if _pending_additional_names_confirmed(
+            reply, names, state, arguments.get("caller_quote")
+        ):
             return None
-        return (
-            "Nothing saved. Call propose_additional_names with every additional "
-            "name and its type, then wait for caller confirmation before recording."
-        )
+        return _repeat_readback_error("propose_additional_names")
 
     if name == "record_address":
-        if _pending_address_confirmed(messages, arguments, state):
+        if _pending_address_confirmed(reply, arguments, state):
             return None
-        return (
-            "Nothing saved. Call propose_address with the complete mailing address "
-            "and wait for caller confirmation before recording."
-        )
+        return _repeat_readback_error("propose_address")
 
     if name == "finish_adverse_parties" and arguments.get("confirmed") is True:
         parties = state.get("_llm_parties", {}).get("parties", [])
-        if _pending_adverse_parties_confirmed(messages, parties, state):
+        if _pending_adverse_parties_confirmed(
+            reply, parties, state, arguments.get("caller_quote")
+        ):
             return None
-        return (
-            "Nothing saved. Call propose_adverse_parties to read back the full "
-            "party list and wait for caller confirmation before finishing."
-        )
+        return _repeat_readback_error("propose_adverse_parties")
 
     return None
 
@@ -1129,18 +1086,21 @@ def final_answer_error(
     state: Mapping[str, Any],
     *,
     from_clarification: bool = False,
+    reply: CallerReply | None = None,
 ) -> str | None:
     """Reject plausible-looking final arguments not supported by the transcript."""
-    if error := transition_readback_error(name, arguments, messages, state):
-        return error
-    if (
-        name in {"record_date_of_birth", "record_ssn_last_4"}
-        and not arguments.get(name.removeprefix("record_"))
-        and not _REFUSAL.fullmatch(answer)
+    if (name == "record_date_of_birth" and not arguments.get("date_of_birth")) or (
+        name == "record_ssn_last_4" and not arguments.get("ssn_last_4")
     ):
-        return "No explicit refusal or confirmed value"
-    if name == "record_name" and arguments.get("nickname"):
-        return "Submitted nickname did not match a confirmed readback"
+        # The stop controller already selected the caller's intake answer. It
+        # may be held from before a later stop-control turn.
+        return (
+            None
+            if _REFUSAL.fullmatch(answer)
+            else "No explicit refusal or confirmed value"
+        )
+    if error := transition_readback_error(name, arguments, messages, state, reply):
+        return error
     if name == "record_phone_type" and not _phone_type_answer(
         arguments.get("phone_type"), answer
     ):

@@ -74,6 +74,7 @@ from intake_bot.nodes.utils import (
 )
 from intake_bot.nodes.validator import IntakeValidator
 from intake_bot.people import PeopleRegistry, PersonRecord, household_income_key
+from intake_bot.readback_turn import readback_action
 from intake_bot.services.dialpad import (
     REFERRAL,
     SMS,
@@ -1425,7 +1426,7 @@ async def propose_callback_number(flow_manager: FlowManager, phone_number: str):
         NodeConfig,
         {
             **node,
-            "post_context_actions": [{"type": "tts_say", "text": question}],
+            "post_context_actions": [readback_action(question)],
             "respond_immediately": False,
         },
     )
@@ -1621,7 +1622,7 @@ async def propose_legal_name(
         NodeConfig,
         {
             **node,
-            "post_context_actions": [{"type": "tts_say", "text": question}],
+            "post_context_actions": [readback_action(question)],
             "respond_immediately": False,
         },
     )
@@ -2670,7 +2671,7 @@ async def propose_ssn_last_4(flow_manager: FlowManager, ssn_last_4: str):
         NodeConfig,
         {
             **node,
-            "post_context_actions": [{"type": "tts_say", "text": question}],
+            "post_context_actions": [readback_action(question)],
             "respond_immediately": False,
         },
     )
@@ -2747,7 +2748,7 @@ async def propose_date_of_birth(flow_manager: FlowManager, date_of_birth: str):
         NodeConfig,
         {
             **node,
-            "post_context_actions": [{"type": "tts_say", "text": question}],
+            "post_context_actions": [readback_action(question)],
             "respond_immediately": False,
         },
     )
@@ -2826,7 +2827,7 @@ async def propose_additional_names(flow_manager: FlowManager, names: list[dict])
         NodeConfig,
         {
             **node,
-            "post_context_actions": [{"type": "tts_say", "text": question}],
+            "post_context_actions": [readback_action(question)],
             "respond_immediately": False,
         },
     )
@@ -2952,7 +2953,7 @@ async def propose_address(
         NodeConfig,
         {
             **node,
-            "post_context_actions": [{"type": "tts_say", "text": question}],
+            "post_context_actions": [readback_action(question)],
             "respond_immediately": False,
         },
     )

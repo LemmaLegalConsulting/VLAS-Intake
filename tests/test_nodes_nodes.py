@@ -58,6 +58,7 @@ from intake_bot.nodes.nodes import (
 )
 from intake_bot.nodes.readback import legal_name_prompt, transition_readback_error
 from intake_bot.nodes.validator import IntakeValidator
+from intake_bot.readback_turn import CallerReply, ReadbackSpeakFrame, _Readback
 from intake_bot.services.dialpad import REFERRAL
 from intake_bot.services.flux_stt import IntakeFluxSTTService
 from intake_bot.services.flux_tts import OpeningSpeakFrame, SelectFluxVoiceFrame
@@ -656,12 +657,22 @@ async def test_propose_legal_name_speaks_confirmed_readback_english_and_spanish(
     assert (
         transition_readback_error(
             "record_name",
-            {"first": "Jon", "middle": "Patrick", "last": "Adamson"},
+            {
+                "first": "Jon",
+                "middle": "Patrick",
+                "last": "Adamson",
+                "caller_quote": "Yes, that's right.",
+            },
             [
                 {"role": "assistant", "content": spoken},
                 {"role": "user", "content": "Yes, that's right."},
             ],
             flow_manager.state,
+            CallerReply(
+                _Readback(ReadbackSpeakFrame(spoken), "record_name"),
+                object(),
+                "Yes, that's right.",
+            ),
         )
         is None
     )
@@ -681,12 +692,22 @@ async def test_propose_legal_name_speaks_confirmed_readback_english_and_spanish(
     assert (
         transition_readback_error(
             "record_name",
-            {"first": "Ana", "middle": "", "last": "Peña"},
+            {
+                "first": "Ana",
+                "middle": "",
+                "last": "Peña",
+                "caller_quote": "Sí, es correcto.",
+            },
             [
                 {"role": "assistant", "content": es_spoken},
                 {"role": "user", "content": "Sí, es correcto."},
             ],
             flow_manager.state,
+            CallerReply(
+                _Readback(ReadbackSpeakFrame(es_spoken), "record_name"),
+                object(),
+                "Sí, es correcto.",
+            ),
         )
         is None
     )
@@ -3131,12 +3152,17 @@ async def test_record_address_normalizes_accented_state_consistently(flow_manage
     assert (
         transition_readback_error(
             "record_address",
-            nc_args,
+            {**nc_args, "caller_quote": "Yes, that is correct."},
             [
                 {"role": "assistant", "content": pending_prompt},
                 {"role": "user", "content": "Yes, that is correct."},
             ],
             flow_manager.state,
+            CallerReply(
+                _Readback(ReadbackSpeakFrame(pending_prompt), "record_address"),
+                object(),
+                "Yes, that is correct.",
+            ),
         )
         is None
     )

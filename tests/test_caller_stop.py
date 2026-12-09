@@ -13,6 +13,7 @@ from intake_bot.nodes.nodes import (
     node_record_name,
     node_record_phone_type,
 )
+from intake_bot.nodes.readback import dob_prompt
 from intake_bot.testing.text_pipeline import (
     ScriptedFunctionCall,
     ScriptedLLMResponse,
@@ -64,7 +65,12 @@ async def test_final_turn_saves_only_valid_answers_and_does_not_ask_again(
             if spanish
             else "Yes, but it's April eighth."
         )
-        args = {field: "" if kind == "ambiguous" else "1986-04-09"}
+        args = {
+            field: {"ambiguous": "", "correction": "1986-04-08"}.get(
+                kind, "1986-04-09"
+            ),
+            "caller_quote": {"answer": answer, "correction": correction}.get(kind, ""),
+        }
         state_key, expected = field, "1986-04-09"
 
     if kind == "skip":
@@ -86,6 +92,16 @@ async def test_final_turn_saves_only_valid_answers_and_does_not_ask_again(
 
     llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
     generation = [spoken(question)]
+    if field == "date_of_birth" and kind not in {"skip", "override"}:
+        question = (
+            "¿Cuál es su fecha de nacimiento?"
+            if spanish
+            else "What is your date of birth?"
+        )
+        generation = [
+            spoken(question),
+            model_call("propose_date_of_birth", {field: "1986-04-09"}, "propose"),
+        ]
     if kind in {"answer", "ambiguous", "correction"}:
         # Even an erroneous tool attempt must not advance or bypass validation.
         generation.append(model_call(f"record_{field}", args, "answer"))
@@ -97,12 +113,12 @@ async def test_final_turn_saves_only_valid_answers_and_does_not_ask_again(
             llm=llm, initial_node=node, caller_phone_number="+14345550126"
         ) as session:
             session.flow_manager.state["language"] = {"language": language}
-            if field == "date_of_birth":
-                session.flow_manager.state["_pending_dob"] = {
-                    "date_of_birth": "1986-04-09",
-                    "prompt": question,
-                }
             assert (await session.start()).assistant_text == (question,)
+            if field == "date_of_birth" and kind not in {"skip", "override"}:
+                proposal = await session.send_user_turn(
+                    "April ninth, nineteen eighty-six."
+                )
+                assert proposal.assistant_text == (dob_prompt("1986-04-09", language),)
             turn = await session.send_user_turn(reply)
             assert turn.error is None
             if kind in {"skip", "override"}:
@@ -647,10 +663,16 @@ async def test_conditional_reply_keeps_call_open_and_preserves_independent_fact(
 async def test_confirmed_date_and_punctuation_free_stop(reply):
     llm = ScriptedLLMService(
         [
-            ScriptedLLMResponse(text="April 9, 1986. Is that correct?"),
+            ScriptedLLMResponse(text="What is your date of birth?"),
             ScriptedLLMResponse(
                 function_call=ScriptedFunctionCall(
-                    "record_date_of_birth", {"date_of_birth": "1986-04-09"}
+                    "propose_date_of_birth", {"date_of_birth": "1986-04-09"}
+                )
+            ),
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall(
+                    "record_date_of_birth",
+                    {"date_of_birth": "1986-04-09", "caller_quote": reply.split()[0]},
                 )
             ),
         ]
@@ -658,11 +680,8 @@ async def test_confirmed_date_and_punctuation_free_stop(reply):
     async with TextSession(
         llm=llm, initial_node=node_record_date_of_birth(), flush_timeout_secs=0.5
     ) as session:
-        session.flow_manager.state["_pending_dob"] = {
-            "date_of_birth": "1986-04-09",
-            "prompt": "April 9, 1986. Is that correct?",
-        }
         await session.start()
+        await session.send_user_turn("April ninth, nineteen eighty-six.")
         turn = await session.send_user_turn(reply)
         assert session.finished
         assert turn.state["date_of_birth"]["date_of_birth"] == "1986-04-09"
@@ -674,25 +693,34 @@ async def test_confirmed_date_and_punctuation_free_stop(reply):
 async def test_final_name_must_match_the_spelled_readback(surname):
     llm = ScriptedLLMService(
         [
+            ScriptedLLMResponse(text="What is your legal name?"),
             ScriptedLLMResponse(
-                text="Your legal name is Avery, A V E R Y. Example, E X A M P L E. Is that spelling correct?"
+                function_call=ScriptedFunctionCall(
+                    "propose_legal_name",
+                    {
+                        "first": "Avery",
+                        "middle": "",
+                        "last": "Example",
+                        "caller_spellings": [],
+                    },
+                )
             ),
             ScriptedLLMResponse(
                 function_call=ScriptedFunctionCall(
-                    "record_name", {"first": "Avery", "middle": "", "last": surname}
+                    "record_name",
+                    {
+                        "first": "Avery",
+                        "middle": "",
+                        "last": surname,
+                        "caller_quote": "Yes, that's correct.",
+                    },
                 )
             ),
         ]
     )
     async with TextSession(llm=llm, initial_node=node_record_name()) as session:
-        session.flow_manager.state["_pending_legal_name"] = {
-            "first": "Avery",
-            "middle": "",
-            "last": "Example",
-            "suffix": "",
-            "prompt": "Your legal name is Avery, A V E R Y. Example, E X A M P L E. Is that spelling correct?",
-        }
         await session.start()
+        await session.send_user_turn("Avery Example.")
         turn = await session.send_user_turn("Yes, that's correct. Please hang up now.")
         assert session.finished
         if surname == "Example":
@@ -1157,16 +1185,26 @@ async def test_final_mailing_address_must_match_full_confirmed_readback(
         "county": "Prince Edward",
         **proposal,
     }
+    opening = [ScriptedLLMResponse(text=question)]
+    if saved:
+        opening = [
+            ScriptedLLMResponse(text="What is your mailing address?"),
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall("propose_address", args)
+            ),
+        ]
     llm = ScriptedLLMService(
         [
-            ScriptedLLMResponse(text=question),
+            *opening,
             ScriptedLLMResponse(
-                function_call=ScriptedFunctionCall("record_address", args)
+                function_call=ScriptedFunctionCall(
+                    "record_address", {**args, "caller_quote": "Yes, that's right."}
+                )
             ),
         ]
     )
     async with TextSession(llm=llm, initial_node=node_record_address()) as session:
-        if saved or proposal:
+        if not saved and proposal:
             session.flow_manager.state["_pending_address"] = {
                 "address": {
                     "street": "123 Test Lane",
@@ -1179,6 +1217,8 @@ async def test_final_mailing_address_must_match_full_confirmed_readback(
                 "prompt": question,
             }
         await session.start()
+        if saved:
+            await session.send_user_turn(question)
         turn = await session.send_user_turn("Yes, that's right. Please hang up.")
         assert session.finished
         assert turn.current_node == "caller_ended_conversation"
@@ -1212,20 +1252,20 @@ async def test_final_mailing_address_must_match_full_confirmed_readback(
     ],
 )
 @pytest.mark.parametrize(
-    ("changes", "caller_corrects", "saved"),
+    ("changes", "caller_corrects"),
     [
-        ({}, False, True),
-        ({"street": "102 Test Lane"}, False, False),
-        ({"city": "Richmond"}, False, False),
-        ({"state": "NC"}, False, False),
-        ({"zip": "23911"}, False, False),
-        ({"county": "Amelia"}, False, False),
-        ({"street_2": "Apt 4B"}, False, False),
-        ({}, True, False),
-        ({"street": "102 Test Lane"}, True, False),
+        ({}, False),
+        ({"street": "102 Test Lane"}, False),
+        ({"city": "Richmond"}, False),
+        ({"state": "NC"}, False),
+        ({"zip": "23911"}, False),
+        ({"county": "Amelia"}, False),
+        ({"street_2": "Apt 4B"}, False),
+        ({}, True),
+        ({"street": "102 Test Lane"}, True),
     ],
 )
-async def test_final_interrogative_mailing_address_readback(
+async def test_final_interrogative_model_readback_cannot_save_mailing_address(
     language,
     question,
     assent,
@@ -1234,7 +1274,6 @@ async def test_final_interrogative_mailing_address_readback(
     goodbye,
     changes,
     caller_corrects,
-    saved,
 ):
     from intake_bot.nodes.nodes import node_record_address
 
@@ -1251,7 +1290,7 @@ async def test_final_interrogative_mailing_address_readback(
             ScriptedLLMResponse(text=question),
             ScriptedLLMResponse(
                 function_call=ScriptedFunctionCall(
-                    "record_address", {**expected, **changes}
+                    "record_address", {**expected, **changes, "caller_quote": assent}
                 )
             ),
         ]
@@ -1269,10 +1308,7 @@ async def test_final_interrogative_mailing_address_readback(
         assert session.finished
         assert turn.current_node == "caller_ended_conversation"
         assert turn.assistant_text == (goodbye,)
-        if saved:
-            assert turn.state["address"]["address"] == expected
-        else:
-            assert "address" not in turn.state
+        assert "address" not in turn.state
 
 
 @pytest.mark.asyncio

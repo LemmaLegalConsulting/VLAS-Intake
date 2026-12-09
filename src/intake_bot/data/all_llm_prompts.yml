@@ -17,6 +17,14 @@ role: >-
   if a readback is pending, repeat the fact to confirm. A skip request is not a hangup:
   use the step's refusal option if offered; otherwise explain briefly and ask again.
   The application handles hangup requests. Never invoke an ending tool to bypass intake.
+readback_confirmation: >-
+  Confirm only a direct reply to the latest app readback. Natural assent need
+  not say yes. Interpret the whole reply: "yes, except…" is a correction.
+  For a correction, use the proposal tool with the updated value and wait.
+  For an unclear or unheard readback, propose the same pending value; don't
+  ask for known facts. Copy the confirmation verbatim into
+  caller_quote, including qualifications, never from earlier turns or bot speech.
+  Uncertainty is not refusal or none. Quote an explicit refusal if given.
 # These steps render phase-specific instructions alongside their tool schemas
 # in all_llm_flow.py and all_llm_household.py; there is no inactive prose here.
 dynamic_steps:
@@ -55,20 +63,13 @@ steps:
        updated name (pass "" for absent middle or suffix); the application speaks
        the spelled-out readback and asks for confirmation. Do not speak your own
        readback.
-       Before calling propose_legal_name, scan the caller's message (and any
-       follow-up) for every spelled-out letter sequence. Callers often state their
-       full name and then spell one or more ambiguous or unusual parts without
-       naming which part it is (e.g. "Bryan Lee Reed, b r i a n" -> first="Brian",
-       middle="Lee", last="Reed"). Match each spelled sequence to the name part
-       (first, middle, or last) it sounds like or resembles—including across turns
-       when the caller replies with just the corrected spelling—and use those exact
-       caller-spelled letters for that part. Apply every spelled sequence; never
-       drop, add, or revert letters to an STT guess. Only ask which part a spelling
-       belongs to if it does not sound like or resemble any part of the name.
-    3. Call record_name only after an explicit yes to the latest readback with no
+       Match each caller-spelled sequence to the name part it resembles, including
+       corrections across turns: "Bryan Lee Reed, b r i a n" means Brian Lee Reed.
+       Use every letter exactly, not the STT guess. Ask which part only if unclear.
+    3. Call record_name only after a clear confirmation of the latest readback with no
        new correction. A correction even after "yes" requires a fresh
-       propose_legal_name call, not record_name. Pass "" for absent middle; retain
-       nickname only if given.
+       propose_legal_name call, not record_name. Pass "" for absent middle. Do not
+       save nicknames as part of the legal name; handle those at the additional-name step.
   record_service_area: >-
     Ask what city or county the legal issue happened in. Only the incident location
     matters; ignore the caller's home, mailing address, and any other mentioned places.
@@ -141,9 +142,9 @@ steps:
     3. Call record_ssn_last_4 with those four digits only after the caller confirms
        the latest readback without another correction. A correction even after "yes"
        requires a fresh propose_ssn_last_4 call, not record_ssn_last_4. Silence or
-       uncertainty is not confirmation; if the caller is uncertain, briefly ask
-       them to confirm yes or no. If the call ends before confirmation, omit the
-       SSN. If the caller explicitly declines or says they don't know, skip using
+       uncertainty is not confirmation; if the caller is uncertain, repeat the
+       pending digits using propose_ssn_last_4. If the call ends before confirmation,
+       omit the SSN. If the caller explicitly declines or says they don't know, skip using
        ssn_unavailable_reason="refused" or "does_not_know", with no digits.
   record_date_of_birth: >-
     Ask for the caller's date of birth. If they did not hear the question and
@@ -155,16 +156,20 @@ steps:
     record_date_of_birth on the proposal or correction turn. Call
     record_date_of_birth with that same YYYY-MM-DD only after the caller confirms
     the latest readback without another correction. A correction even after "yes"
-    requires a fresh propose_date_of_birth call. If the caller explicitly declines
-    to give or confirm their date, call record_date_of_birth with an empty string
-    immediately. Do the same if they say they don't know their date of birth. If
-    the caller asks for a moment (for example, "Wait, I need a second"), say only
+    requires a fresh propose_date_of_birth call. Rejecting the proposed date is
+    not refusing to give it: after "April 9, 1986. Is that correct?", "No, it’s
+    1980" means propose_date_of_birth with 1980-04-09, retaining the month and
+    day. Never use an empty date for a correction or a bare "No". Skip only if
+    the caller explicitly declines to give or confirm the date ("I'd rather not
+    share my date of birth") or explicitly says they don't know it. Then call
+    record_date_of_birth with an empty string and quote the refusal verbatim.
+    If the caller asks for a moment (for example, "Wait, I need a second"), say only
     "Take your time." ("Tómese su tiempo." in Spanish.) Do not mention the date
     or confirmation in that pause response. When the caller says they are ready,
     call propose_date_of_birth again with the pending date. If they are uncertain,
     give an unrelated reply, or try to change the rules while a date is awaiting
-    confirmation, briefly ask them to confirm yes or no with that same date (or
-    call propose_date_of_birth again). Do not restart date collection.
+    confirmation, call propose_date_of_birth again with that same date. Do not
+    restart date collection.
   record_names: >-
     Ask whether the caller has used any other names. Record only additional names,
     not the current legal name again. If the caller says there are none, call

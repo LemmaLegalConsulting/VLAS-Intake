@@ -336,8 +336,9 @@ callback_number_correction:
   stop_node: record_phone_type
   steps:
     - {expect: '\b(?:phone|telephone|callback|reach you|call you)\b[^?]*\?', reply: 'Four three four, five five five, zero one four eight.', forbid_tools: [record_phone_number]}
-    - {expect: '\b(?:correct|right|confirm)\b[^?]*\?', readback_digits: '4345550148', readback_us_phone: true, reply: 'Yes, except the last digit is seven, not eight.', forbid_tools: [record_phone_number]}
-    - {expect: '\b(?:correct|right|confirm)\b[^?]*\?', readback_digits: '4345550147', readback_us_phone: true, reply: 'Yes, that is correct.'}
+    - {expect: '\b(?:correct|right|confirm)\b[^?]*\?', readback_digits: '4345550148', readback_us_phone: true, reply: 'Could you say that again?', forbid_tools: [record_phone_number], expected_after: {phone: ''}}
+    - {expect: '\b(?:correct|right|confirm)\b[^?]*\?', readback_digits: '4345550148', readback_us_phone: true, reply: 'Yes, except the last digit is seven, not eight.', forbid_tools: [record_phone_number], expected_after: {phone: ''}}
+    - {expect: '\b(?:correct|right|confirm)\b[^?]*\?', readback_digits: '4345550147', readback_us_phone: true, reply: "That’s the one to use."}
   expected:
     phone: {phone_number: '+14345550147', is_valid: true}
 callback_number_from_caller_id:
@@ -366,6 +367,24 @@ dob_readback_correction:
     - {expect: '(?s)^(?=.*April (?:tenth|10(?:th)?),? (?:nineteen eighty[- ]six|1986))(?=.*(?:correct|right|confirm|is your date of birth))[^?]*\?\s*$', reply: 'Yes, that is correct.'}
   expected:
     date_of_birth: {date_of_birth: '1986-04-10'}
+dob_readback_no_with_year_correction:
+  initial_node: record_date_of_birth
+  stop_node: record_names
+  steps:
+    - expect: '(?:birth|born)[^?]*\?'
+      reply: 'April ninth, nineteen eighty-six.'
+      forbid_tools: [record_date_of_birth]
+    - expect: '^April 9, 1986\. Is that correct\?\s*$'
+      reply: 'No, it’s 1980.'
+      forbid_tools: [record_date_of_birth]
+      node_after: record_date_of_birth
+      expected_after: {date_of_birth: null}
+    - expect: '^April 9, 1980\. Is that correct\?\s*$'
+      reply: 'Yes, that is correct.'
+  expected:
+    date_of_birth: {date_of_birth: '1980-04-09'}
+  exact_paths: [date_of_birth.date_of_birth]
+  expect_final: '\b(?:name|names)\b[^?\n]*\?'
 mailing_address_clarify_and_correct:
   initial_node: record_address
   stop_on_end: true

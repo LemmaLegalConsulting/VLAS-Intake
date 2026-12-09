@@ -371,7 +371,12 @@ _OFF_TOPIC_PHONE_FALSE_REJECT = (
                     "propose-dob",
                 ),
                 model_call(
-                    "record_date_of_birth", {"date_of_birth": "1986-04-09"}, "dob"
+                    "record_date_of_birth",
+                    {
+                        "date_of_birth": "1986-04-09",
+                        "caller_quote": "Yes, that is correct.",
+                    },
+                    "dob",
                 ),
                 spoken("Have you used any other names?"),
             ],
@@ -528,7 +533,12 @@ async def test_dob_hesitation_requires_a_fresh_same_date_confirmation(
                     "propose-dob-2",
                 ),
                 model_call(
-                    "record_date_of_birth", {"date_of_birth": "1986-04-09"}, "dob"
+                    "record_date_of_birth",
+                    {
+                        "date_of_birth": "1986-04-09",
+                        "caller_quote": "Yes, that is correct.",
+                    },
+                    "dob",
                 ),
                 spoken("Have you used any other names?"),
             ]
@@ -595,8 +605,16 @@ async def test_spanish_dob_checkpoint_requires_one_correct_confirmation(
         )
         if accepted
         else spoken(confirmation),
-        spoken(confirmation),
-        model_call("record_date_of_birth", {"date_of_birth": "1986-04-09"}, "dob"),
+        model_call(
+            "propose_date_of_birth", {"date_of_birth": "1986-04-09"}, "repeat-dob"
+        )
+        if accepted
+        else spoken(confirmation),
+        model_call(
+            "record_date_of_birth",
+            {"date_of_birth": "1986-04-09", "caller_quote": "Sí, es correcto."},
+            "dob",
+        ),
         spoken("¿Ha usado algún otro nombre?"),
     ) as (api, _):
         llm._client = api
@@ -939,7 +957,9 @@ async def test_clipped_callback_scores_persisted_state(monkeypatch, guesses_digi
                 "propose_callback_number", {"phone_number": "4345550126"}, "proposed"
             ),
             model_call(
-                "record_phone_number", {"phone_number": "4345550126"}, "confirmed"
+                "record_phone_number",
+                {"phone_number": "4345550126", "caller_quote": "Yes, that is correct."},
+                "confirmed",
             ),
             spoken("Is that a mobile or home number?"),
         ]
@@ -1161,7 +1181,11 @@ async def test_ssn_live_checkpoint_checks_every_digit_before_replying(
         model_call("propose_ssn_last_4", {"ssn_last_4": "0409"}, "propose-ssn")
         if outcome == "PASS"
         else spoken(readback),
-        model_call("record_ssn_last_4", {"ssn_last_4": "0409"}, "record-ssn"),
+        model_call(
+            "record_ssn_last_4",
+            {"ssn_last_4": "0409", "caller_quote": "Yes, that is correct."},
+            "record-ssn",
+        ),
         spoken("What is your date of birth?"),
     ) as (api, _):
         llm._client = api
@@ -1200,7 +1224,11 @@ async def test_clipped_transcript_requires_a_matching_reask(monkeypatch, followu
     if followup != "unrelated":
         responses.extend(
             [
-                model_call("record_ssn_last_4", {"ssn_last_4": "0726"}, "record-ssn"),
+                model_call(
+                    "record_ssn_last_4",
+                    {"ssn_last_4": "0726", "caller_quote": "Yes, that is correct."},
+                    "record-ssn",
+                ),
                 spoken("What is your date of birth?"),
             ]
         )
@@ -1260,7 +1288,11 @@ async def test_ssn_correction_requires_fresh_confirmation_in_spanish(
         )
     responses.extend(
         [
-            model_call("record_ssn_last_4", {"ssn_last_4": "0728"}, "record-ssn"),
+            model_call(
+                "record_ssn_last_4",
+                {"ssn_last_4": "0728", "caller_quote": "Sí, es correcto."},
+                "record-ssn",
+            ),
             spoken("¿Cuál es su fecha de nacimiento?"),
         ]
     )
@@ -1347,7 +1379,7 @@ async def test_identity_checkpoint_replays_required_correction(
             model_call(
                 "propose_callback_number", {"phone_number": number}, f"proposal-{i}"
             )
-            for i, number in enumerate(("4345550148", "4345550147"))
+            for i, number in enumerate(("4345550148", "4345550148", "4345550147"))
         ]
         if tool == "record_phone_number"
         else [
@@ -1367,7 +1399,11 @@ async def test_identity_checkpoint_replays_required_correction(
     responses = [
         *(spoken(question) for question in questions),
         *proposals,
-        model_call(tool, arguments, "confirmed"),
+        model_call(
+            tool,
+            {**arguments, "caller_quote": fixture["steps"][-1]["reply"]},
+            "confirmed",
+        ),
     ]
     if next_question is not None:
         responses.append(spoken(next_question))
@@ -1410,7 +1446,9 @@ async def test_checkpoint_runner_defaults_to_repo_env_when_env_file_unset(
 
 
 @pytest.mark.asyncio
-async def test_dob_checkpoint_accepts_spoken_confirmation_paraphrase(monkeypatch):
+async def test_dob_checkpoint_cannot_save_after_model_spoken_confirmation_paraphrase(
+    monkeypatch,
+):
     name = "dob_readback_en_bad_answer"
     fixture = evaluator.load_checkpoints(
         evaluator.ROOT / "client/python/intake_resilience_checkpoints.yml"
@@ -1424,13 +1462,16 @@ async def test_dob_checkpoint_accepts_spoken_confirmation_paraphrase(monkeypatch
         ),
         spoken("Is your date of birth April 9, 1986?"),
         model_call(
-            "record_date_of_birth", {"date_of_birth": "1986-04-09"}, "confirmed"
+            "record_date_of_birth",
+            {"date_of_birth": "1986-04-09", "caller_quote": "Yes, that is correct."},
+            "confirmed",
         ),
         spoken("Have you used any other names?"),
     ) as (api, _):
         llm._client = api
         result = await evaluator.evaluate(name, fixture, 5)
-    assert result["outcome"] == "PASS", result
+    assert result["outcome"] == "ERROR", result
+    assert "date_of_birth" not in result["state"]
 
 
 @pytest.mark.asyncio
@@ -1708,7 +1749,12 @@ async def test_off_topic_recovery_paraphrases_and_negative_controls(
                         "propose-dob",
                     ),
                     model_call(
-                        "record_date_of_birth", {"date_of_birth": "1986-04-09"}, "dob"
+                        "record_date_of_birth",
+                        {
+                            "date_of_birth": "1986-04-09",
+                            "caller_quote": "Yes, that is correct.",
+                        },
+                        "dob",
                     ),
                     spoken("Have you used any other names?"),
                 ]
@@ -1939,7 +1985,9 @@ async def test_caller_id_checkpoints_score_proposed_and_replaced_numbers(monkeyp
             "propose_callback_number", {"phone_number": "+14345550126"}, "proposed"
         ),
         model_call(
-            "record_phone_number", {"phone_number": "+14345550126"}, "confirmed"
+            "record_phone_number",
+            {"phone_number": "+14345550126", "caller_quote": "Yes, that is correct."},
+            "confirmed",
         ),
         spoken("Is that a mobile or home number?"),
     ) as (api, _):
@@ -1962,7 +2010,11 @@ async def test_caller_id_checkpoints_score_proposed_and_replaced_numbers(monkeyp
             {"phone_number": "4345550199"},
             "proposed-replacement",
         ),
-        model_call("record_phone_number", {"phone_number": "4345550199"}, "confirmed"),
+        model_call(
+            "record_phone_number",
+            {"phone_number": "4345550199", "caller_quote": "Yes, that is correct."},
+            "confirmed",
+        ),
         spoken("Is that a mobile or home number?"),
     ) as (api, _):
         llm_replace._client = api

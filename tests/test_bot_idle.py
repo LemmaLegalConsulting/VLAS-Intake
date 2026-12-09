@@ -225,6 +225,7 @@ async def test_state_context_actions_run_after_context_update(monkeypatch):
     events = []
     flow_manager = object.__new__(StateContextFlowManager)
     flow_manager._initialized = True
+    flow_manager.readback_turns = SimpleNamespace(reset=lambda: None)
     flow_manager._state = {}
     flow_manager._llm = SimpleNamespace()
 

@@ -586,7 +586,11 @@ async def test_unresolved_information_ending_does_not_claim_completed_eligibilit
     async with replay_client(
         spoken("What is your mailing address?"),
         native_call("propose_address", address, "propose-address"),
-        native_call("record_address", address, "address"),
+        native_call(
+            "record_address",
+            {**address, "caller_quote": "Yes, that address is correct."},
+            "address",
+        ),
     ) as (api, _):
         llm._client = api
         async with TextSession(

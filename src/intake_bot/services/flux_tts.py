@@ -13,6 +13,8 @@ from pipecat.frames.frames import (
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.deepgram.flux.tts import DeepgramFluxTTSService
 
+from intake_bot.readback_turn import ReadbackSpeakFrame
+
 OPENING_TTS_TIMEOUT_SECS = 15.0
 
 
@@ -115,6 +117,7 @@ class IntakeFluxTTSService(DeepgramFluxTTSService):
                     if frame.finished is not None and not frame.finished.done():
                         frame.finished.set_result(False)
                     return
+        if isinstance(frame, (OpeningSpeakFrame, ReadbackSpeakFrame)):
             self._scripted_context_id = frame.prompt_context_id
 
         self._utterance_voice = (

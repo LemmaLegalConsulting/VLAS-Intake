@@ -900,3 +900,191 @@ async def test_transition_stop_cancels_in_flight_llm_request():
     assert len(spoken_frames) == 1
     assert "goodbye" in spoken_frames[0][0].lower()
     assert spoken_frames[0][1] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "delivery",
+    ["complete", "queued", "interrupted", "failed_write", "partial_assistant_turn"],
+)
+async def test_readback_tts_say_requires_full_output_and_assistant_turn_before_user_start(
+    delivery,
+):
+    """Real Pipecat Flux/TTS/output/aggregator path; only provider and audio I/O are faked."""
+    from pipecat.frames.frames import LLMContextAssistantTurnFrame, TTSTextFrame
+
+    from intake_bot.nodes.nodes import node_record_date_of_birth
+    from intake_bot.readback_turn import ReadbackSpeakFrame
+
+    ready = asyncio.Event()
+    written = asyncio.Event()
+    release = asyncio.Event()
+    readback_entered = asyncio.Event()
+    readback_turn_finished = asyncio.Event()
+    readback_drained = asyncio.Event()
+    caller_started = asyncio.Event()
+    next_question_finished = asyncio.Event()
+    prompt = "April 9, 1986. Is that correct?"
+    text = "You have the date I gave you."
+    observed: list[str] = []
+
+    class ReadbackFlux(FakeFluxTTS):
+        async def _handle_tts_speak(self, frame):
+            if isinstance(frame, ReadbackSpeakFrame):
+                output.readback_id = frame.prompt_context_id
+                readback_entered.set()
+                if delivery == "queued":
+                    await release.wait()
+            await super()._handle_tts_speak(frame)
+
+        async def push_frame(self, frame, direction=FrameDirection.DOWNSTREAM):
+            if (
+                delivery == "partial_assistant_turn"
+                and isinstance(frame, TTSTextFrame)
+                and frame.context_id == output.readback_id
+            ):
+                frame.text = frame.raw_text = "April 9, 1986."
+            await super().push_frame(frame, direction)
+
+        async def _transport_send_json(self, message):
+            if (
+                message["type"] == "Flush"
+                and output.readback_id
+                and not readback_drained.is_set()
+            ):
+                await self._handle_message({"type": "Flushed"})
+                await self._handle_audio(b"\xff\x7f" * 960)
+                await self._handle_message({"type": "SpeechMetadata"})
+            else:
+                await super()._transport_send_json(message)
+
+    class ReadbackOutput(OfflineAudioOutput):
+        readback_id = None
+
+        async def write_audio_frame(self, frame):
+            if self.readback_id and not written.is_set():
+                written.set()
+                if delivery == "interrupted":
+                    await release.wait()
+                elif delivery == "failed_write":
+                    return False
+            return True
+
+    output = ReadbackOutput(
+        TransportParams(audio_out_enabled=True, audio_out_sample_rate=8000)
+    )
+    tts = ReadbackFlux()
+    context = build_context_aggregator(
+        user_idle_timeout_secs=0, external_turn_stop_timeout_secs=0
+    )
+    llm = ScriptedLLMService(
+        [
+            ScriptedLLMResponse(text="What is your date of birth?"),
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall(
+                    "propose_date_of_birth", {"date_of_birth": "1986-04-09"}
+                )
+            ),
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall(
+                    "record_date_of_birth",
+                    {"date_of_birth": "1986-04-09", "caller_quote": text},
+                )
+            ),
+            ScriptedLLMResponse(text="Have you used any other names?"),
+        ]
+    )
+    worker = PipelineWorker(
+        Pipeline([context.user(), llm, tts, output, context.assistant()]),
+        params=PipelineParams(audio_out_sample_rate=8000),
+        cancel_on_idle_timeout=False,
+    )
+    flow = StateContextFlowManager(worker=worker, llm=llm, context_aggregator=context)
+    flow.readback_turns.bind_output(output, tts=tts)
+
+    @worker.event_handler("on_pipeline_started")
+    async def started(_worker, _frame):
+        ready.set()
+
+    @output.event_handler("on_before_push_frame")
+    async def track_drain(_output, frame):
+        if (
+            isinstance(frame, TTSStoppedFrame)
+            and frame.context_id == output.readback_id
+        ):
+            observed.append("output drain")
+            readback_drained.set()
+
+    @context.assistant().event_handler("on_before_push_frame")
+    async def track_assistant(_assistant, frame):
+        if isinstance(frame, LLMContextAssistantTurnFrame):
+            if frame.text == prompt or (
+                delivery == "partial_assistant_turn"
+                and readback_entered.is_set()
+                and not caller_started.is_set()
+            ):
+                observed.append(
+                    "full assistant turn"
+                    if frame.text == prompt
+                    else "partial assistant turn"
+                )
+                readback_turn_finished.set()
+            else:
+                next_question_finished.set()
+
+    @context.user().event_handler("on_before_push_frame")
+    async def track_caller(_user, frame):
+        if isinstance(frame, UserStartedSpeakingFrame) and readback_entered.is_set():
+            observed.append("user start")
+            caller_started.set()
+
+    async def say(content):
+        await worker.queue_frames(
+            [
+                ProposedUserStartedSpeakingFrame(),
+                TranscriptionFrame(
+                    text=content, user_id="test", timestamp="", finalized=True
+                ),
+                UserStoppedSpeakingFrame(),
+            ]
+        )
+
+    runner = WorkerRunner(handle_sigint=False, handle_sigterm=False)
+    await runner.add_workers(worker)
+    task = asyncio.create_task(runner.run(auto_end=False))
+    try:
+        async with asyncio.timeout(5):
+            await ready.wait()
+            await flow.initialize(node_record_date_of_birth())
+            await next_question_finished.wait()
+            next_question_finished.clear()
+            await say("April ninth, nineteen eighty-six.")
+            await readback_entered.wait()
+            if delivery in ("complete", "failed_write", "partial_assistant_turn"):
+                await readback_drained.wait()
+                await readback_turn_finished.wait()
+                if delivery == "partial_assistant_turn":
+                    assert "partial assistant turn" in observed
+            elif delivery == "interrupted":
+                await written.wait()
+                assert not readback_drained.is_set()
+            else:
+                assert not written.is_set()
+            await say(text)
+            await caller_started.wait()
+            release.set()
+            await next_question_finished.wait()
+            if delivery == "complete":
+                assert flow.state["date_of_birth"]["date_of_birth"] == "1986-04-09"
+                assert flow.current_node == "record_names"
+                assert observed.index("output drain") < observed.index("user start")
+                assert observed.index("full assistant turn") < observed.index(
+                    "user start"
+                )
+            else:
+                assert "date_of_birth" not in flow.state
+                assert flow.current_node == "record_date_of_birth"
+    finally:
+        release.set()
+        await runner.cancel()
+        await asyncio.wait_for(task, timeout=2)

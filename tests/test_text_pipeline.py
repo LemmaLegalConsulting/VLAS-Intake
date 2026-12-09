@@ -90,7 +90,14 @@ async def test_alternate_name_tool_advertises_fields_and_advances_to_address(ali
                         0,
                         id="alias",
                         name="record_names",
-                        arguments=json.dumps({"names": aliases}),
+                        arguments=json.dumps(
+                            {
+                                "names": aliases,
+                                "caller_quote": "Yes, that is correct."
+                                if aliases
+                                else "",
+                            }
+                        ),
                     )
                 ]
             }
@@ -119,7 +126,7 @@ async def test_alternate_name_tool_advertises_fields_and_advances_to_address(ali
         for t in tool_request["tools"]
         if t["function"]["name"] == "record_names"
     )
-    assert schema["required"] == ["names"]
+    assert schema["required"] == ["names", "caller_quote"]
     names = schema["properties"]["names"]
     assert names["type"] == "array" and names.get("minItems", 0) == 0
     item = names["items"]
@@ -184,7 +191,19 @@ async def test_all_llm_streamed_name_is_saved_once_and_advances(index, split_nam
         chunk(finish_reason="stop"),
     ]
     async with replay_client(
-        opening, propose, tool_response(index, split_name=split_name)[1:], next_question
+        opening,
+        propose,
+        tool_response(
+            index,
+            arguments={
+                "first": "Avery",
+                "middle": "",
+                "last": "Example",
+                "caller_quote": "Yes, that is correct.",
+            },
+            split_name=split_name,
+        )[1:],
+        next_question,
     ) as (api, requests):
         llm._client = api
         async with TextSession(llm=llm, initial_node=node_record_name()) as session:
@@ -871,7 +890,19 @@ async def test_mailing_address_schema_and_completion(
     ]
     submission = [
         chunk(
-            {"tool_calls": [tool(id="address", name=name, arguments=json.dumps(args))]}
+            {
+                "tool_calls": [
+                    tool(
+                        id="address",
+                        name=name,
+                        arguments=json.dumps(
+                            {**args, "caller_quote": reply}
+                            if name == "record_address"
+                            else args
+                        ),
+                    )
+                ]
+            }
         ),
         chunk(finish_reason="tool_calls"),
     ]
@@ -902,6 +933,7 @@ async def test_mailing_address_schema_and_completion(
         t["function"]["name"]: t["function"]["parameters"] for t in requests[1]["tools"]
     }
     assert set(tools["record_address"]["required"]) == {
+        "caller_quote",
         "street",
         "city",
         "state",
@@ -944,7 +976,7 @@ async def test_text_session_returns_when_terminal_node_ends_pipeline():
             ScriptedLLMResponse(
                 function_call=ScriptedFunctionCall(
                     name="record_address",
-                    arguments=address_args,
+                    arguments={**address_args, "caller_quote": "Yes, that is correct."},
                 )
             ),
         ]

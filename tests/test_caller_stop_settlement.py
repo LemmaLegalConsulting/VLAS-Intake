@@ -16,6 +16,7 @@ from intake_bot.nodes.nodes import (
     node_record_citizenship,
     node_record_date_of_birth,
     node_record_income,
+    node_record_ssn_last_4,
 )
 from intake_bot.nodes.validator import IntakeValidator
 from intake_bot.services.gemma_classifier import (
@@ -285,15 +286,22 @@ async def test_temporal_clause_in_final_legal_issue_does_not_condition_stop(
 @pytest.mark.parametrize(
     "condition", ["If my ride arrives,", "When you finish, or if you can't help."]
 )
-async def test_conditional_stop_preserves_an_independent_dob_confirmation(condition):
+@pytest.mark.parametrize("quote", ["That's correct.", "Yes."])
+async def test_conditional_stop_preserves_only_the_held_dob_confirmation(
+    condition, quote
+):
     llm = ScriptedLLMService(
         [
+            ScriptedLLMResponse(text="What is your date of birth?"),
             ScriptedLLMResponse(
-                text="Your date of birth is April 9, 1986. Is that correct?"
+                function_call=ScriptedFunctionCall(
+                    "propose_date_of_birth", {"date_of_birth": "1986-04-09"}
+                )
             ),
             ScriptedLLMResponse(
                 function_call=ScriptedFunctionCall(
-                    "record_date_of_birth", {"date_of_birth": "1986-04-09"}
+                    "record_date_of_birth",
+                    {"date_of_birth": "1986-04-09", "caller_quote": quote},
                 )
             ),
         ]
@@ -301,19 +309,48 @@ async def test_conditional_stop_preserves_an_independent_dob_confirmation(condit
     async with TextSession(
         llm=llm, initial_node=node_record_date_of_birth()
     ) as session:
-        session.flow_manager.state["_pending_dob"] = {
-            "date_of_birth": "1986-04-09",
-            "prompt": "Your date of birth is April 9, 1986. Is that correct?",
-        }
-        initial = await session.start()
+        await session.start()
+        initial = await session.send_user_turn("April ninth, nineteen eighty-six.")
         clarification = await session.send_user_turn(
             f"That's correct. {condition} please hang up."
         )
         assert clarification.assistant_text == ("Do you want me to end the call?",)
         assert clarification.state == initial.state
-        stopped = await session.send_user_turn("Please hang up.")
-        assert stopped.state["date_of_birth"]["date_of_birth"] == "1986-04-09"
+        stopped = await session.send_user_turn("Yes.")
         assert stopped.assistant_text == ("Goodbye.",)
+        if quote == "That's correct.":
+            assert stopped.state["date_of_birth"]["date_of_birth"] == "1986-04-09"
+        else:
+            assert "date_of_birth" not in stopped.state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refused", [True, False])
+async def test_caller_stop_ssn_skip_uses_only_the_held_final_answer(refused):
+    llm = ScriptedLLMService(
+        [
+            ScriptedLLMResponse(
+                text="What are the last four digits of your Social Security number?"
+            ),
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall(
+                    "record_ssn_last_4", {"ssn_unavailable_reason": "refused"}
+                )
+            ),
+        ]
+    )
+    async with TextSession(llm=llm, initial_node=node_record_ssn_last_4()) as session:
+        await session.start()
+        answer = "I prefer not to answer." if refused else "I'm not sure."
+        held = await session.send_user_turn(f"{answer} Maybe I should hang up.")
+        assert held.assistant_text == ("Do you want me to end the call?",)
+        assert "ssn_last_4" not in held.state
+        stopped = await session.send_user_turn("Yes.")
+        assert stopped.assistant_text == ("Goodbye.",)
+        if refused:
+            assert stopped.state["ssn_last_4"]["ssn_last_4"] == ""
+        else:
+            assert "ssn_last_4" not in stopped.state
 
 
 @pytest.mark.asyncio

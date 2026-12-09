@@ -52,6 +52,13 @@ from intake_bot.nodes.nodes import (
     end_conversation,
     node_start,
 )
+from intake_bot.nodes.readback import READBACK_COMMIT_TOOLS
+from intake_bot.readback_turn import (
+    ReadbackSpeakFrame,
+    ReadbackTurns,
+    caller_inference_reply,
+    inference_reply,
+)
 from intake_bot.telemetry import TelemetryRecorder
 
 
@@ -83,6 +90,8 @@ class ScriptedLLMCall:
 
 class ScriptedLLMService(LLMService):
     """Deterministic LLM service that still exercises Pipecat tool dispatch."""
+
+    _readback_turns: ReadbackTurns | None = None
 
     def __init__(self, responses: Iterable[ScriptedLLMResponse]):
         super().__init__(
@@ -117,21 +126,26 @@ class ScriptedLLMService(LLMService):
         calls = list(function_calls)
         if self.caller_stop.collect(calls):
             return
+        if self._readback_turns is not None:
+            self._readback_turns.remember_calls(calls, READBACK_COMMIT_TOOLS)
         await super().run_function_calls(calls)
         tasks = tuple(task for task in self._function_call_tasks if task is not None)
         if tasks:
             await asyncio.gather(*tasks)
 
     async def process_frame(self, frame, direction: FrameDirection):
-        if isinstance(frame, LLMContextFrame):
+        if not isinstance(frame, LLMContextFrame):
+            await super().process_frame(frame, direction)
+            await self.push_frame(frame, direction)
+            return
+        token = caller_inference_reply.set(inference_reply(frame))
+        try:
             self.caller_stop.protect(frame)
-        await super().process_frame(frame, direction)
-
-        if isinstance(frame, LLMContextFrame):
+            await super().process_frame(frame, direction)
             if not frame.speculation:
                 await self.caller_stop.process(frame.context, self._respond)
-        else:
-            await self.push_frame(frame, direction)
+        finally:
+            caller_inference_reply.reset(token)
 
     async def _respond(self, context: LLMContext) -> None:
         tools = getattr(context.tools, "standard_tools", ())
@@ -232,7 +246,11 @@ class TextOutputAdapter(FrameProcessor):
             else:
                 self.outputs.append(frame.text)
             clarification = isinstance(frame, StopClarificationSpeakFrame)
-            context_id = frame.prompt_context_id if clarification else str(uuid.uuid4())
+            context_id = (
+                frame.prompt_context_id
+                if isinstance(frame, (StopClarificationSpeakFrame, ReadbackSpeakFrame))
+                else str(uuid.uuid4())
+            )
             await self.push_frame(
                 TTSStartedFrame(
                     context_id=context_id,
@@ -358,6 +376,7 @@ class TextSession:
             node_set_event=self._node_set_event,
             terminal_event=self._terminal_event,
         )
+        self.flow_manager.readback_turns.bind_output(self.output)
         flow_context_ready_event = asyncio.Event()
         flow_context_ready_event.set()
         self.flow_manager._flow_context_ready_event = flow_context_ready_event

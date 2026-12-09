@@ -182,6 +182,21 @@ uv run python client/python/text_client.py --interactive
 uv run python client/python/text_client.py --script standard_english --caller-model openai.gpt-oss-20b
 ```
 
+### Intake readback ordering
+
+A readback commit requires both a matching pending value and the model's quote
+from the next caller turn after the complete app-issued prompt. Repeating the
+same words as model speech does not issue a new readback. If the reply is unclear,
+the bot repeats the pending value; if corrected, it reads back the updated value.
+
+On audio calls, this is measured at Pipecat's synchronous frame boundaries: the
+readback's TTS context must drain through the output with its audio accepted and
+Pipecat must close the full, uninterrupted assistant turn before emitting the
+next user-turn start. Output acceptance does not mean the handset played the
+audio, and a delayed STT start notification cannot identify an earlier physical
+barge-in. Sequential text checkpoints test interpretation and saved state;
+provider-free audio replays test the Pipecat frame ordering separately.
+
 ### Caller policy for Gemma 4 intake tests
 
 - Use **fixed, question-checked caller replies** (`scripts/evaluate_all_llm_checkpoints.py` + `client/python/*_checkpoints.yml`) for debugging Gemma 4 as the intake bot and for pass/fail regression tests. Answer only an expected question, fail on unexpected questions, and check saved intake state. The checkpoint runner always sets `BEDROCK_SERVICE_TIER=flex` after loading the environment file.

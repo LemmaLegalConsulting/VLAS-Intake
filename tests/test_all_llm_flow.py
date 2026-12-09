@@ -564,7 +564,10 @@ async def test_all_llm_party_name_correction_replaces_instead_of_appending():
             name="correct_party",
             arguments={"party_number": 1, "remove": False, "last": "Smyth"},
         )[1:],
-        tool_response(name="finish_adverse_parties", arguments={"confirmed": True})[1:],
+        tool_response(
+            name="finish_adverse_parties",
+            arguments={"confirmed": True, "caller_quote": "Yes."},
+        )[1:],
         spoken("Have you experienced domestic violence?"),
     ) as (api, _requests):
         llm._client = api
@@ -605,7 +608,10 @@ async def test_all_llm_collects_unknown_optional_party_details_without_validatio
         )[1:],
         spoken("Do you know his phone number, birth date, or suffix?"),
         tool_response(name="finish_party_details", arguments={})[1:],
-        tool_response(name="finish_adverse_parties", arguments={"confirmed": True})[1:],
+        tool_response(
+            name="finish_adverse_parties",
+            arguments={"confirmed": True, "caller_quote": "Yes, and nobody else."},
+        )[1:],
         spoken("Have you experienced domestic violence?"),
     ) as (api, _requests):
         llm._client = api
@@ -645,7 +651,10 @@ async def test_all_llm_multiple_adverse_parties_in_one_turn_queues_details_and_r
         tool_response(name="finish_party_details", arguments={})[1:],
         spoken("Do you know Gerald Franklin's phone number, date of birth, or suffix?"),
         tool_response(name="finish_party_details", arguments={})[1:],
-        tool_response(name="finish_adverse_parties", arguments={"confirmed": True})[1:],
+        tool_response(
+            name="finish_adverse_parties",
+            arguments={"confirmed": True, "caller_quote": "Okay, sounds good."},
+        )[1:],
         spoken("Have you experienced domestic violence?"),
     ) as (api, requests):
         llm._client = api
@@ -685,7 +694,10 @@ async def test_all_llm_proposes_valid_caller_id_on_phone_entry(caller_phone):
         )[1:],
         tool_response(
             name="record_phone_number",
-            arguments={"phone_number": normalized},
+            arguments={
+                "phone_number": normalized,
+                "caller_quote": "Yes, that is correct.",
+            },
         )[1:],
         spoken("Is that a mobile, home, work, or other number?"),
     ) as (api, requests):
@@ -732,7 +744,10 @@ async def test_all_llm_asks_for_callback_number_when_caller_id_missing_or_invali
         )[1:],
         tool_response(
             name="record_phone_number",
-            arguments={"phone_number": "4345550126"},
+            arguments={
+                "phone_number": "4345550126",
+                "caller_quote": "Yes, that is correct.",
+            },
         )[1:],
         spoken("Is that a mobile, home, work, or other number?"),
     ) as (api, requests):

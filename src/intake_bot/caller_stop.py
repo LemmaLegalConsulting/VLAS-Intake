@@ -21,6 +21,8 @@ from pipecat.frames.frames import (
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.frame_processor import FrameProcessor
 
+from intake_bot.readback_turn import CallerReply
+
 CALLER_ENDED_NODE = "caller_ended_conversation"
 CALLER_ENDED_REASON = "caller_ended"
 MODEL_ENDING_TOOLS = {CALLER_ENDED_NODE, "end_conversation"}
@@ -407,6 +409,7 @@ class StopClarificationCompletedFrame(TTSStoppedFrame):
 class _PendingStop:
     answer: str
     prompt: str
+    readback_reply: CallerReply | None = None
     repeated: bool = False
     delivery_id: str | None = None
     delivered: bool = False
@@ -430,6 +433,8 @@ class CallerStopTurn:
         self._proposals: list[FunctionCallFromLLM] | None = None
         self.last_inference_failed = False
         self.last_answer_from_clarification = False
+        self.held_readback_reply: CallerReply | None = None
+        self.capture_readback_reply: Callable[[], CallerReply | None] = lambda: None
         self.settle: (
             Callable[[LLMContext, str, Sequence[FunctionCallFromLLM]], Awaitable[None]]
             | None
@@ -587,7 +592,7 @@ class CallerStopTurn:
                     newer_answer = ""
                 if newer_answer and pending.answer:
                     await self._finish_with_fallback(
-                        context, newer_answer, pending.answer, infer
+                        context, newer_answer, pending, infer
                     )
                 elif newer_answer:
                     context.add_message({"role": "user", "content": newer_answer})
@@ -597,6 +602,7 @@ class CallerStopTurn:
                 else:
                     if pending.answer:
                         context.add_message({"role": "user", "content": pending.answer})
+                    self.held_readback_reply = pending.readback_reply
                     await self._finish(context, pending.answer, infer)
             elif _KEEP_CALL_OPEN.fullmatch(text.strip()) or pending.repeated:
                 self._pending = None
@@ -629,7 +635,9 @@ class CallerStopTurn:
             prompts = _CLARIFY_STOP if self._sequential_text else _CLARIFY_EXPLICIT_STOP
             prompt = prompts[self.is_spanish()]
             self._consume_control_turn(context)
-            self._pending = _PendingStop(decision.answer, prompt)
+            self._pending = _PendingStop(
+                decision.answer, prompt, self.capture_readback_reply()
+            )
             await self._ask_stop(self._pending)
         else:
             await infer(context)
@@ -679,7 +687,7 @@ class CallerStopTurn:
         self,
         context: LLMContext,
         candidate: str,
-        fallback: str,
+        pending: _PendingStop,
         infer: Callable[[LLMContext], Awaitable[None]],
     ) -> None:
         assert self.settle is not None
@@ -695,6 +703,8 @@ class CallerStopTurn:
                 await self.settle(context, "", ())
                 return
         # Candidate did not independently validate; restore the buffered intake fact.
+        fallback = pending.answer
+        self.held_readback_reply = pending.readback_reply
         self._consume_control_turn(context)
         context.add_message({"role": "user", "content": fallback})
         remaining = max(
