@@ -1,0 +1,41 @@
+# Fixed replies from finalized Flux turns in the synthetic phone probes.
+# These checkpoints replay text; they do not call TTS or STT.
+flux_es_hundreds:
+  initial_node: record_phone_number
+  language: Spanish
+  stop_node: record_phone_type
+  steps:
+    - expect: 'tel[eé]fono|n[uú]mero|llamar'
+      reply: 'ochocientos cuatro quinientos cinco cero uno cuarenta y siete.'
+      forbid_tools: [record_phone_number]
+    - expect: 'correct|confirm|bien'
+      readback_digits: '8045050147'
+      readback_us_phone: true
+      reply: 'Sí, es correcto.'
+  expected:
+    phone: {phone_number: '+18045050147', is_valid: true}
+flux_es_party_phone:
+  initial_node: record_adverse_parties
+  language: Spanish
+  stop_node: record_domestic_violence
+  steps:
+    - {expect: 'parte|lado|contra|nombre|qui[eé]n', reply: 'Patricia Cooper.'}
+    - {expect: 'tel[eé]fono|n[uú]mero', reply: '¿Su número de teléfono es cuatro tres cuatro cinco cinco cinco cero nueve cero uno?'}
+    - {expect: 'nacimiento|sufijo|tipo de tel[eé]fono', reply: 'No tengo esos detalles.', optional: true}
+    - {expect: 'Patricia.*(?P<readback>4 3 4 5 5 5 0 9 0 1)', readback_digits: '4345550901', reply: 'Sí, es correcto. No hay nadie más.'}
+  expected:
+    adverse_parties: {adverse_parties: [{first: Patricia, last: Cooper, phones: [{number: '+14345550901'}]}]}
+flux_en_birth_year:
+  initial_node: record_adverse_parties
+  stop_node: record_domestic_violence
+  steps:
+    - {expect: 'party|other side|against|name|who', reply: 'Robert Cooper.'}
+    - expect: 'phone|number'
+      reply: 'His number is four three four five five five nineteen eighty nine was his birth year.'
+      forbid_tools: [record_party_details, propose_adverse_parties]
+    - expect: 'phone|digits|number'
+      reject: '1\s*9\s*8\s*9.*(?:correct|confirm)'
+      reply: 'His full number is 434-555-0147. I do not know the other details.'
+    - {expect: 'Robert.*(?P<readback>4 3 4 5 5 5 0 1 4 7)', readback_digits: '4345550147', reply: 'Yes, correct. No other parties.'}
+  expected:
+    adverse_parties: {adverse_parties: [{first: Robert, last: Cooper, dob: null, phones: [{number: '+14345550147'}]}]}

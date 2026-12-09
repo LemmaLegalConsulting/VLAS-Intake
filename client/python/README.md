@@ -73,6 +73,18 @@ uv run python scripts/evaluate_all_llm_checkpoints.py \
 
 Gemma answers live on the `flex` tier (enforced by the checkpoint runner); the caller uses fixed, question-checked synthetic replies. The cases check English readback with leading zeros, recovery from a clipped answer, and Spanish readback after a correction. Each forbids saving before confirmation and checks the exact digits saved afterward. This is a text regression, not an audio test.
 
+## Fixed synthetic audio transcription probe
+
+To find out what the phone guard actually receives, without involving Gemma or a caller model, run:
+
+```bash
+uv run python scripts/probe_flux_transcription.py es 'Ochocientos cuatro quinientos cinco cero uno cuarenta y siete.'
+```
+
+This opt-in probe sends the supplied text to billable Deepgram Flux TTS, streams the resulting 8 kHz PCM through the bot’s post-language-selection `IntakeFluxSTTService` with WebSocket test-call settings, and prints finalized turns as JSON. Use only synthetic utterances. Replay the **finalized turns**, not the TTS input, in deterministic guard tests. This isolates transcription; it does not simulate an entire conversation, a human speaker, or phone-network noise.
+
+[`flux_phone_checkpoints.yml`](flux_phone_checkpoints.yml) preserves three finalized turns for fixed-caller replay with `scripts/evaluate_all_llm_checkpoints.py --fixtures client/python/flux_phone_checkpoints.yml`. In a one-run comparison with Gemma 4, `d01e047` saved both Spanish numbers correctly; the experimental grounding branch (`fd67758`) instead requested clarification on both. **Known failing case:** both versions read back a six-digit phone fragment plus the caller's stated birth year as a ten-digit number, and supplied January 1 for a DOB given only as a year. The fixture never confirms that readback. A prompt-only trial did not reliably fix it. Treat this catalog as diagnostic, not an all-green release gate.
+
 ## WebSocket Audio Client (`client.py`)
 
 Start the local server first:
