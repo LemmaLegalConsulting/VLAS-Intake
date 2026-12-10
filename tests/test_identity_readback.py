@@ -609,15 +609,36 @@ def test_final_incident_location_requires_standalone_evidence(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("decision", "proposed", "answer", "saved"),
+    ("decision", "proposed", "answer", "span", "saved"),
     [
-        ("select", "Franklin City", "Franklin City.", True),
-        ("select", "Franklin County", "Franklin City.", False),
-        ("confirm", "Franklin City", "That's right.", False),
+        ("select", "Franklin City", "Franklin City.", None, True),
+        ("select", "Franklin County", "Franklin City.", None, False),
+        ("confirm", "Franklin City", "That's right.", None, False),
+        (
+            "select",
+            "Franklin City",
+            "The City of Franklin, Virginia, not Franklin County.",
+            "City of Franklin",
+            True,
+        ),
+        (
+            "select",
+            "Franklin County",
+            "The City of Franklin, Virginia, not Franklin County.",
+            "City of Franklin",
+            False,
+        ),
+        (
+            "select",
+            "Franklin County",
+            "The City of Franklin, Virginia, not Franklin County.",
+            None,
+            False,
+        ),
     ],
 )
 async def test_final_locality_selection_uses_the_pending_choices(
-    decision, proposed, answer, saved
+    decision, proposed, answer, span, saved
 ):
     initial_answer = "It happened in Franklin, Virginia."
     llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
@@ -630,7 +651,10 @@ async def test_final_locality_selection_uses_the_pending_choices(
         ),
         model_call(
             "record_service_area",
-            _locality_arguments(decision, proposed, answer),
+            {
+                **_locality_arguments(decision, proposed, answer),
+                **({"selected_place_quote": span} if span else {}),
+            },
             "final",
         ),
     ) as (api, _):
@@ -650,6 +674,95 @@ async def test_final_locality_selection_uses_the_pending_choices(
             else:
                 assert "service_area" not in turn.state
                 assert turn.state["caller_unconfirmed_answer"]["reply"] == answer
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "question,answer,place,stop,statement,saved",
+    [
+        (
+            "Where did the legal issue happen?",
+            "It happened in Prince Edward County, Virginia.",
+            "Prince Edward County, Virginia",
+            "I need to get off the phone now.",
+            True,
+            True,
+        ),
+        (
+            "¿En qué ciudad o condado ocurrió el problema legal?",
+            "Ocurrió en el condado de Prince Edward, Virginia.",
+            "condado de Prince Edward, Virginia",
+            "¿Puede colgar ahora, por favor?",
+            True,
+            True,
+        ),
+        (
+            "Where did the legal issue happen?",
+            "I live in Richmond, but that is not where it happened.",
+            "Richmond",
+            "Please hang up.",
+            False,
+            False,
+        ),
+    ],
+)
+async def test_incident_statement_at_hangup(
+    question, answer, place, stop, statement, saved
+):
+    args = _locality_arguments("location", place, answer)
+    if statement:
+        args["explicit_incident_quote"] = answer
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    async with replay_client(
+        spoken(question), model_call("record_service_area", args, "final")
+    ) as (api, _):
+        llm._client = api
+        async with TextSession(
+            llm=llm, initial_node=node_record_service_area()
+        ) as session:
+            await session.start()
+            turn = await session.send_user_turn(f"{answer} {stop}")
+            assert session.finished
+            if saved:
+                assert turn.state["service_area"]["fips_code"] == 51147
+            else:
+                assert "service_area" not in turn.state
+                assert turn.state["caller_unconfirmed_answer"]["reply"] == answer
+
+
+@pytest.mark.asyncio
+async def test_locality_recovery_does_not_replay_rejected_candidate():
+    first = "North Carolina."
+    question = "What city or county did the legal issue happen in?"
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    async with replay_client(
+        spoken(question),
+        model_call(
+            "record_service_area",
+            _locality_arguments("location", "North Carolina", first),
+            "location",
+        ),
+        model_call(
+            "record_service_area", _locality_arguments("reject", "", "No."), "reject"
+        ),
+        spoken(question),
+        model_call(
+            "record_service_area",
+            _locality_arguments("confirm", "North Carolina", "Yes."),
+            "late",
+        ),
+    ) as (api, _):
+        llm._client = api
+        async with TextSession(
+            llm=llm, initial_node=node_record_service_area()
+        ) as session:
+            await session.start()
+            offered = await session.send_user_turn(first)
+            assert "North Carolina" in offered.assistant_text[0]
+            await session.send_user_turn("No.")
+            recovery = await session.send_user_turn("Yes.")
+            assert recovery.assistant_text == (question,)
+            assert "service_area" not in recovery.state
 
 
 @pytest.mark.asyncio

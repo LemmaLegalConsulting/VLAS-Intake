@@ -98,8 +98,10 @@ These run the real Gemma 4 intake flow in text mode using fixed, question-checke
     # Known-failing transcription probe: diagnostic only, not a release gate.
     [[ "$catalog" == client/python/flux_phone_checkpoints.yml ]] && continue
     name="$(basename "$catalog" .yml)"
+    repeats=1
+    [[ "$name" == intake_resilience_checkpoints ]] && repeats=3
     if ! .venv/bin/python scripts/evaluate_all_llm_checkpoints.py \
-      --fixtures "$catalog" \
+      --fixtures "$catalog" --repeats "$repeats" \
       --output "$gate_dir/${name}.json" \
       --timeout 120; then
       failed_catalogs+=("$catalog")

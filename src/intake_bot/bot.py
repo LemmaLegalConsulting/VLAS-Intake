@@ -109,6 +109,7 @@ from intake_bot.nodes.nodes import (
 )
 from intake_bot.nodes.readback import (
     READBACK_INVALIDATING_TOOLS,
+    SERVICE_AREA_PENDING_KEY,
     TURN_EVIDENCE_TOOLS,
     final_answer_error,
     final_service_area_is_grounded,
@@ -433,11 +434,7 @@ class StateContextFlowManager(FlowManager):
                 params.arguments, self.state, reply
             ):
                 # Do not spend a locality retry on an unsupported model decision.
-                if not await self._resume_scripted_intake_prompt():
-                    language = self.state.get("language", {}).get("language", "English")
-                    await self._llm.push_frame(
-                        TTSSpeakFrame(service_area_question((), language))
-                    )
+                await self._resume_scripted_intake_prompt()
                 await grouped_result(
                     {
                         "status": "ignored",
@@ -731,6 +728,17 @@ class StateContextFlowManager(FlowManager):
         if self.current_node == case_type.ISSUE_NODE:
             language = self.state.get("language", {}).get("language", "English")
             await self._llm.push_frame(TTSSpeakFrame(case_type.issue_prompt(language)))
+            return True
+        if self.current_node == "record_service_area":
+            pending = self.state.get(SERVICE_AREA_PENDING_KEY)
+            if pending:
+                await self._readback_say(readback_action(pending["prompt"]), self)
+            else:
+                self.readback_turns.reset()
+                language = self.state.get("language", {}).get("language", "English")
+                await self._llm.push_frame(
+                    TTSSpeakFrame(service_area_question((), language))
+                )
             return True
         if prompt := self.readback_turns.pending_prompt(self.current_node):
             await self._readback_say(readback_action(prompt), self)

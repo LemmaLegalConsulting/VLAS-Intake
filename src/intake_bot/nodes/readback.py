@@ -22,6 +22,7 @@ from intake_bot.caller_stop import answer_before_caller_stop
 from intake_bot.models.intake_names import normalize_additional_names
 from intake_bot.models.validator import normalize_address_components
 from intake_bot.readback_turn import CallerReply, quote_in_reply
+from intake_bot.services.reference_data import ReferenceDataLoader
 
 _DIGITS = {
     word: str(value)
@@ -687,10 +688,17 @@ def service_area_decision_is_grounded(
     if decision == "confirm":
         return len(candidates) == 1 and location == candidates[0]
     if decision == "select":
+        # For a qualified answer, a mentioned candidate may be the rejected one.
+        # Resolve the model's affirmative place span, not the entire sentence.
+        span = arguments.get("selected_place_quote", answer)
+        if not isinstance(span, str) or not _address_words(span):
+            return False
         return (
             len(candidates) == 2
             and location in candidates
-            and f" {_address_words(location)} " in f" {_address_words(quote)} "
+            and f" {_address_words(span)} " in f" {_address_words(quote)} "
+            and ReferenceDataLoader().resolve_service_area(span)["canonical_name"]
+            == location
         )
     return decision == "reject" and not location
 
@@ -710,13 +718,17 @@ def final_service_area_is_grounded(
         return True
     if arguments.get("decision") != "location":
         return False
-    # Without an app readback or another chance to clarify, only save a
-    # standalone locality in response to an incident-location question.
+    # Never drop a qualification when settling a hang-up. Accept a standalone
+    # place, or the model's explicit incident statement covering the whole answer.
+    statement = arguments.get("explicit_incident_quote")
     exchange = _latest_readback_exchange(messages)
     return bool(
         exchange
         and is_incident_location_question(exchange[0])
-        and _address_words(answer) == _address_words(str(arguments["location"]))
+        and (
+            _address_words(answer) == _address_words(str(arguments["location"]))
+            or (isinstance(statement, str) and statement.strip() == answer.strip())
+        )
     )
 
 

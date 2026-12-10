@@ -651,6 +651,14 @@ def node_record_service_area() -> NodeConfig:
                             'candidate for "confirm" or "select"; empty for "reject" or "unknown".'
                         ),
                     },
+                    "selected_place_quote": {
+                        "type": "string",
+                        "description": 'For "select", quote just the name of the place the caller chose, as spoken; never quote the rejected alternative.',
+                    },
+                    "explicit_incident_quote": {
+                        "type": "string",
+                        "description": 'For "location", quote the full affirmative statement explicitly saying where the incident happened. Omit for residence, negation, uncertainty or a bare place name.',
+                    },
                     "caller_quote": {
                         "type": "string",
                         "description": "Quote the entire latest caller reply verbatim, including any correction or qualification.",

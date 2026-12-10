@@ -95,8 +95,10 @@ steps:
     when the caller clearly confirms that single candidate without a correction. For
     example, "That's where it happened" confirms; "Yes, but I live there and it happened
     in Danville City" is decision="location", location="Danville City". With two
-    candidates, use decision="select" with the exact candidate the caller names; a bare
-    yes is not a choice. Use decision="reject", location="" for a clear rejection with
+    candidates, use decision="select" with the exact pending candidate as location and
+    quote only the chosen place name in selected_place_quote. For “The City of Franklin,
+    Virginia, not Franklin County”, select Franklin City with selected_place_quote="City of Franklin".
+    A bare yes is not a choice. Use decision="reject", location="" for a clear rejection with
     no replacement. If they pause, ask a question, or sound unsure rather than accepting
     or rejecting the candidate, do not call the tool; give them time or re-ask once.
     If the tool cannot match a locality, ask for the county if they gave a town, or ask
@@ -104,7 +106,10 @@ steps:
     name; the tool decides when to stop asking. When the caller says they don't know the
     incident locality, use decision="unknown", location="", never a confirmation.
     For every call, include the whole latest caller reply verbatim in caller_quote,
-    including corrections or qualifiers. Call at most once for each caller turn.
+    including corrections or qualifiers. For an explicit affirmative statement like
+    “It happened in Prince Edward County, Virginia” or “Ocurrió en el condado de Prince Edward”,
+    include that whole statement verbatim in explicit_incident_quote. Never mark a residence,
+    denial, or uncertain statement as explicit incident evidence. Call at most once per caller turn.
   record_domestic_violence: >-
     Ask whether the caller has experienced domestic violence, including threats,
     yelling, controlling behavior, throwing things, or physical harm. Record yes or no.
