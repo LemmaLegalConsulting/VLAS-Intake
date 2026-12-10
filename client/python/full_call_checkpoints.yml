@@ -42,17 +42,19 @@ full_call_english_divorce_dv_children:
       reply: 'Yes, he has yelled at me and thrown things.'
     - expect: '(?i)(?:live with|lives with|harm)[^?]*\?'
       reply: 'Yes, my husband Dexter lives with me.'
-    - expect: '(?i)\bhow many (?:other )?adults(?: (?:live with you|are in (?:your|the) (?:financial )?household))?,? and (?:how many )?children(?: under (?:the age of )?(?:18|eighteen))?(?: (?:are (?:there )?in (?:your|the) (?:financial )?household|live with you))?\?\s*$'
+    - expect: '(?i)\bhow many (?:other )?adults(?: (?:live with you|are in (?:your|the) (?:financial )?household))?,? and (?:how many )?children(?: under (?:the age of )?(?:18|eighteen))?(?: (?:(?:are (?:there )?|live )in (?:your|the) (?:financial )?household|live with you))?[?.](?:\s*I won''t include your husband, Dexter, in this count\.)?\s*$'
       reply: 'It is just me and my two children under 18, James and Thomas. My husband is excluded.'
     - expect: '(?i)(?:1 adult|one adult|you).*(?:2 children|two children)[^?]*\?'
       reply: 'Yes, that is right.'
     - expect: '(?i)(?:income|benefits)[^?]*\?'
       reply: 'I do not have any income or benefits.'
-    - expect: '(?i)(?:\bdoes\s+James\s+(?:have|receive|get|earn)\b[^.!?\n]*\b(?:income|benefits)\b|\b(?:what|any)\s+(?:income|benefits)\b[^.!?\n]*\bdoes\s+James\s+(?:have|receive|get|earn)\b)[^.!?\n]*\?\s*$'
+    - expect: '(?i)(?:\bdoes\s+(?:your child,?\s+)?James,?\s+(?:have|receive|get|earn)\b[^.!?\n]*\b(?:income|benefits)\b|\b(?:what|any)\s+(?:income|benefits)\b[^.!?\n]*\bdoes\s+James\s+(?:have|receive|get|earn)\b)[^.!?\n]*\?'
       single_question: true
+      question_suffix: &income_details '(?:If so, )?please include the source, the amount, and how often (?:it is received|they receive it)\.'
       reply: 'No, James has no income or benefits.'
-    - expect: '(?i)(?:\bdoes\s+Thomas\s+(?:have|receive|get|earn)\b[^.!?\n]*\b(?:income|benefits)\b|\b(?:what|any)\s+(?:income|benefits)\b[^.!?\n]*\bdoes\s+Thomas\s+(?:have|receive|get|earn)\b)[^.!?\n]*\?\s*$'
+    - expect: '(?i)(?:\bdoes\s+(?:your child,?\s+)?Thomas,?\s+(?:have|receive|get|earn)\b[^.!?\n]*\b(?:income|benefits)\b|\b(?:what|any)\s+(?:income|benefits)\b[^.!?\n]*\bdoes\s+Thomas\s+(?:have|receive|get|earn)\b)[^.!?\n]*\?'
       single_question: true
+      question_suffix: *income_details
       reply: 'No, Thomas has no income or benefits.'
     - expect: '(?i)(?:essential expenses|housing|food|paid)[^?]*\?'
       reply: 'My husband pays for our housing, utilities, and food.'

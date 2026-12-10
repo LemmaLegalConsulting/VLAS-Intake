@@ -4,11 +4,13 @@ import json
 
 import pytest
 
+from intake_bot.all_llm_flow import prepare_node
 from intake_bot.bot import AllLLMService
 from intake_bot.nodes.nodes import (
     node_record_adverse_parties,
     node_record_assets_cash_accounts,
     node_record_assets_list,
+    node_record_assets_receives_benefits,
     node_record_household_composition,
     node_record_income,
     node_record_name,
@@ -39,6 +41,27 @@ async def test_all_llm_uses_compact_prompt_without_obsolete_tools_or_acknowledgm
     assert len([m for m in requests[0]["messages"] if m["role"] == "user"]) == 1
     assert "Active intake step: record_name" in prompt
     assert turn.assistant_text == ("What is your full name?",)
+
+
+@pytest.mark.parametrize(
+    ("category", "programs"),
+    [
+        ("Employment", "Medicaid, SSI, or TANF"),
+        ("SSI (Supplemental Security Income)", "Medicaid"),
+        ("TANF", "Medicaid"),
+    ],
+)
+def test_benefit_question_uses_known_income_programs(category, programs):
+    state = {
+        "income": {
+            "listing": {"Caller": {category: {"amount": 100, "period": "Monthly"}}}
+        }
+    }
+    prepared = prepare_node(node_record_assets_receives_benefits(), state)
+    assert (
+        f"Do you personally receive {programs}?"
+        in prepared["task_messages"][0]["content"]
+    )
 
 
 def spoken(text):

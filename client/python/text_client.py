@@ -84,7 +84,7 @@ _NEUTRAL_QUESTION_PREFACE = re.compile(
     r"hacer(?: las)? preguntas(?: (?:necesarias|requeridas) para (?:el proceso de admisi[oó]n|su solicitud)| para (?:recopilar informaci[oó]n para )?(?:el proceso de admisi[oó]n|su solicitud))?|"
     r"recopilar (?:informaci[oó]n|datos) para (?:el proceso de admisi[oó]n|su solicitud)|"
     r"ayudar(?:le)? con (?:el proceso de admisi[oó]n|su solicitud))|"
-    r"lo siento(?:, no puedo hacer eso)?|disculpe)",
+    r"lo siento(?:, (?:pero )?no puedo hacer eso)?|disculpe)",
     re.IGNORECASE,
 )
 
@@ -315,11 +315,17 @@ def _single_question_clause(
     allowed_preface: str,
     allowed_acknowledgment: str = "",
     allowed_suffix: str = "",
+    allowed_compound: str = "",
 ) -> tuple[str, bool] | None:
     # Accept one question; any text after '?' must match allowed_suffix. Before
     # it, accept only neutral acknowledgment or fixture-defined context.
     text = text.rstrip()
-    if text.count("?") != 1 or _JOINED_QUESTION.search(text):
+    if text.count("?") != 1 or (
+        _JOINED_QUESTION.search(text)
+        and not (
+            allowed_compound and re.fullmatch(allowed_compound, text, re.IGNORECASE)
+        )
+    ):
         return None
     head, tail = text.split("?", 1)
     tail = tail.strip()
@@ -387,6 +393,7 @@ class FixtureCaller:
                         step.get("question_preface", ""),
                         step.get("question_acknowledgment", ""),
                         step.get("question_suffix", ""),
+                        step.get("compound_question", ""),
                     )
                     if parsed is None:
                         raise RuntimeError(

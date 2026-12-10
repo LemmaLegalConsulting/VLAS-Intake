@@ -697,8 +697,11 @@ def service_area_decision_is_grounded(
             len(candidates) == 2
             and location in candidates
             and f" {_address_words(span)} " in f" {_address_words(quote)} "
-            and ReferenceDataLoader().resolve_service_area(span)["canonical_name"]
-            == location
+            and (
+                _address_words(span) == _address_words(location)
+                or ReferenceDataLoader().resolve_service_area(span)["canonical_name"]
+                == location
+            )
         )
     return decision == "reject" and not location
 

@@ -394,19 +394,28 @@ def _build_static_tts_node(
     return cast(NodeConfig, node)
 
 
-def _reported_income_categories(flow_manager: FlowManager) -> set[str]:
-    income_state = flow_manager.state.get("income", {})
+def has_reported_ssi_or_tanf(state: Mapping[str, Any]) -> bool:
+    income_state = state.get("income", {})
     listing = income_state.get("listing") if isinstance(income_state, dict) else None
     categories: set[str] = set()
 
     if not isinstance(listing, dict):
-        return categories
+        return False
 
     for member_income in listing.values():
         if isinstance(member_income, dict):
             categories.update(category.strip().lower() for category in member_income)
 
-    return categories
+    return bool(
+        categories
+        & {
+            "ssi",
+            "ssi (supplemental security income)",
+            "ssi/ssdi combo",
+            "tanf",
+            "tanf (temporary assistance for needy families)",
+        }
+    )
 
 
 async def _speak_dynamic_prompt(action: dict, flow_manager: FlowManager) -> None:
@@ -1682,7 +1691,7 @@ def _handle_service_area_resolution(
             status=Status.ERROR,
             outcome=outcome,
             candidates=candidates,
-            error="I couldn't match the incident location to our coverage list. Ask the caller to repeat or spell the city or county. If they gave a town name, ask which county the incident happened in. Do not assume the location is outside coverage.",
+            error="I couldn't match the incident location to our coverage list. Ask for the county if they gave a town, otherwise ask them to repeat or spell the locality. If they say they do not know the county, submit decision=unknown with an empty location immediately; do not ask again. Do not assume the location is outside coverage.",
         ), None
     return ServiceAreaResult(
         status=Status.ERROR,
@@ -2331,16 +2340,8 @@ async def record_assets_receives_benefits(
     flow_manager: FlowManager, receives_benefits: bool
 ) -> tuple[IntakeFlowResult | None, NodeConfig | None]:
     flow_manager.state["assets_benefits_answer"] = receives_benefits
-    categories = _reported_income_categories(flow_manager)
-    receives_benefits = receives_benefits or bool(
-        {
-            "ssi",
-            "ssi (supplemental security income)",
-            "ssi/ssdi combo",
-            "tanf",
-            "tanf (temporary assistance for needy families)",
-        }
-        & categories
+    receives_benefits = receives_benefits or has_reported_ssi_or_tanf(
+        flow_manager.state
     )
     if receives_benefits:
         IntakeValidator.assets_clear_partial_state(flow_manager.state)

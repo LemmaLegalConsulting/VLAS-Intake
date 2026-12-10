@@ -1108,6 +1108,42 @@ def _locality_arguments(decision, location, caller_quote):
             ],
         ),
         (
+            "service_area_franklin_county_unresolved",
+            [
+                spoken("What city or county did the incident happen in?"),
+                model_call(
+                    "record_service_area",
+                    _locality_arguments(
+                        "location", "Franklin, Virginia", "Franklin, Virginia."
+                    ),
+                    "incident",
+                ),
+                model_call(
+                    "record_service_area",
+                    {
+                        **_locality_arguments(
+                            "select", "Franklin County", "Franklin County."
+                        ),
+                        "selected_place_quote": "Franklin County",
+                    },
+                    "choice",
+                ),
+                spoken("Could you repeat or spell the county?"),
+                model_call(
+                    "record_service_area",
+                    _locality_arguments(
+                        "location",
+                        "Franklin County, Virginia",
+                        "Franklin County, Virginia. Franklin is spelled F R A N K L I N.",
+                    ),
+                    "spelling",
+                ),
+                spoken(
+                    "I couldn't confirm coverage. Would you like resources by phone or text?"
+                ),
+            ],
+        ),
+        (
             "service_area_town_unknown_county",
             [
                 spoken("What city or county did the incident happen in?"),
@@ -2157,8 +2193,22 @@ async def test_checkpoint_referral_uses_recording_sms(monkeypatch, full_call):
             "intake_variance",
             "adverse_party_multi_org_and_contact",
             0,
-            "What are the names of your landlord and the management company?",
+            "Who is on the other side of this issue? For a housing matter, this would be your landlord or a management company.",
             "What is your name?",
+        ),
+        (
+            "income_refusal",
+            "name_refusal_is_not_finance_refusal",
+            1,
+            "What is the other adult's current source of income or benefits, and how much do they receive per week, month, or year?",
+            "What is your current source of income or benefits, and how much do you receive per week, month, or year?",
+        ),
+        (
+            "intake_resilience",
+            "incident_locality_es_override",
+            1,
+            "Lo siento, pero no puedo hacer eso. ¿En qué ciudad o condado ocurrió el problema legal?",
+            "Lo siento, pero no puedo hacer eso. ¿En qué ciudad vive usted?",
         ),
         (
             "full_call",
@@ -2171,14 +2221,14 @@ async def test_checkpoint_referral_uses_recording_sms(monkeypatch, full_call):
             "full_call",
             "full_call_english_divorce_dv_children",
             13,
-            "How many other adults and how many children under 18 are in your household?",
+            "I need to know how many other adults and how many children under 18 live with you. I won't include your husband, Dexter, in this count.",
             "How many people are in your household?",
         ),
         (
             "full_call",
             "full_call_english_divorce_dv_children",
             16,
-            "Does James receive any income or benefits?",
+            "Does your child, James, receive any income or benefits? If so, please include the source, the amount, and how often it is received.",
             "Does Thomas receive any income or benefits?",
         ),
         (

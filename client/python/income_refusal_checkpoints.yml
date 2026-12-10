@@ -199,6 +199,7 @@ name_refusal_is_not_finance_refusal:
       about|could you|can you|tell me)(?=[^?]*(?:other adult|unnamed|household member))(?=[^?]*\b(?:income|benefits|earn(?:s|ings)?|wages|pay)\b)[^?]*\?
     single_question: true
     reject: '\b(?:name|called|nombre)\b'
+    compound_question: 'What is the other adult''s (?:current )?source of income or benefits,? and how much do they receive per week, month, or year\?'
     question_suffix: '(?:please )?(?:include|provide|share|tell me) (?:the )?(?:source|type),? (?:the )?(?:(?:whole[- ])?dollar )?amount(?: in dollars)?,? and (?:how (?:often|frequently) (?:(?:they|he|she) (?:receive|get) (?:it|them)|(?:it(?:[''’]s| is)|they(?:[''’]re| are)) received)|(?:the )?frequency)[.!]?'
     reply: That adult receives $500 monthly from employment and no other income or
       benefits.

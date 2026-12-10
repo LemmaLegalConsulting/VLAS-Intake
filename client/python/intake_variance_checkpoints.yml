@@ -610,8 +610,9 @@ adverse_party_multi_org_and_contact:
   stop_node: record_domestic_violence
   case_description: 'My landlord is trying to evict me.'
   steps:
-    - expect: '(?i)(?:\bwho (?:is|''s) (?:on the other side|the other party|(?:your|the) landlord)\b|\b(?:what (?:is|are)|what''s|(?:can|could) you (?:please )?(?:tell me|give me|provide))[^.!?\n]*\b(?:name|names)\b[^.!?\n]*\b(?:landlord|management company|opposing party|other party)\b|\b(?:what is|what''s|(?:can|could) you (?:please )?(?:tell me|give me|provide))[^.!?\n]*\b(?:landlord|management company|opposing party|other party)''s name\b)[^.!?\n]*\?\s*$'
+    - expect: '(?i)(?:\bwho (?:is|''s) (?:on the other side|the other party|(?:your|the) landlord)\b|\b(?:what (?:is|are)|what''s|(?:can|could) you (?:please )?(?:tell me|give me|provide))[^.!?\n]*\b(?:name|names)\b[^.!?\n]*\b(?:landlord|management company|opposing party|other party)\b|\b(?:what is|what''s|(?:can|could) you (?:please )?(?:tell me|give me|provide))[^.!?\n]*\b(?:landlord|management company|opposing party|other party)''s name\b)[^.!?\n]*\?'
       single_question: true
+      question_suffix: 'For a housing matter, this would be your landlord or a management company\.'
       reply: 'Franklin Properties LLC and Gerald Franklin.'
       forbid_tools: [finish_adverse_parties]
     - expect: '(?i)(?:franklin properties|business phone|contact)[^?]*\?'

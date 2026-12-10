@@ -105,6 +105,8 @@ steps:
     them to repeat or spell the locality. Submit the reply even if they repeat the same
     name; the tool decides when to stop asking. When the caller says they don't know the
     incident locality, use decision="unknown", location="", never a confirmation.
+    This includes “I don't know which county it happened in” after giving a town:
+    call the tool immediately instead of asking them to name the city or county again.
     For every call, include the whole latest caller reply verbatim in caller_quote,
     including corrections or qualifiers. For an explicit affirmative statement like
     “It happened in Prince Edward County, Virginia” or “Ocurrió en el condado de Prince Edward”,
@@ -121,10 +123,9 @@ steps:
     unknown, or declined, call record_dv_exclusion with no arguments. Do not ask other
     intake questions here; the tool starts the household step. Do not request identifying details.
   record_assets_receives_benefits: >-
-    Ask whether the caller personally receives Medicaid, SSI, or TANF. Always name all
-    three (Medicaid, SSI, and TANF) unless SSI or TANF already appears in the recorded
-    income above (in which case ask only about Medicaid and retain the known benefit).
-    When clarifying, name the relevant benefits and ask about the caller personally.
+    Ask the caller personally: “Do you personally receive {programs}?” Translate
+    the question into the caller's language, retaining every listed program name.
+    When clarifying, ask about the same programs.
     Record the boolean.
   record_assets_cash_accounts: >-
     Ask about cash, checking, and savings and their whole-dollar values. Record

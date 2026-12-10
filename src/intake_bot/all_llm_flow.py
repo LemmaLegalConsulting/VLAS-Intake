@@ -119,6 +119,13 @@ def prepare_node(node: NodeConfig, state: dict[str, Any]) -> NodeConfig:
         functions = [*guard_income_tools(functions), review_tool()]
     elif key == "record_adverse_parties":
         instruction, functions = _party_step(state)
+    elif key == "record_assets_receives_benefits":
+        from intake_bot.nodes.nodes import has_reported_ssi_or_tanf
+
+        programs = (
+            "Medicaid" if has_reported_ssi_or_tanf(state) else "Medicaid, SSI, or TANF"
+        )
+        instruction = instruction.format(programs=programs)
     elif key == "record_assets_list":
         instruction, functions = _asset_summary_step(state)
     elif key == "record_phone_number":
