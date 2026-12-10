@@ -18,11 +18,10 @@ from collections.abc import Mapping, Sequence
 from datetime import date
 from typing import Any
 
-from intake_bot.caller_stop import answer_before_caller_stop, is_readback_assent
+from intake_bot.caller_stop import answer_before_caller_stop
 from intake_bot.models.intake_names import normalize_additional_names
 from intake_bot.models.validator import normalize_address_components
 from intake_bot.readback_turn import CallerReply, quote_in_reply
-from intake_bot.services.reference_data import non_va_state_name
 
 _DIGITS = {
     word: str(value)
@@ -291,57 +290,8 @@ def adverse_parties_prompt(
 
 
 # ---------------------------------------------------------------------------
-# Existing locality and no-value guards (not used to interpret readback replies)
+# Existing no-value guard
 # ---------------------------------------------------------------------------
-
-_LOCALITY_HARMLESS_NO_PHRASES = re.compile(
-    r"\b(?:"
-    r"no (?:problem|worries|issue|issues|middle name|suffix|apartment|unit|apt)|"
-    r"there (?:is nobody|are no other parties|is no one) else|"
-    r"there are no (?:other|more) parties|"
-    r"no (?:other|more) parties|no one else|nobody else|"
-    r"no hay (?:problema|otras partes|mas partes|nadie mas)|"
-    r"sin problema|ninguna otra parte|nadie mas"
-    r")\b"
-)
-
-_LOCALITY_BLOCKER_TERMS = re.compile(
-    r"\b(?:"
-    # Negation, correction, contrast
-    r"no|not|nope|nah|wrong|incorrect|actually|except|but|instead|"
-    r"change|changed|fix|missed|missing|forgot|different|should be|supposed to be|"
-    r"spelled|spell|"
-    r"incorrecto|incorrecta|incorrectos|incorrectas|mal|equivocado|equivocada|"
-    r"pero|sino|excepto|en realidad|en lugar|en vez|cambiar|cambia|"
-    r"falta|faltan|se escribe|deletrea|"
-    # Pause / hold on
-    r"wait|hold on|hang on|one second|a second|a moment|one moment|"
-    r"give me a|let me check|checking|"
-    r"espere|espera|un momento|un segundo|dejeme ver|verificando|"
-    # Uncertainty / refusal
-    r"maybe|perhaps|might|not sure|unsure|uncertain|dont know|do not know|"
-    r"guess|i think|probably|decline|refuse|prefer not|rather not|"
-    r"dont want|do not want|skip|"
-    r"tal vez|quizas|quiza|no estoy seguro|no estoy segura|no se|"
-    r"creo que|probablemente|prefiero no|no quiero|me niego|saltar|omitir"
-    r")\b"
-)
-
-_LOCALITY_CONFIRMATION_CUES = re.compile(
-    r"\b(?:"
-    # English natural confirmations (including colloquial & polite variants)
-    r"yes|yeah|yep|yup|uh huh|uhhuh|mm hmm|mmhmm|mhm|sure|ok|okay|alright|all right|"
-    r"correct|right|accurate|exact|exactly|sounds good|sounds right|you got it|got it|"
-    r"thats it|that is it|thats me|that is me|thats my|that is my|this is my|"
-    r"it is|they are|good|fine|great|perfect|go ahead|confirmed|confirm|"
-    r"affirmative|indeed|absolutely|definitely|spot on|true|"
-    # Spanish natural confirmations
-    r"si|claro|correcto|correcta|correctos|correctas|bien|bueno|vale|dale|sale|"
-    r"exacto|exactamente|asi es|de acuerdo|perfecto|listo|confirmado|confirmo|"
-    r"aja|por supuesto|afirmativo|seguro|ciertamente|cierto|"
-    r"ese es mi|esa es mi|es mi|esos son mis|son mis"
-    r")\b"
-)
 
 _REFUSAL = re.compile(
     r"(?:i (?:don['’]t|do not) know(?: (?:my )?(?:date of birth|birth ?date|birth year|social security number|last four digits))?|"
@@ -351,35 +301,6 @@ _REFUSAL = re.compile(
     r"(?: (?:to )?(?:say|share|give|confirm|provide|answer|decir|dar|confirmar|responder)(?: (?!if\b|whether\b|si\b)[^!?]*)?)?[.! ]*",
     re.IGNORECASE,
 )
-
-
-def _strip_apostrophes_for_words(text: str) -> str:
-    ascii_text = (
-        unicodedata.normalize("NFKD", text.casefold().replace("’", "'"))
-        .encode("ascii", "ignore")
-        .decode()
-    )
-    return " ".join(re.findall(r"[a-z0-9]+", ascii_text.replace("'", "")))
-
-
-def _locality_confirmation(answer: str) -> bool:
-    """Preserve the existing incident-locality guard, not used for app readbacks."""
-    raw = answer.strip()
-    if not raw or "?" in raw or "¿" in raw:
-        return False
-    if (prefix := answer_before_caller_stop(raw)) is not None:
-        raw = prefix.strip()
-        if not raw or "?" in raw or "¿" in raw:
-            return False
-
-    words = _strip_apostrophes_for_words(raw)
-    if not words:
-        return False
-
-    cleaned = _LOCALITY_HARMLESS_NO_PHRASES.sub(" ", words)
-    if _LOCALITY_BLOCKER_TERMS.search(cleaned):
-        return False
-    return bool(_LOCALITY_CONFIRMATION_CUES.search(cleaned))
 
 
 def _latest_readback_exchange(messages: Sequence[object]) -> tuple[str, str] | None:
@@ -715,127 +636,88 @@ def is_incident_location_question(text: str) -> bool:
     )
 
 
-def _asks_for_pending_incident_choice(question: str, candidates: Sequence[str]) -> bool:
-    words = _address_words(question)
-    names = [_address_words(choice) for choice in candidates]
-    list_head, list_last = re.escape(" ".join(names[:-1])), re.escape(names[-1])
-    if re.fullmatch(
-        rf"i found multiple matching locations {list_head} (?:and )?{list_last} which one is correct|"
-        rf"encontre varias ubicaciones coincidentes {list_head} (?:y )?{list_last} cual (?:de (?:estos|esos) lugares )?es (?:el )?correcto",
-        words,
+SERVICE_AREA_PENDING_KEY = "_pending_service_area"
+
+
+def service_area_question(candidates: Sequence[str], language: str) -> str:
+    spanish = _is_spanish(language)
+    if len(candidates) == 1:
+        if spanish:
+            return f"¿Ocurrió el incidente en {candidates[0]}?"
+        return f"Did the incident happen in {candidates[0]}?"
+    if len(candidates) == 2:
+        first, second = candidates
+        if spanish:
+            return f"¿Ocurrió el incidente en {first} o en {second}?"
+        return f"Did the incident happen in {first} or {second}?"
+    if spanish:
+        return "¿En qué ciudad o condado ocurrió el problema legal?"
+    return "What city or county did the legal issue happen in?"
+
+
+def service_area_decision_is_grounded(
+    arguments: Mapping[str, object],
+    state: Mapping[str, Any],
+    reply: CallerReply | None,
+    *,
+    final_answer: str | None = None,
+) -> bool:
+    """Bind the model's decision to the whole reply and any current app readback."""
+    answer = final_answer if final_answer is not None else reply.text if reply else ""
+    quote = arguments.get("caller_quote")
+    if not isinstance(quote, str) or not (
+        quote_in_reply(quote, answer) and quote_in_reply(answer, quote)
     ):
-        return True
-    if len(names) != 2:
         return False
-    for first, second in (names, names[::-1]):
-        if re.fullmatch(
-            rf"(?:(?:was|is) {_INCIDENT_EN} (?:in )?|did {_INCIDENT_EN} {_HAPPEN_EN} in ){re.escape(first)} or (?:in )?{re.escape(second)}|"
-            rf"{_EVENT_ES} en {re.escape(first)} o (?:en )?{re.escape(second)}",
-            words,
-        ):
-            return True
-    return False
+    decision = arguments.get("decision")
+    location = arguments.get("location")
+    if not isinstance(location, str):
+        return False
+    if decision == "location":
+        # A faithful quote alone doesn't ground a different, invented locality.
+        place = _address_words(location)
+        return bool(place) and f" {place} " in f" {_address_words(quote)} "
+    if decision == "unknown":
+        return not location
+
+    pending = state.get(SERVICE_AREA_PENDING_KEY, {})
+    candidates = pending.get("candidates", ())
+    if not reply or not candidates or not reply.confirms(pending["prompt"], quote):
+        return False
+    if decision == "confirm":
+        return len(candidates) == 1 and location == candidates[0]
+    if decision == "select":
+        return (
+            len(candidates) == 2
+            and location in candidates
+            and f" {_address_words(location)} " in f" {_address_words(quote)} "
+        )
+    return decision == "reject" and not location
 
 
-def final_service_area_location(
-    location: object,
+def final_service_area_is_grounded(
+    arguments: Mapping[str, object],
     answer: str,
     messages: Sequence[object],
-    pending_candidates: Sequence[str],
-) -> str | None:
-    """Return a location supported by the incident answer, not by residence."""
-    if (
-        "?" in answer
-        or not isinstance(location, str)
-        or not (proposed := _address_words(location))
+    state: Mapping[str, Any],
+    reply: CallerReply | None,
+) -> bool:
+    if not service_area_decision_is_grounded(
+        arguments, state, reply, final_answer=answer
     ):
-        return None
+        return False
+    if arguments.get("decision") in ("confirm", "select"):
+        return True
+    if arguments.get("decision") != "location":
+        return False
+    # Without an app readback or another chance to clarify, only save a
+    # standalone locality in response to an incident-location question.
     exchange = _latest_readback_exchange(messages)
-    if exchange:
-        question, reply = exchange
-        if len(pending_candidates) == 1:
-            candidate = _address_words(pending_candidates[0])
-            asked = re.fullmatch(
-                r"(?:please confirm )?(?:did (?:it|the (?:incident|issue)(?: itself)?) (?:happen|occur) in|did you mean|"
-                r"(?:ocurrio|sucedio) (?:el incidente )?en|quiso decir) (?P<place>.+)",
-                _address_words(question),
-            )
-            pending_state = non_va_state_name(pending_candidates[0])
-            asked_matches = asked is not None and (
-                asked["place"] == candidate
-                or (
-                    pending_state is not None
-                    and non_va_state_name(asked["place"]) == pending_state
-                )
-            )
-            if (
-                _locality_confirmation(reply)
-                and asked_matches
-                and (is_readback_assent(proposed) or proposed == candidate)
-            ):
-                return "yes"
-        elif len(pending_candidates) > 1 and _asks_for_pending_incident_choice(
-            question, pending_candidates
-        ):
-            for choice in pending_candidates:
-                if _address_words(choice) == proposed == _address_words(answer):
-                    return choice
-
-    place = proposed.removesuffix(" virginia").removesuffix(" va")
-    if (
-        not place
-        or is_readback_assent(place)
-        or re.search(
-            r"\b(?:i live|vivo|reside|resido|but|pero|not|didn t|no ocurrio|no sucedio)\b",
-            place,
-        )
-    ):
-        return None
-    place_pattern = rf"{re.escape(place)}(?: virginia| va)?"
-    reply_text = _address_words(answer)
-    incident = re.match(
-        r"(?:(?:it|the (?:incident|issue|problem)) (?:happened|occurred|took place) in |"
-        r"(?:el (?:incidente|problema) )?(?:ocurrio|sucedio|paso) en (?:el |la )?)",
-        reply_text,
+    return bool(
+        exchange
+        and is_incident_location_question(exchange[0])
+        and _address_words(answer) == _address_words(str(arguments["location"]))
     )
-    if incident:
-        given_place = reply_text[incident.end() :]
-    elif exchange and is_incident_location_question(exchange[0]):
-        given_place = reply_text
-    else:
-        return None
-    if re.fullmatch(place_pattern, given_place):
-        return location
-    state = non_va_state_name(location)
-    if state and non_va_state_name(given_place) == state:
-        return location
-    if state and answer.count(",") == 1:
-        city_raw, state_text = answer.split(",")
-        state_words = _address_words(state_text)
-        if (
-            state_words
-            and given_place.endswith(state_words)
-            and non_va_state_name(state_text.strip(" .!?")) == state
-            and re.fullmatch(r"[\w '’.-]+", city_raw.strip())
-        ):
-            city_prefix = given_place.removesuffix(state_words).strip()
-            if not incident:
-                city_prefix = re.sub(r"^(?:in|en) ", "", city_prefix)
-            if (
-                city_prefix
-                and re.fullmatch(r"[a-z]+(?: [a-z]+){0,3}", city_prefix)
-                and not re.search(
-                    r"\b(?:i|we|you|he|she|they|it|yo|ella|ellos|nosotros|ustedes|"
-                    r"mi|my|our|his|her|their|"
-                    r"live[sd]?|living|viv[eoia]\w*|reside[sd]?|resido|moved|"
-                    r"court|judge|landlord|attorney|lawyer|home|house|apartment|"
-                    r"is|are|was|were|es|fue|era|esta|did|didn|does|doesn|don|"
-                    r"never|nunca|not|no|but|pero|in|en|from)\b",
-                    city_prefix,
-                )
-            ):
-                return location
-    return None
 
 
 _LANGUAGE_ALIASES = {
@@ -941,6 +823,8 @@ READBACK_COMMIT_TOOLS = frozenset(
         "finish_adverse_parties",
     }
 )
+
+TURN_EVIDENCE_TOOLS = READBACK_COMMIT_TOOLS | {"record_service_area"}
 
 READBACK_INVALIDATING_TOOLS = frozenset(
     {

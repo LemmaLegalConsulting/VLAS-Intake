@@ -16,11 +16,8 @@ from intake_bot.nodes.nodes import (
     _charge_retry_or_refer,
     _clear_service_area_pending,
     _household_composition_pending,
-    _is_affirmative,
-    _is_negative,
+    _propose_service_area,
     _reset_retry_count,
-    _service_area_pending,
-    _store_service_area_pending,
     caller_ended_conversation,
     confirm_household_composition,
     continue_intake,
@@ -56,7 +53,11 @@ from intake_bot.nodes.nodes import (
     send_general_referral_and_end,
     system_phone_number,
 )
-from intake_bot.nodes.readback import legal_name_prompt, transition_readback_error
+from intake_bot.nodes.readback import (
+    SERVICE_AREA_PENDING_KEY,
+    legal_name_prompt,
+    transition_readback_error,
+)
 from intake_bot.nodes.validator import IntakeValidator
 from intake_bot.readback_turn import CallerReply, ReadbackSpeakFrame, _Readback
 from intake_bot.services.dialpad import REFERRAL
@@ -810,12 +811,14 @@ async def test_propose_legal_name_handles_null_optional_parts(flow_manager):
 async def test_record_address_valid(flow_manager, prompt_loader):
     result, next_node = await record_address(
         flow_manager,
-        street="123 Main St",
-        street_2="Apt 4B",
-        city="Richmond",
-        state="VA",
-        zip="23219",
-        county="Richmond",
+        {
+            "street": "123 Main St",
+            "street_2": "Apt 4B",
+            "city": "Richmond",
+            "state": "VA",
+            "zip": "23219",
+            "county": "Richmond",
+        },
     )
     assert isinstance(result, dict)
     assert result["status"] == Status.SUCCESS
@@ -850,11 +853,13 @@ async def test_record_address_valid_no_street_2(
     flow_manager.state.update(review_state)
     result, next_node = await record_address(
         flow_manager,
-        street="456 Oak Ave",
-        city="Arlington",
-        state="VA",
-        zip="22201",
-        county="Arlington",
+        {
+            "street": "456 Oak Ave",
+            "city": "Arlington",
+            "state": "VA",
+            "zip": "22201",
+            "county": "Arlington",
+        },
     )
     assert isinstance(result, dict)
     assert result["status"] == Status.SUCCESS
@@ -876,11 +881,13 @@ async def test_record_address_valid_no_street_2(
 async def test_record_address_invalid_missing_street(flow_manager):
     result, next_node = await record_address(
         flow_manager,
-        street="",
-        city="Richmond",
-        state="VA",
-        zip="23219",
-        county="Richmond",
+        {
+            "street": "",
+            "city": "Richmond",
+            "state": "VA",
+            "zip": "23219",
+            "county": "Richmond",
+        },
     )
     assert result["status"] == Status.ERROR
     assert "validating the `address`" in result["error"]
@@ -891,11 +898,13 @@ async def test_record_address_invalid_missing_street(flow_manager):
 async def test_record_address_invalid_missing_city(flow_manager):
     result, next_node = await record_address(
         flow_manager,
-        street="123 Main St",
-        city="",
-        state="VA",
-        zip="23219",
-        county="Richmond",
+        {
+            "street": "123 Main St",
+            "city": "",
+            "state": "VA",
+            "zip": "23219",
+            "county": "Richmond",
+        },
     )
     assert result["status"] == Status.ERROR
     assert "validating the `address`" in result["error"]
@@ -918,7 +927,9 @@ def test_node_start_uses_configured_step_builder(monkeypatch):
 
     node = node_start()
 
-    assert node["functions"] == [record_service_area]
+    (tool,) = node["functions"]
+    assert tool.name == "record_service_area"
+    assert set(tool.required) == {"decision", "location", "caller_quote"}
     assert node.get("respond_immediately", True) is True
     assert "pre_actions" not in node
     assert node["context_strategy"].strategy == ContextStrategy.RESET
@@ -1020,7 +1031,7 @@ async def test_record_service_area_unknown(flow_manager, patch_validator):
 
 
 @pytest.mark.asyncio
-async def test_record_service_area_suggested_then_yes_confirm(
+async def test_record_service_area_suggested_then_confirm(
     flow_manager, patch_validator
 ):
     patch_validator.check_service_area = AsyncMock(
@@ -1047,17 +1058,17 @@ async def test_record_service_area_suggested_then_yes_confirm(
     result, next_node = await record_service_area(fm, "Amelia County")
     assert result["status"] == Status.ERROR
     assert result["outcome"] == "suggested"
-    pending = _service_area_pending(fm)
+    pending = fm.state.get(SERVICE_AREA_PENDING_KEY)
     assert pending and "Amelia County" in pending.get("candidates", [])
 
-    result, next_node = await record_service_area(fm, "Yes, that's right")
+    result, next_node = await record_service_area(fm, "Amelia County", "confirm")
     assert result["status"] == Status.SUCCESS
     assert result["location"] == "Amelia County"
     assert next_node["name"] == "record_case_type"
 
 
 @pytest.mark.asyncio
-async def test_record_service_area_suggested_then_no_correction(
+async def test_record_service_area_suggested_then_correction(
     flow_manager, patch_validator
 ):
     patch_validator.check_service_area = AsyncMock(
@@ -1088,7 +1099,7 @@ async def test_record_service_area_suggested_then_no_correction(
     result, _next_node = await record_service_area(fm, "Amherst County")
     assert result["status"] == Status.SUCCESS
     assert result["location"] == "Amherst County"
-    assert _service_area_pending(fm) is None
+    assert fm.state.get(SERVICE_AREA_PENDING_KEY) is None
 
 
 @pytest.mark.asyncio
@@ -1126,16 +1137,20 @@ async def test_record_service_area_replaces_pending_suggestion_without_retry(
 
     result, next_node = await record_service_area(flow_manager, "Amelia")
     assert result["outcome"] == "suggested"
-    assert next_node is None
+    assert next_node["respond_immediately"] is False
 
-    result, next_node = await record_service_area(flow_manager, "No, Danville")
+    result, next_node = await record_service_area(flow_manager, "Danville")
     assert result["outcome"] == "suggested"
     assert result["candidates"] == ["Danville City"]
-    assert next_node is None
-    assert _service_area_pending(flow_manager)["candidates"] == ["Danville City"]
+    assert next_node["respond_immediately"] is False
+    assert flow_manager.state.get(SERVICE_AREA_PENDING_KEY)["candidates"] == [
+        "Danville City"
+    ]
     assert flow_manager.state.get("_service_area_unresolved_count") is None
 
-    result, next_node = await record_service_area(flow_manager, "yes")
+    result, next_node = await record_service_area(
+        flow_manager, "Danville City", "confirm"
+    )
     assert result["status"] == Status.SUCCESS
     assert result["location"] == "Danville City"
     assert next_node["name"] == "record_case_type"
@@ -1177,18 +1192,22 @@ async def test_new_suggestion_after_rejection_resets_unresolved_retry(
     result, _ = await record_service_area(flow_manager, "Danville")
     assert result["outcome"] == "suggested"
 
-    result, next_node = await record_service_area(flow_manager, "no")
+    result, next_node = await record_service_area(flow_manager, "", "reject")
     assert result["status"] == Status.ERROR
     assert next_node is None
     assert flow_manager.state["_service_area_unresolved_count"] == 1
 
     result, next_node = await record_service_area(flow_manager, "Amelia")
     assert result["outcome"] == "suggested"
-    assert next_node is None
-    assert _service_area_pending(flow_manager)["candidates"] == ["Amelia County"]
+    assert next_node["respond_immediately"] is False
+    assert flow_manager.state.get(SERVICE_AREA_PENDING_KEY)["candidates"] == [
+        "Amelia County"
+    ]
     assert flow_manager.state.get("_service_area_unresolved_count") is None
 
-    result, next_node = await record_service_area(flow_manager, "yes")
+    result, next_node = await record_service_area(
+        flow_manager, "Amelia County", "confirm"
+    )
     assert result["status"] == Status.SUCCESS
     assert result["location"] == "Amelia County"
     assert next_node["name"] == "record_case_type"
@@ -1212,39 +1231,6 @@ async def test_record_service_area_ambiguous_confirmation(
     result, _next_node = await record_service_area(fm, "Franklin")
     assert result["status"] == Status.ERROR
     assert result["outcome"] == "ambiguous"
-
-
-@pytest.mark.asyncio
-async def test_record_service_area_yes_with_multiple_candidates_reprompts_without_retry(
-    flow_manager, patch_validator
-):
-    patch_validator.check_service_area = AsyncMock(
-        return_value={
-            "outcome": "ambiguous",
-            "canonical_name": None,
-            "fips": None,
-            "is_eligible": None,
-            "candidates": ["Franklin City", "Franklin County"],
-            "match_type": "fuzzy",
-        }
-    )
-
-    result, _ = await record_service_area(flow_manager, "Franklin")
-    assert result["status"] == Status.ERROR
-    assert _service_area_pending(flow_manager)["candidates"] == [
-        "Franklin City",
-        "Franklin County",
-    ]
-
-    result, next_node = await record_service_area(flow_manager, "yes")
-
-    assert result["status"] == Status.ERROR
-    assert result["outcome"] == "ambiguous"
-    assert "Franklin City" in result["error"]
-    assert "Franklin County" in result["error"]
-    assert next_node is None
-    assert flow_manager.state.get("_service_area_unresolved_count", 0) == 0
-    patch_validator.check_service_area.assert_awaited_once_with(location="Franklin")
 
 
 @pytest.mark.asyncio
@@ -1274,149 +1260,38 @@ async def test_record_service_area_three_ambiguous_candidates_limits_pending(
     assert "First County" in result["error"]
     assert "Second County" in result["error"]
     assert "Third County" not in result["error"]
-    assert next_node is None
-    assert _service_area_pending(flow_manager)["candidates"] == [
+    assert next_node["respond_immediately"] is False
+    assert flow_manager.state.get(SERVICE_AREA_PENDING_KEY)["candidates"] == [
         "First County",
         "Second County",
     ]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("answer", ["yes", "North Carolina", "NC", "Amelia County"])
 async def test_record_service_area_out_of_state_requires_confirmation(
-    flow_manager, patch_validator, answer
-):
-    patch_validator.check_service_area = IntakeValidator().check_service_area
-    result, next_node = await record_service_area(flow_manager, "North Carolina")
-    assert result["outcome"] == "suggested"
-    assert result["candidates"] == ["North Carolina"]
-    assert result["is_eligible"] is None
-    assert next_node is None
-    assert "service_area" not in flow_manager.state
-
-    result, next_node = await record_service_area(flow_manager, answer)
-    assert result["status"] == Status.SUCCESS
-    if answer in ("yes", "North Carolina", "NC"):
-        assert result["location"] == "North Carolina"
-        assert result["is_eligible"] is False
-        assert result["fips_code"] is None
-        assert next_node["name"] == "service_area_unserved"
-        assert next_node["functions"] == [send_general_referral_and_end]
-    else:
-        assert result["location"] == "Amelia County"
-        assert result["is_eligible"] is True
-        assert result["fips_code"] == 51007
-        assert next_node["name"] == "record_case_type"
-
-
-@pytest.mark.asyncio
-async def test_record_service_area_negated_state_does_not_confirm_and_resets_retry(
     flow_manager, patch_validator
 ):
     patch_validator.check_service_area = IntakeValidator().check_service_area
-    # Charge one prior unresolved attempt before triggering state confirmation.
-    result, next_node = await record_service_area(flow_manager, "Unknown Town")
-    assert result["status"] == Status.ERROR
-    assert next_node is None
-    assert flow_manager.state.get("_service_area_unresolved_count") == 1
+    for spelling in ("North Carolina", "NC"):
+        result, next_node = await record_service_area(flow_manager, spelling)
+        assert result["outcome"] == "suggested"
+        assert result["candidates"] == ["North Carolina"]
+        assert result["is_eligible"] is None
+        assert (
+            next_node["post_context_actions"][0]["text"]
+            == "Did the incident happen in North Carolina?"
+        )
+        assert "service_area" not in flow_manager.state
 
-    # Entering state confirmation should reset the unresolved retry counter.
-    result, next_node = await record_service_area(flow_manager, "NC")
-    assert result["outcome"] == "suggested"
-    assert result["candidates"] == ["North Carolina"]
-    assert next_node is None
-    assert flow_manager.state.get("_service_area_unresolved_count") is None
-
-    # Saying "not North Carolina" must not confirm North Carolina as unserved.
-    result, next_node = await record_service_area(flow_manager, "not North Carolina")
-    assert result["status"] == Status.ERROR
-    assert next_node is None
-
-    # Saying "no" after resetting retries gets a retry instead of immediate referral.
-    result, next_node = await record_service_area(flow_manager, "no")
-    assert result["status"] == Status.ERROR
-    assert next_node is None
-    assert flow_manager.state.get("_service_area_unresolved_count") == 1
-
-
-@pytest.mark.asyncio
-async def test_record_service_area_invented_yes_not_confirmed(
-    flow_manager, patch_validator
-):
-    patch_validator.check_service_area = AsyncMock(
-        return_value={
-            "outcome": "unknown",
-            "canonical_name": None,
-            "fips": None,
-            "is_eligible": None,
-            "candidates": [],
-            "match_type": None,
-        }
+    result, next_node = await record_service_area(
+        flow_manager, "North Carolina", "confirm"
     )
-    fm = flow_manager
-    _store_service_area_pending(fm, ["Invented County"])
-    result, _next_node = await record_service_area(fm, "yes")
-    assert result["status"] == Status.ERROR
-
-
-@pytest.mark.asyncio
-async def test_record_service_area_spanish_yes_confirms(flow_manager, patch_validator):
-    patch_validator.check_service_area = AsyncMock(
-        side_effect=[
-            {
-                "outcome": "suggested",
-                "canonical_name": "Amelia County",
-                "fips": 51007,
-                "is_eligible": True,
-                "candidates": ["Amelia County"],
-                "match_type": "fuzzy",
-            },
-            {
-                "outcome": "exact_match",
-                "canonical_name": "Amelia County",
-                "fips": 51007,
-                "is_eligible": True,
-                "candidates": [],
-                "match_type": "canonical",
-            },
-        ]
-    )
-    fm = flow_manager
-    result, _next_node = await record_service_area(fm, "amelia")
-    assert result["outcome"] == "suggested"
-    result, _next_node = await record_service_area(fm, "sí")
     assert result["status"] == Status.SUCCESS
-    assert result["location"] == "Amelia County"
-
-
-@pytest.mark.asyncio
-async def test_record_service_area_spanish_no_then_retry(flow_manager, patch_validator):
-    patch_validator.check_service_area = AsyncMock(
-        side_effect=[
-            {
-                "outcome": "suggested",
-                "canonical_name": "Amelia County",
-                "fips": 51007,
-                "is_eligible": True,
-                "candidates": ["Amelia County"],
-                "match_type": "fuzzy",
-            },
-            {
-                "outcome": "unknown",
-                "canonical_name": None,
-                "fips": None,
-                "is_eligible": None,
-                "candidates": [],
-                "match_type": None,
-            },
-        ]
-    )
-    fm = flow_manager
-    result, next_node = await record_service_area(fm, "ameila")
-    assert result["outcome"] == "suggested"
-    result, next_node = await record_service_area(fm, "no")
-    assert result["status"] == Status.ERROR
-    assert next_node is None
+    assert result["location"] == "North Carolina"
+    assert result["is_eligible"] is False
+    assert result["fips_code"] is None
+    assert next_node["name"] == "service_area_unserved"
+    assert next_node["functions"] == [send_general_referral_and_end]
 
 
 @pytest.mark.asyncio
@@ -1471,51 +1346,6 @@ async def test_record_service_area_preserves_valid_state_after_invalid_retry(
     assert next_node is None
     assert result["status"] == Status.ERROR
     assert fm.state["service_area"]["location"] == "Amelia County"
-
-
-@pytest.mark.asyncio
-async def test_is_affirmative_english_and_spanish():
-    assert _is_affirmative("yes")
-    assert _is_affirmative("sí")
-    assert _is_affirmative("si")
-    assert _is_affirmative("correcto")
-    assert _is_affirmative("that's right")
-    assert _is_affirmative("confirm")
-    assert _is_affirmative("Yes, that's right")
-    assert _is_affirmative("Yes sir")
-    assert not _is_affirmative("Yes, but I live in Richmond")
-
-
-@pytest.mark.asyncio
-async def test_is_negative():
-    assert _is_negative("no")
-    assert _is_negative("nope")
-    assert _is_negative("nah")
-    assert not _is_negative("yes")
-    assert not _is_negative("Amelia")
-    assert not _is_negative("not sure")
-    assert _is_negative("No, that's wrong")
-    assert not _is_negative("No, I live in Richmond")
-
-
-@pytest.mark.parametrize("text", ["incorrecto", "falso", "negativo"])
-def test_is_negative_spanish(text):
-    assert _is_negative(text)
-
-
-@pytest.mark.parametrize(
-    "text,expected",
-    [
-        ("No, Amelia", "Amelia"),
-        ("Incorrecto, Amelia", "Amelia"),
-        ("Falso Amelia", "Amelia"),
-        ("Negativo, Amelia", "Amelia"),
-    ],
-)
-def test_strip_negative_prefix_supports_spanish(text, expected):
-    from intake_bot.nodes.nodes import _strip_negative_prefix
-
-    assert _strip_negative_prefix(text) == expected
 
 
 @pytest.mark.asyncio
@@ -3122,12 +2952,14 @@ async def test_record_address_normalizes_accented_state_consistently(flow_manage
 
     result, _next_node = await record_address(
         flow_manager,
-        street="123 Calle José",
-        street_2="apartamento tres",
-        city="Martinsville",
-        state="Vírginia",
-        zip="24112",
-        county="Henry County",
+        {
+            "street": "123 Calle José",
+            "street_2": "apartamento tres",
+            "city": "Martinsville",
+            "state": "Vírginia",
+            "zip": "24112",
+            "county": "Henry County",
+        },
     )
     assert result["status"] == Status.SUCCESS
     assert result["address"]["street"] == "123 Calle Jose"
@@ -3144,7 +2976,7 @@ async def test_record_address_normalizes_accented_state_consistently(flow_manage
         "zip": "27601",
         "county": "in the county as Wake County",
     }
-    propose_res, _ = await propose_address(flow_manager, **nc_args)
+    propose_res, _ = await propose_address(flow_manager, nc_args)
     assert propose_res["status"] == "pending"
     assert propose_res["address"]["state"] == "North Carolina"
     assert propose_res["address"]["county"] == "Wake"
@@ -3229,9 +3061,7 @@ async def test_record_date_of_birth_empty(flow_manager, patch_validator):
 
 @pytest.mark.asyncio
 async def test_record_address_empty(flow_manager):
-    result, next_node = await record_address(
-        flow_manager, street="", city="", state="", zip="", street_2="", county=""
-    )
+    result, next_node = await record_address(flow_manager, {})
 
     assert result["status"] == Status.ERROR
     assert "address" not in flow_manager.state
@@ -3239,7 +3069,9 @@ async def test_record_address_empty(flow_manager):
 
 
 @pytest.mark.asyncio
-async def test_two_negative_confirmations_then_referral(flow_manager, patch_validator):
+async def test_locality_rejection_then_unknown_exhausts_retries(
+    flow_manager, patch_validator
+):
     patch_validator.check_service_area = AsyncMock(
         return_value={
             "outcome": "suggested",
@@ -3257,12 +3089,12 @@ async def test_two_negative_confirmations_then_referral(flow_manager, patch_vali
     assert result["outcome"] == "suggested"
 
     # First "no" — charges retry 1, asks again
-    result, nn = await record_service_area(fm, "no")
+    result, nn = await record_service_area(fm, "", "reject")
     assert result["status"] == Status.ERROR
     assert "repeat or spell" not in result.get("error", "")
     assert nn is None
 
-    # Second "no" — retry exhausted → referral
+    # Unknown locality — retry exhausted → referral
     patch_validator.check_service_area = AsyncMock(
         return_value={
             "outcome": "unresolved_service_area",
@@ -3273,7 +3105,7 @@ async def test_two_negative_confirmations_then_referral(flow_manager, patch_vali
             "match_type": None,
         }
     )
-    result, nn = await record_service_area(fm, "no")
+    result, nn = await record_service_area(fm, "", "unknown")
     assert result["status"] == Status.SUCCESS
     assert result["outcome"] == "unresolved_service_area"
     assert result.get("is_eligible") is None
@@ -3326,11 +3158,8 @@ async def test_unclear_then_unknown_converges_to_referral(
 
 
 @pytest.mark.asyncio
-async def test_stale_pending_replaced_then_affirmation_fails(
-    flow_manager, patch_validator
-):
-    """A stale pending suggestion must be cleared when user gives a new
-    location; a subsequent 'yes' must NOT confirm the stale candidate."""
+async def test_stale_pending_cleared_by_new_location(flow_manager, patch_validator):
+    """A stale pending suggestion must be cleared when the caller gives a new location."""
     patch_validator.check_service_area = AsyncMock(
         return_value={
             "outcome": "unresolved_service_area",
@@ -3342,14 +3171,14 @@ async def test_stale_pending_replaced_then_affirmation_fails(
         }
     )
     fm = flow_manager
-    _store_service_area_pending(fm, ["Stale County"])
+    _propose_service_area(fm, ["Stale County"])
     # User says a completely new location
     result, nn = await record_service_area(fm, "Amelia County")
     # Stale cleared, fresh resolve → unresolved → charges retry 1
     assert result["status"] == Status.ERROR
     assert "service_area_unresolved_prompt" not in (nn or {})
     # Pending should be cleared (stale gone)
-    assert _service_area_pending(fm) is None
+    assert fm.state.get(SERVICE_AREA_PENDING_KEY) is None
 
 
 @pytest.mark.asyncio
@@ -3418,17 +3247,17 @@ async def test_charge_retry_or_refer_resets_on_second_failure(flow_manager):
     assert r2 is None
     # Counter should be reset after referral trigger
     assert fm.state.get("_service_area_unresolved_count") is None
-    assert _service_area_pending(fm) is None
+    assert fm.state.get(SERVICE_AREA_PENDING_KEY) is None
 
 
 @pytest.mark.asyncio
 async def test_clear_pending_does_not_reset_retry(flow_manager):
     fm = flow_manager
     fm.state["_service_area_unresolved_count"] = 1
-    _store_service_area_pending(fm, ["Test"])
+    _propose_service_area(fm, ["Test"])
     _clear_service_area_pending(fm)
     # Pending cleared but retry count preserved
-    assert _service_area_pending(fm) is None
+    assert fm.state.get(SERVICE_AREA_PENDING_KEY) is None
     assert fm.state.get("_service_area_unresolved_count") == 1
 
 
@@ -3436,11 +3265,11 @@ async def test_clear_pending_does_not_reset_retry(flow_manager):
 async def test_reset_retry_clears_count_only(flow_manager):
     fm = flow_manager
     fm.state["_service_area_unresolved_count"] = 2
-    _store_service_area_pending(fm, ["Test"])
+    _propose_service_area(fm, ["Test"])
     _reset_retry_count(fm)
     assert fm.state.get("_service_area_unresolved_count") is None
     # Pending preserved
-    assert _service_area_pending(fm) is not None
+    assert fm.state.get(SERVICE_AREA_PENDING_KEY) is not None
 
 
 ######################################################################
@@ -3568,11 +3397,13 @@ async def test_address_valid_then_invalid_preserves_state(flow_manager, prompt_l
     the exact prior valid state through the production decorated handler."""
     result, _next_node = await record_address(
         flow_manager,
-        street="123 Main St",
-        city="Richmond",
-        state="VA",
-        zip="23219",
-        county="Richmond",
+        {
+            "street": "123 Main St",
+            "city": "Richmond",
+            "state": "VA",
+            "zip": "23219",
+            "county": "Richmond",
+        },
     )
     assert result["status"] == Status.SUCCESS
     prior = flow_manager.state["address"]["address"]
@@ -3581,11 +3412,13 @@ async def test_address_valid_then_invalid_preserves_state(flow_manager, prompt_l
     # Invalid non-empty address: street provided but city blank → validation fails
     result, _next_node = await record_address(
         flow_manager,
-        street="456 Oak Ave",
-        city="",
-        state="VA",
-        zip="",
-        county="",
+        {
+            "street": "456 Oak Ave",
+            "city": "",
+            "state": "VA",
+            "zip": "",
+            "county": "",
+        },
     )
     assert result["status"] == Status.ERROR
     # Exact prior valid state must survive

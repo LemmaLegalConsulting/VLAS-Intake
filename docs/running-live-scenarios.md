@@ -23,15 +23,24 @@ In terminal 1, from the repository root:
 ENABLE_DEV_STATE_PERSISTENCE=true .venv/bin/uvicorn server:app --host 127.0.0.1 --port 8765
 ```
 
-For a **dry run** that never creates LegalServer records or sends Dialpad texts:
+For a **dry run**, use a dedicated dotenv file. The app loads dotenv with overrides enabled, so inline flags or unsetting credentials in your shell do not override `.env`. The file below keeps the model and audio credentials but explicitly disables LegalServer and blanks both Dialpad SMS credentials, even if they are exported in your shell.
 
 ```bash
-LEGALSERVER_TESTING_DISABLE_CONNECTION=true \
-ENABLE_DEV_STATE_PERSISTENCE=true \
-  .venv/bin/uvicorn server:app --host 127.0.0.1 --port 8765
+(
+  mkdir -p logs && dry_env=$(mktemp "$PWD/logs/websocket-dry-run.XXXXXX") || exit 1
+  trap 'rm -f "$dry_env"' EXIT
+  { cat .env && printf '\n%s\n' \
+    'LEGALSERVER_TESTING_DISABLE_CONNECTION=true' \
+    'DIALPAD_API_KEY=' \
+    'DIALPAD_SMS_NUMBER=' \
+    'ENABLE_DEV_STATE_PERSISTENCE=true' \
+    "INTAKE_BOT_ENV_FILE=$dry_env"; } > "$dry_env" || exit 1
+  PYTHON_DOTENV_DISABLED=false INTAKE_BOT_ENV_FILE="$dry_env" \
+    .venv/bin/uvicorn server:app --host 127.0.0.1 --port 8765
+)
 ```
 
-(Also ensure `DIALPAD_*` env vars are unset if you want to prevent referral SMS messages.)
+Use only the local WebSocket client and synthetic data for this dry run; do not place a real phone call. This is still a live audio/model run, not an offline test.
 
 ### Run a scenario client
 
@@ -78,17 +87,32 @@ These run the real Gemma 4 intake flow in text mode using fixed, question-checke
   --timeout 90
 ```
 
-### Run all checkpoint catalogs
+### Run the pass/fail checkpoint catalogs
 
 ```bash
-for catalog in client/python/*_checkpoints.yml; do
-  name="$(basename "$catalog" .yml)"
-  .venv/bin/python scripts/evaluate_all_llm_checkpoints.py \
-    --fixtures "$catalog" \
-    --output "logs/${name}.json" \
-    --timeout 120
-done
+(
+  mkdir -p logs && gate_dir=$(mktemp -d "$PWD/logs/checkpoint-gate.XXXXXX") || exit 1
+  echo "Checkpoint gate results: $gate_dir"
+  failed_catalogs=()
+  for catalog in client/python/*_checkpoints.yml; do
+    # Known-failing transcription probe: diagnostic only, not a release gate.
+    [[ "$catalog" == client/python/flux_phone_checkpoints.yml ]] && continue
+    name="$(basename "$catalog" .yml)"
+    if ! .venv/bin/python scripts/evaluate_all_llm_checkpoints.py \
+      --fixtures "$catalog" \
+      --output "$gate_dir/${name}.json" \
+      --timeout 120; then
+      failed_catalogs+=("$catalog")
+    fi
+  done
+  if (( ${#failed_catalogs[@]} )); then
+    printf 'Failed checkpoint catalog: %s\n' "${failed_catalogs[@]}" >&2
+    exit 1
+  fi
+)
 ```
+
+The gate fails on any `FAIL` or `ERROR`; report all failed catalogs and cases, using the per-catalog JSON to distinguish saved-state or wording mismatches from runtime errors. For diagnosis, rerun a specific case with `--only` and a **different** output file. Run `client/python/flux_phone_checkpoints.yml` separately when investigating transcription (see the [probe notes](../client/python/README.md#fixed-synthetic-audio-transcription-probe)). Exploratory calls and diagnostic reruns are not gate results and do not replace the original failures.
 
 ---
 

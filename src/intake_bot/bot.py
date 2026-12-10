@@ -104,15 +104,16 @@ from intake_bot.nodes.nodes import (
     end_conversation,
     language_selection_resume_frames,
     node_start,
-    pending_service_area_candidates,
     resume_language_selection_audio,
     sms_service,
 )
 from intake_bot.nodes.readback import (
-    READBACK_COMMIT_TOOLS,
     READBACK_INVALIDATING_TOOLS,
+    TURN_EVIDENCE_TOOLS,
     final_answer_error,
-    final_service_area_location,
+    final_service_area_is_grounded,
+    service_area_decision_is_grounded,
+    service_area_question,
     transition_readback_error,
 )
 from intake_bot.nodes.utils import save_state_to_json
@@ -411,8 +412,9 @@ class StateContextFlowManager(FlowManager):
                     properties=FunctionCallResultProperties(run_llm=False),
                 )
                 return
-            if (name in READBACK_COMMIT_TOOLS and self._pending_transition) or (
-                name in {"record_date_of_birth", "record_ssn_last_4"}
+            if (name in TURN_EVIDENCE_TOOLS and self._pending_transition) or (
+                name
+                in {"record_date_of_birth", "record_ssn_last_4", "record_service_area"}
                 and self.current_node != name
             ):
                 await grouped_result(
@@ -424,9 +426,26 @@ class StateContextFlowManager(FlowManager):
                 self.readback_turns.take_call(
                     params.tool_call_id, params.arguments, self.current_node
                 )
-                if name in READBACK_COMMIT_TOOLS
+                if name in TURN_EVIDENCE_TOOLS
                 else None
             )
+            if name == "record_service_area" and not service_area_decision_is_grounded(
+                params.arguments, self.state, reply
+            ):
+                # Do not spend a locality retry on an unsupported model decision.
+                if not await self._resume_scripted_intake_prompt():
+                    language = self.state.get("language", {}).get("language", "English")
+                    await self._llm.push_frame(
+                        TTSSpeakFrame(service_area_question((), language))
+                    )
+                await grouped_result(
+                    {
+                        "status": "ignored",
+                        "error": "No grounded incident-location decision.",
+                    },
+                    properties=FunctionCallResultProperties(run_llm=False),
+                )
+                return
             if error := transition_readback_error(
                 name, params.arguments, messages, self.state, reply
             ):
@@ -435,7 +454,7 @@ class StateContextFlowManager(FlowManager):
             if name in READBACK_INVALIDATING_TOOLS:
                 self.readback_turns.reset()
             arguments = params.arguments
-            if name in READBACK_COMMIT_TOOLS:
+            if name in TURN_EVIDENCE_TOOLS:
                 arguments = {
                     key: value
                     for key, value in arguments.items()
@@ -488,17 +507,6 @@ class StateContextFlowManager(FlowManager):
             arguments.pop("case_description", None)
         handler = self._active_answer_handlers.get(name)
         messages = context.get_messages()
-        if name == "record_service_area":
-            location = final_service_area_location(
-                arguments.get("location"),
-                answer,
-                messages,
-                pending_service_area_candidates(self),
-            )
-            if location is None:
-                handler = None
-            else:
-                arguments["location"] = location
         stop = getattr(self._llm, "caller_stop", None)
         held = stop.held_readback_reply if stop is not None else None
         reply = self.readback_turns.current_readback_reply(
@@ -506,6 +514,12 @@ class StateContextFlowManager(FlowManager):
             self.current_node,
             held_for_stop=held is not None,
         )
+        if reply is not None:
+            reply = replace(reply, text=answer)
+        if name == "record_service_area" and not final_service_area_is_grounded(
+            arguments, answer, messages, self.state, reply
+        ):
+            return "rejected", name
         if handler is None or final_answer_error(
             name,
             arguments,
@@ -513,10 +527,10 @@ class StateContextFlowManager(FlowManager):
             answer,
             self.state,
             from_clarification=from_clarification,
-            reply=replace(reply, text=answer) if reply else None,
+            reply=reply,
         ):
             return "rejected", name
-        if name in READBACK_COMMIT_TOOLS:
+        if name in TURN_EVIDENCE_TOOLS:
             arguments.pop("caller_quote", None)
         status = await self._record_final_answer(
             handler,
@@ -1220,7 +1234,7 @@ class AllLLMService(OpenAILLMService):
         if self.caller_stop.collect(calls):
             return
         if self._readback_turns is not None:
-            self._readback_turns.remember_calls(calls, READBACK_COMMIT_TOOLS)
+            self._readback_turns.remember_calls(calls, TURN_EVIDENCE_TOOLS)
         for index, call in enumerate(calls):
             self._intake_tool_batch_last[call.tool_call_id] = index == len(calls) - 1
         await super().run_function_calls(calls)

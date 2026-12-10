@@ -1,8 +1,9 @@
 """Evaluate all-LLM intake checkpoints with fixed, question-checked callers.
 
 Loads ``INTAKE_BOT_ENV_FILE`` when set, otherwise the repo ``.env`` file. No caller
-model or legal classifier is invoked. Fixtures contain synthetic facts, and every
-failed turn is retained in the output rather than repaired by the caller harness.
+model is invoked; only full-call fixtures use the legal classifier. Fixtures
+contain synthetic facts, and every failed turn is retained in the output rather
+than repaired by the caller harness.
 """
 
 from __future__ import annotations
@@ -367,13 +368,15 @@ async def evaluate(
     result: dict[str, Any] = {"name": name, "caller": "fixed-fixture", "turns": turns}
     started = time.monotonic()
     async with AsyncExitStack() as stack:
-        node_dependencies: NodeDependencies | None = None
-        if fixture.get("full_call"):
-            classifier = await stack.enter_async_context(open_case_classifier(llm))
-            node_dependencies = NodeDependencies(
-                validator=IntakeValidator(classifier),
-                sms_service=cast(SMS, RecordingSMS()),
-            )
+        classifier = (
+            await stack.enter_async_context(open_case_classifier(llm))
+            if fixture.get("full_call")
+            else None
+        )
+        node_dependencies = NodeDependencies(
+            validator=IntakeValidator(classifier),
+            sms_service=cast(SMS, RecordingSMS()),
+        )
         session = await stack.enter_async_context(
             TextSession(
                 llm=cast(Any, llm),

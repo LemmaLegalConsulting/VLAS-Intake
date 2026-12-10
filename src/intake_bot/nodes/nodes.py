@@ -1,10 +1,10 @@
 import asyncio
 import re
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, TypedDict, cast
+from typing import Any, Literal, TypedDict, cast
 
 from loguru import logger
 from pipecat.flows import (
@@ -58,11 +58,13 @@ from intake_bot.models.validator import (
     normalize_address_components,
 )
 from intake_bot.nodes.readback import (
+    SERVICE_AREA_PENDING_KEY,
     additional_names_prompt,
     address_prompt,
     callback_prompt,
     dob_prompt,
     legal_name_prompt,
+    service_area_question,
     ssn_prompt,
 )
 from intake_bot.nodes.utils import (
@@ -123,116 +125,11 @@ def _node_dependencies(flow_manager: FlowManager) -> NodeDependencies:
 _ADVERSE_PARTIES_FOLLOW_UP_KEY = "_adverse_parties_follow_up_requested"
 _HOUSEHOLD_COMPOSITION_PENDING_KEY = "_pending_household_composition"
 _HOUSEHOLD_MEMBERS_KNOWN_KEY = "household_members_known"
-_SERVICE_AREA_PENDING_KEY = "_pending_service_area"
 _SERVICE_AREA_RETRY_KEY = "_service_area_unresolved_count"
-
-_SPANISH_AFFIRMATIVE = {
-    "si",
-    "sí",
-    "sip",
-    "correcto",
-    "cierto",
-    "afirmativo",
-    "confirmado",
-    "de acuerdo",
-    "vale",
-    "ok",
-    "okay",
-}
-
-_SPANISH_NEGATIVE = {
-    "no",
-    "nop",
-    "nada",
-    "incorrecto",
-    "falso",
-    "negativo",
-}
-
-
-def _is_affirmative(text: str) -> bool:
-    t = text.strip().lower().rstrip(".,!?")
-    return t in {
-        "yes",
-        "yeah",
-        "yep",
-        "correct",
-        "right",
-        "that's right",
-        "that is right",
-        "that's correct",
-        "that is correct",
-        "yes, that's right",
-        "yes that's right",
-        "yes, that is right",
-        "yes that is right",
-        "yes, that's correct",
-        "yes that's correct",
-        "yes, that is correct",
-        "yes that is correct",
-        "yes sir",
-        "yes ma'am",
-        "yeah, correct",
-        "yeah correct",
-        "sure",
-        "confirm",
-        "confirmed",
-        "affirmative",
-        "true",
-        "y",
-        "sí, correcto",
-        "si, correcto",
-        "sí señor",
-        "si señor",
-        "sí, así es",
-        "si, asi es",
-        *_SPANISH_AFFIRMATIVE,
-    }
-
-
-def _is_negative(text: str) -> bool:
-    t = text.strip().lower().rstrip(".,!?")
-    return t in {
-        "no",
-        "nope",
-        "nah",
-        "negative",
-        "incorrect",
-        "false",
-        "wrong",
-        "n",
-        "no, that's not right",
-        "no that's not right",
-        "no, that's wrong",
-        "no that's wrong",
-        "no, eso no es correcto",
-        *_SPANISH_NEGATIVE,
-    }
-
-
-def _service_area_pending(flow_manager: FlowManager) -> dict | None:
-    raw = flow_manager.state.get(_SERVICE_AREA_PENDING_KEY)
-    if isinstance(raw, dict) and "candidates" in raw:
-        return raw
-    return None
-
-
-def pending_service_area_candidates(flow_manager: FlowManager) -> tuple[str, ...]:
-    pending = _service_area_pending(flow_manager)
-    return tuple(pending["candidates"]) if pending else ()
-
-
-def _store_service_area_pending(
-    flow_manager: FlowManager,
-    candidates: list[str],
-) -> None:
-    flow_manager.state[_SERVICE_AREA_PENDING_KEY] = {
-        "candidates": candidates[:2],
-    }
 
 
 def _clear_service_area_pending(flow_manager: FlowManager) -> None:
-    flow_manager.state.pop(_SERVICE_AREA_PENDING_KEY, None)
+    flow_manager.state.pop(SERVICE_AREA_PENDING_KEY, None)
 
 
 def _household_composition_pending(flow_manager: FlowManager) -> dict | None:
@@ -401,37 +298,6 @@ def _reset_retry_count(flow_manager: FlowManager) -> None:
     flow_manager.state.pop(_SERVICE_AREA_RETRY_KEY, None)
 
 
-def _strip_negative_prefix(text: str) -> str:
-    stripped = text.strip()
-    normalized = stripped.lower().rstrip(".,!?")
-    for prefix in (
-        "no,",
-        "no ",
-        "nope,",
-        "nope ",
-        "not ",
-        "wrong,",
-        "wrong ",
-        "incorrect,",
-        "incorrect ",
-        "actually,",
-        "actually ",
-        "sorry,",
-        "sorry ",
-        "incorrecto,",
-        "incorrecto ",
-        "falso,",
-        "falso ",
-        "negativo,",
-        "negativo ",
-        "correction,",
-        "correction ",
-    ):
-        if normalized.startswith(prefix):
-            return stripped[len(prefix) :].strip()
-    return stripped
-
-
 ######################################################################
 # Nodes
 ######################################################################
@@ -497,6 +363,17 @@ def _build_step_node(
             "name": step_name,
             "task_messages": [],
             "functions": functions,
+        },
+    )
+
+
+def _build_readback_node(node: NodeConfig, question: str) -> NodeConfig:
+    return cast(
+        NodeConfig,
+        {
+            **node,
+            "post_context_actions": [readback_action(question)],
+            "respond_immediately": False,
         },
     )
 
@@ -744,7 +621,46 @@ def node_record_name() -> NodeConfig:
 
 
 def node_record_service_area() -> NodeConfig:
-    return _build_step_node("record_service_area", [record_service_area])
+    async def record(args: FlowArgs, flow_manager: FlowManager):
+        return await record_service_area(
+            flow_manager, args["location"], args["decision"]
+        )
+
+    return _build_step_node(
+        "record_service_area",
+        [
+            FlowsFunctionSchema(
+                name="record_service_area",
+                description="Report what the caller just said about where the legal issue happened.",
+                properties={
+                    "decision": {
+                        "type": "string",
+                        "enum": ["location", "confirm", "select", "reject", "unknown"],
+                        "description": (
+                            'Use "location" for a newly stated or corrected incident locality; '
+                            '"confirm" for clear assent to one pending candidate; "select" for '
+                            'an explicit choice between candidates; "reject" for a clear '
+                            'rejection without a replacement; or "unknown" if the caller says '
+                            "they don't know. Do not call for uncertainty, a pause, or a question."
+                        ),
+                    },
+                    "location": {
+                        "type": "string",
+                        "description": (
+                            'New or corrected incident locality for "location"; exact pending '
+                            'candidate for "confirm" or "select"; empty for "reject" or "unknown".'
+                        ),
+                    },
+                    "caller_quote": {
+                        "type": "string",
+                        "description": "Quote the entire latest caller reply verbatim, including any correction or qualification.",
+                    },
+                },
+                required=["decision", "location", "caller_quote"],
+                handler=record,
+            ),
+        ],
+    )
 
 
 def node_record_case_type() -> NodeConfig:
@@ -923,18 +839,10 @@ def node_record_address() -> NodeConfig:
     }
 
     async def propose(args: FlowArgs, flow_manager: FlowManager):
-        return await propose_address(
-            flow_manager,
-            **{field: args.get(field, "") for field in required},
-            street_2=args.get("street_2"),
-        )
+        return await propose_address(flow_manager, args)
 
     async def record(args: FlowArgs, flow_manager: FlowManager):
-        return await record_address(
-            flow_manager,
-            **{field: args.get(field, "") for field in required},
-            street_2=args.get("street_2"),
-        )
+        return await record_address(flow_manager, args)
 
     async def skip(args: FlowArgs, flow_manager: FlowManager):
         return await skip_mailing_address(flow_manager, args.get("reason"))
@@ -1421,14 +1329,8 @@ async def propose_callback_number(flow_manager: FlowManager, phone_number: str):
     )
     flow_manager.state["_pending_callback"] = normalized
     flow_manager.state["_pending_callback_prompt"] = question
-    node = node_record_phone_number()
-    return {"status": "pending", "phone_number": normalized}, cast(
-        NodeConfig,
-        {
-            **node,
-            "post_context_actions": [readback_action(question)],
-            "respond_immediately": False,
-        },
+    return {"status": "pending", "phone_number": normalized}, _build_readback_node(
+        node_record_phone_number(), question
     )
 
 
@@ -1611,21 +1513,13 @@ async def propose_legal_name(
         "suffix": validated.suffix or "",
         "prompt": question,
     }
-    node = node_record_name()
     return {
         "status": "pending",
         "first": validated.first,
         "middle": validated.middle or "",
         "last": validated.last,
         "suffix": validated.suffix or "",
-    }, cast(
-        NodeConfig,
-        {
-            **node,
-            "post_context_actions": [readback_action(question)],
-            "respond_immediately": False,
-        },
-    )
+    }, _build_readback_node(node_record_name(), question)
 
 
 @convert_and_log_result("names")
@@ -1703,155 +1597,90 @@ async def record_name(
 
 @convert_and_log_result("service_area")
 async def record_service_area(
-    flow_manager: FlowManager, location: str
-) -> tuple[IntakeFlowResult | None, NodeConfig | None]:
-    pending = _service_area_pending(flow_manager)
-    if pending:
-        pending_candidates = pending.get("candidates", [])
-        trimmed = location.strip().lower().rstrip(".,!?")
-
-        if _is_affirmative(trimmed):
-            if len(pending_candidates) == 1:
-                candidate = pending_candidates[0]
-                resolved = await _node_dependencies(
-                    flow_manager
-                ).validator.check_service_area(location=candidate)
-                outcome = resolved.get("outcome", "unknown")
-                if outcome in ("exact_match", "unserved"):
-                    _clear_service_area_pending(flow_manager)
-                    _reset_retry_count(flow_manager)
-                    result, nn = _service_area_success(
-                        resolved, outcome, candidate=candidate
-                    )
-                    return result, nn
-            if len(pending_candidates) > 1:
-                candidate_list = ", ".join(pending_candidates)
-                return (
-                    ServiceAreaResult(
-                        status=Status.ERROR,
-                        outcome="ambiguous",
-                        candidates=pending_candidates,
-                        error=(
-                            f"I found multiple matching locations: {candidate_list}. "
-                            "Please tell me which city or county by name."
-                        ),
-                    ),
-                    None,
-                )
-            # Affirmation failed — charge retry
-            count = _charge_retry_or_refer(flow_manager)
-            if count is None:
-                return _terminal_unresolved(flow_manager)
-            return _retry_error(count), None
-
-        if _is_negative(trimmed):
-            _clear_service_area_pending(flow_manager)
-            count = _charge_retry_or_refer(flow_manager)
-            if count is None:
-                return _terminal_unresolved(flow_manager)
-            return _retry_error(count), None
-
-        # A substantive answer replaces the pending suggestion. Resolve it before
-        # changing state so a validation failure does not lose the old candidate.
-        corrected = _strip_negative_prefix(location)
-        resolved = await _node_dependencies(flow_manager).validator.check_service_area(
-            location=corrected
-        )
-        if (
-            len(pending_candidates) == 1
-            and corrected == location.strip()
-            and resolved.get("outcome") == "unserved"
-            and resolved.get("match_type") == "state"
-            and (resolved.get("canonical_name") or "").casefold()
-            == pending_candidates[0].casefold()
-        ):
-            _clear_service_area_pending(flow_manager)
-            _reset_retry_count(flow_manager)
-            return _service_area_success(
-                resolved, "unserved", candidate=pending_candidates[0]
-            )
-
+    flow_manager: FlowManager,
+    location: str,
+    decision: Literal[
+        "location", "confirm", "select", "reject", "unknown"
+    ] = "location",
+) -> tuple[ServiceAreaResult, NodeConfig | None]:
+    pending = flow_manager.state.get(SERVICE_AREA_PENDING_KEY, {})
+    if decision == "reject":
         _clear_service_area_pending(flow_manager)
-        return _handle_service_area_resolution(flow_manager, resolved)
+        if _charge_retry_or_refer(flow_manager) is None:
+            return _terminal_unresolved(flow_manager)
+        return _retry_error(), None
 
-    _clear_service_area_pending(flow_manager)
     resolved = await _node_dependencies(flow_manager).validator.check_service_area(
         location=location
     )
+    _clear_service_area_pending(flow_manager)
+    outcome = resolved.get("outcome", "unknown")
+    if decision in {"confirm", "select"} and outcome in {"exact_match", "unserved"}:
+        _reset_retry_count(flow_manager)
+        return _service_area_success(resolved, outcome, candidate=location)
+
+    if (
+        decision == "location"
+        and outcome in {"exact_match", "unserved"}
+        and resolved.get("canonical_name") in pending.get("candidates", ())
+    ):
+        return _propose_service_area(flow_manager, pending["candidates"])
 
     return _handle_service_area_resolution(flow_manager, resolved)
+
+
+def _propose_service_area(
+    flow_manager: FlowManager, candidates: list[str]
+) -> tuple[ServiceAreaResult, NodeConfig]:
+    pending_candidates = candidates[:2]
+    language = flow_manager.state.get("language", {}).get("language", "English")
+    question = service_area_question(pending_candidates, language)
+    flow_manager.state[SERVICE_AREA_PENDING_KEY] = {
+        "candidates": pending_candidates,
+        "prompt": question,
+    }
+    return (
+        ServiceAreaResult(
+            status=Status.ERROR,
+            outcome="suggested" if len(candidates) == 1 else "ambiguous",
+            candidates=candidates,
+            error=question,
+        ),
+        _build_readback_node(node_record_service_area(), question),
+    )
 
 
 def _handle_service_area_resolution(
     flow_manager: FlowManager, resolved: dict
 ) -> tuple[ServiceAreaResult, NodeConfig | None]:
-    """Apply one resolver outcome consistently for initial and corrected answers."""
-
     outcome = resolved.get("outcome", "unknown")
     candidates = resolved.get("candidates", [])
-
     if outcome == "unserved" and resolved.get("match_type") == "state":
-        # A separate caller turn must confirm that this is the incident state,
-        # not where the caller lives. A bare state must not end intake by itself.
+        # A bare state must not end intake without a separate confirmation.
         _reset_retry_count(flow_manager)
-        state = resolved["canonical_name"]
-        _store_service_area_pending(flow_manager, [state])
-        return (
-            ServiceAreaResult(
-                status=Status.ERROR,
-                outcome="suggested",
-                candidates=[state],
-                error=f"Please confirm: did the incident itself happen in {state}?",
-            ),
-            None,
-        )
+        return _propose_service_area(flow_manager, [resolved["canonical_name"]])
     if outcome in ("exact_match", "unserved"):
         _reset_retry_count(flow_manager)
         return _service_area_success(resolved, outcome)
-    if outcome == "suggested":
+    if outcome in {"suggested", "ambiguous"} and candidates:
         _reset_retry_count(flow_manager)
-        _store_service_area_pending(flow_manager, candidates[:1])
-        result = ServiceAreaResult(
-            status=Status.ERROR,
-            outcome=outcome,
-            candidates=candidates,
-            error=f"Did you mean {candidates[0]}? Please confirm."
-            if candidates
-            else "",
+        return _propose_service_area(
+            flow_manager, candidates[:1] if outcome == "suggested" else candidates
         )
-        next_node = None
-    elif outcome == "ambiguous":
-        _reset_retry_count(flow_manager)
-        candidate_list = ", ".join(candidates[:2]) if candidates else ""
-        _store_service_area_pending(flow_manager, candidates[:2])
-        result = ServiceAreaResult(
-            status=Status.ERROR,
-            outcome=outcome,
-            candidates=candidates,
-            error=f"I found multiple matching locations: {candidate_list}. Which one is correct?"
-            if candidate_list
-            else "I couldn't determine the location. Please specify the city or county name.",
-        )
-        next_node = None
-    elif outcome in ("unresolved_service_area", "unknown"):
-        count = _charge_retry_or_refer(flow_manager)
-        if count is None:
+    if outcome in ("unresolved_service_area", "unknown"):
+        if _charge_retry_or_refer(flow_manager) is None:
             return _terminal_unresolved(flow_manager)
-        result = ServiceAreaResult(
+        return ServiceAreaResult(
             status=Status.ERROR,
             outcome=outcome,
             candidates=candidates,
             error="I couldn't match the incident location to our coverage list. Ask the caller to repeat or spell the city or county. If they gave a town name, ask which county the incident happened in. Do not assume the location is outside coverage.",
-        )
-        next_node = None
-    else:
-        result = ServiceAreaResult(
-            status=Status.ERROR,
-            outcome=outcome,
-            error="I couldn't identify a Virginia city or county from that response. Ask the caller again for only the city or county where the legal incident occurred.",
-        )
-        next_node = None
-    return result, next_node
+        ), None
+    return ServiceAreaResult(
+        status=Status.ERROR,
+        outcome=outcome,
+        error="I couldn't identify a Virginia city or county from that response. Ask the caller again for only the city or county where the legal incident occurred.",
+    ), None
 
 
 def _charge_retry_or_refer(flow_manager: FlowManager) -> int | None:
@@ -1878,7 +1707,7 @@ def _terminal_unresolved(
     )
 
 
-def _retry_error(count: int) -> ServiceAreaResult:
+def _retry_error() -> ServiceAreaResult:
     return ServiceAreaResult(
         status=Status.ERROR,
         outcome="unresolved_service_area",
@@ -2666,14 +2495,8 @@ async def propose_ssn_last_4(flow_manager: FlowManager, ssn_last_4: str):
         "digits": formatted_ssn,
         "prompt": question,
     }
-    node = node_record_ssn_last_4()
-    return {"status": "pending", "ssn_last_4": formatted_ssn}, cast(
-        NodeConfig,
-        {
-            **node,
-            "post_context_actions": [readback_action(question)],
-            "respond_immediately": False,
-        },
+    return {"status": "pending", "ssn_last_4": formatted_ssn}, _build_readback_node(
+        node_record_ssn_last_4(), question
     )
 
 
@@ -2743,14 +2566,8 @@ async def propose_date_of_birth(flow_manager: FlowManager, date_of_birth: str):
         "date_of_birth": formatted_dob,
         "prompt": question,
     }
-    node = node_record_date_of_birth()
-    return {"status": "pending", "date_of_birth": formatted_dob}, cast(
-        NodeConfig,
-        {
-            **node,
-            "post_context_actions": [readback_action(question)],
-            "respond_immediately": False,
-        },
+    return {"status": "pending", "date_of_birth": formatted_dob}, _build_readback_node(
+        node_record_date_of_birth(), question
     )
 
 
@@ -2822,14 +2639,8 @@ async def propose_additional_names(flow_manager: FlowManager, names: list[dict])
         "names": canonical,
         "prompt": question,
     }
-    node = node_record_names()
-    return {"status": "pending", "names": canonical}, cast(
-        NodeConfig,
-        {
-            **node,
-            "post_context_actions": [readback_action(question)],
-            "respond_immediately": False,
-        },
+    return {"status": "pending", "names": canonical}, _build_readback_node(
+        node_record_names(), question
     )
 
 
@@ -2869,63 +2680,26 @@ async def record_names(
     return result, next_node
 
 
-def _normalize_address_fields(
-    street: str = "",
-    street_2: str | None = None,
-    city: str = "",
-    state: str = "",
-    zip: str = "",
-    county: str = "",
-) -> Address:
-    if all(isinstance(val, str) for val in (street, city, state, zip, county)) and (
-        street_2 is None or isinstance(street_2, str)
+def _normalize_address_fields(address: Mapping[str, Any]) -> Address:
+    fields = {
+        field: address.get(field, "")
+        for field in ("street", "city", "state", "zip", "county")
+    }
+    unit = address.get("street_2")
+    if all(isinstance(value, str) for value in fields.values()) and (
+        unit is None or isinstance(unit, str)
     ):
-        normalized = normalize_address_components(
-            street=street,
-            street_2=street_2,
-            city=city,
-            state=state,
-            zip=zip,
-            county=county,
-        )
         return Address.model_validate(
-            {
-                **normalized,
-                "street_2": normalized["street_2"] or None,
-            }
+            normalize_address_components(**fields, street_2=unit)
         )
-    return Address.model_validate(
-        {
-            "street": street,
-            "street_2": street_2,
-            "city": city,
-            "state": state,
-            "zip": zip,
-            "county": county,
-        }
-    )
+    return Address.model_validate({**fields, "street_2": unit})
 
 
-async def propose_address(
-    flow_manager: FlowManager,
-    street: str = "",
-    street_2: str | None = None,
-    city: str = "",
-    state: str = "",
-    zip: str = "",
-    county: str = "",
-):
+async def propose_address(flow_manager: FlowManager, address: Mapping[str, Any]):
     """Speak a full mailing address readback without saving."""
     flow_manager.state.pop("_pending_address", None)
     try:
-        address_validated = _normalize_address_fields(
-            street=street,
-            street_2=street_2,
-            city=city,
-            state=state,
-            zip=zip,
-            county=county,
-        )
+        address_validated = _normalize_address_fields(address)
     except ValidationError as e:
         cleaned_error = clean_pydantic_error_message(e)
         log_pydantic_validation_error("address", e)
@@ -2934,50 +2708,25 @@ async def propose_address(
             "error": f"There was an error validating the `address`: {cleaned_error}.",
         }, None
 
-    canonical = {
-        "street": address_validated.street,
-        "street_2": address_validated.street_2 or "",
-        "city": address_validated.city,
-        "state": address_validated.state,
-        "zip": address_validated.zip,
-        "county": address_validated.county,
-    }
+    canonical = address_validated.model_dump()
+    canonical["street_2"] = address_validated.street_2 or ""
     language = flow_manager.state.get("language", {}).get("language", "English")
     question = address_prompt(canonical, language)
     flow_manager.state["_pending_address"] = {
         "address": canonical,
         "prompt": question,
     }
-    node = node_record_address()
-    return {"status": "pending", "address": canonical}, cast(
-        NodeConfig,
-        {
-            **node,
-            "post_context_actions": [readback_action(question)],
-            "respond_immediately": False,
-        },
+    return {"status": "pending", "address": canonical}, _build_readback_node(
+        node_record_address(), question
     )
 
 
 @convert_and_log_result("address")
 async def record_address(
-    flow_manager: FlowManager,
-    street: str = "",
-    street_2: str | None = None,
-    city: str = "",
-    state: str = "",
-    zip: str = "",
-    county: str = "",
+    flow_manager: FlowManager, address: Mapping[str, Any]
 ) -> tuple[IntakeFlowResult | None, NodeConfig | None]:
     try:
-        address_validated = _normalize_address_fields(
-            street=street,
-            street_2=street_2,
-            city=city,
-            state=state,
-            zip=zip,
-            county=county,
-        )
+        address_validated = _normalize_address_fields(address)
     except ValidationError as e:
         cleaned_error = clean_pydantic_error_message(e)
         log_pydantic_validation_error("address", e)

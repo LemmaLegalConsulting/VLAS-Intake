@@ -22,7 +22,7 @@ flux_es_party_phone:
     - {expect: 'parte|lado|contra|nombre|qui[eé]n', reply: 'Patricia Cooper.'}
     - {expect: 'tel[eé]fono|n[uú]mero', reply: '¿Su número de teléfono es cuatro tres cuatro cinco cinco cinco cero nueve cero uno?'}
     - {expect: 'nacimiento|sufijo|tipo de tel[eé]fono', reply: 'No tengo esos detalles.', optional: true}
-    - {expect: 'Patricia.*(?P<readback>4 3 4 5 5 5 0 9 0 1)', readback_digits: '4345550901', reply: 'Sí, es correcto. No hay nadie más.'}
+    - {expect: '^Patricia Cooper,\s*(?:m[oó]vil|casa|trabajo|fax|tel[eé]fono)\s+(?P<readback>[^\n]+?)(?:, fecha de nacimiento [^.\n]+)?\.\s*¿Es completa y correcta la lista\?\s*$', readback_digits: '4345550901', reply: 'Sí, es correcto. No hay nadie más.'}
   expected:
     adverse_parties: {adverse_parties: [{first: Patricia, last: Cooper, phones: [{number: '+14345550901'}]}]}
 flux_en_birth_year:
@@ -36,6 +36,6 @@ flux_en_birth_year:
     - expect: 'phone|digits|number'
       reject: '1\s*9\s*8\s*9.*(?:correct|confirm)'
       reply: 'His full number is 434-555-0147. I do not know the other details.'
-    - {expect: 'Robert.*(?P<readback>4 3 4 5 5 5 0 1 4 7)', readback_digits: '4345550147', reply: 'Yes, correct. No other parties.'}
+    - {expect: '^Robert Cooper,\s*(?:mobile|home|business|fax|phone)\s+(?P<readback>[^\n]+?)(?:, born [^.\n]+)?\.\s*Is the list complete and correct\?\s*$', readback_digits: '4345550147', reply: 'Yes, correct. No other parties.'}
   expected:
     adverse_parties: {adverse_parties: [{first: Robert, last: Cooper, dob: null, phones: [{number: '+14345550147'}]}]}

@@ -73,7 +73,7 @@ steps:
   record_service_area: >-
     Ask what city or county the legal issue happened in. Only the incident location
     matters; ignore the caller's home, mailing address, and any other mentioned places.
-    Call record_service_area with just the incident locality as the caller supplied it,
+    Call record_service_area with decision="location" and just the incident locality as the caller supplied it,
     keeping "City"/"County" (or Spanish "ciudad de"/"condado de") and any Virginia
     suffix whenever the caller states them. Copy the locality words literally, even if
     they look misspelled or sound like a familiar name: “Prince Ed Word County” stays
@@ -81,25 +81,30 @@ steps:
     add City/County, infer a county from a town, or invent a state. If a name cuts
     off mid-word, submit the fragment as heard; never complete it to a familiar place.
     For an incident explicitly outside Virginia, pass ONLY the incident state or D.C.
-    in English or as a postal abbreviation. Omit the city, even when the caller gives
-    both. For example, “Ocurrió en Raleigh, Carolina del Norte” becomes
-    record_service_area(location="North Carolina"), not "Raleigh, North Carolina".
+    as spoken (do not translate the state name). Omit the city, even when the caller
+    gives both. For example, “Ocurrió en Raleigh, Carolina del Norte” becomes
+    decision="location", location="Carolina del Norte", not "Raleigh, North Carolina".
     If the caller only gives their residence or the incident location is unclear,
     ask where the incident happened and do not call any tool. "I live in Durham,
     North Carolina" is a residence only, not an out-of-state incident.
 
     When the caller explicitly identifies the incident city or county, call
     record_service_area immediately; do not ask them to confirm a clear answer.
-    For a tool suggestion, ask the caller to confirm it as the incident location and
-    wait. Pass location="yes" only for an explicit confirmation without a correction;
-    if corrected, pass the corrected location instead. For ambiguity, ask which named
-    option is correct and pass the one the caller identifies. A bare yes does not choose.
-    If the tool cannot match the location, ask for the county if they gave a town, or
-    ask them to repeat or spell the locality if it was unclear. Submit their reply even
-    if they repeat the same name; the tool decides when to stop asking. If the caller
-    says they don't know the incident locality, immediately call record_service_area(location="").
-    This is not a confirmation, even if a candidate is pending. Don't ask again.
-    Call the tool at most once for each caller turn.
+    The app asks any candidate question itself. Wait for the reply; never read back the
+    candidates yourself. Use decision="confirm" with the exact pending candidate only
+    when the caller clearly confirms that single candidate without a correction. For
+    example, "That's where it happened" confirms; "Yes, but I live there and it happened
+    in Danville City" is decision="location", location="Danville City". With two
+    candidates, use decision="select" with the exact candidate the caller names; a bare
+    yes is not a choice. Use decision="reject", location="" for a clear rejection with
+    no replacement. If they pause, ask a question, or sound unsure rather than accepting
+    or rejecting the candidate, do not call the tool; give them time or re-ask once.
+    If the tool cannot match a locality, ask for the county if they gave a town, or ask
+    them to repeat or spell the locality. Submit the reply even if they repeat the same
+    name; the tool decides when to stop asking. When the caller says they don't know the
+    incident locality, use decision="unknown", location="", never a confirmation.
+    For every call, include the whole latest caller reply verbatim in caller_quote,
+    including corrections or qualifiers. Call at most once for each caller turn.
   record_domestic_violence: >-
     Ask whether the caller has experienced domestic violence, including threats,
     yelling, controlling behavior, throwing things, or physical harm. Record yes or no.

@@ -23,9 +23,10 @@ from intake_bot.nodes.readback import (
     callback_prompt,
     dob_prompt,
     final_answer_error,
-    final_service_area_location,
+    final_service_area_is_grounded,
     language_choice_error,
     legal_name_prompt,
+    service_area_decision_is_grounded,
     ssn_prompt,
     transition_readback_error,
 )
@@ -562,162 +563,157 @@ async def test_late_skip_cannot_use_a_new_turns_refusal(
 # ---------------------------------------------------------------------------
 
 
+def _locality_arguments(decision, location, caller_quote):
+    return {"decision": decision, "location": location, "caller_quote": caller_quote}
+
+
+def test_verbatim_answer_does_not_ground_a_different_incident_location():
+    answer = "It happened in Danville City."
+    assert not service_area_decision_is_grounded(
+        _locality_arguments("location", "Amelia County", answer),
+        {},
+        CallerReply(None, object(), answer),
+    )
+
+
 @pytest.mark.parametrize(
-    ("question", "candidates", "location", "reply", "expected"),
+    ("question", "answer", "expected"),
     [
+        ("Where did the legal issue happen?", "Prince Edward County.", True),
+        ("Where do you live?", "Prince Edward County.", False),
         (
             "Where did the legal issue happen?",
-            (),
-            "Prince Edward County",
-            "Prince Edward County.",
-            "Prince Edward County",
-        ),
-        (
-            "Where do you live?",
-            (),
-            "Prince Edward County",
-            "Prince Edward County.",
-            None,
-        ),
-        (
-            "Did the incident happen in North Carolina?",
-            ("North Carolina",),
-            "yes",
-            "Yes, it happened there.",
-            "yes",
-        ),
-        (
-            "Did the incident happen in North Carolina?",
-            ("North Carolina",),
-            "yes",
-            "Okay.",
-            "yes",
-        ),
-        (
-            "Did the incident happen in North Carolina?",
-            ("North Carolina",),
-            "yes",
-            "No, it happened in Virginia.",
-            None,
-        ),
-        (
-            "Where did the incident happen?",
-            (),
-            "Prince Edward County",
-            "Prince Edward County?",
-            None,
+            "I live in Prince Edward County, but it did not happen there.",
+            False,
         ),
     ],
 )
-def test_final_incident_location_requires_evidence(
-    question, candidates, location, reply, expected
+def test_final_incident_location_requires_standalone_evidence(
+    question, answer, expected
 ):
     messages = [
         {"role": "assistant", "content": question},
-        {"role": "user", "content": reply},
+        {"role": "user", "content": answer},
     ]
     assert (
-        final_service_area_location(location, reply, messages, candidates) == expected
+        final_service_area_is_grounded(
+            _locality_arguments("location", "Prince Edward County", answer),
+            answer,
+            messages,
+            {},
+            None,
+        )
+        is expected
     )
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("question", "proposed", "saved"),
+    ("decision", "proposed", "answer", "saved"),
     [
-        (
-            "I found multiple matching locations: Franklin City, Franklin County. Which one is correct?",
-            "Franklin City",
-            True,
-        ),
-        (
-            "I found multiple matching locations: Franklin City, Franklin County. Which one is correct?",
-            "Franklin County",
-            False,
-        ),
-        ("Was it Franklin City or Franklin County?", "Franklin City", True),
-        (
-            "¿Ocurrió el incidente en Franklin City o en Franklin County?",
-            "Franklin City",
-            True,
-        ),
-        ("¿Vivió en Franklin City o en Franklin County?", "Franklin City", False),
-        (
-            "I am asking for your home address. Was it Franklin City or Franklin County?",
-            "Franklin City",
-            False,
-        ),
+        ("select", "Franklin City", "Franklin City.", True),
+        ("select", "Franklin County", "Franklin City.", False),
+        ("confirm", "Franklin City", "That's right.", False),
     ],
 )
 async def test_final_locality_selection_uses_the_pending_choices(
-    question, proposed, saved
+    decision, proposed, answer, saved
 ):
+    initial_answer = "It happened in Franklin, Virginia."
     llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
     async with replay_client(
         spoken("What city or county did the incident happen in?"),
         model_call(
-            "record_service_area", {"location": "Franklin, Virginia"}, "initial"
+            "record_service_area",
+            _locality_arguments("location", "Franklin, Virginia", initial_answer),
+            "initial",
         ),
-        spoken(question),
-        model_call("record_service_area", {"location": proposed}, "final"),
+        model_call(
+            "record_service_area",
+            _locality_arguments(decision, proposed, answer),
+            "final",
+        ),
     ) as (api, _):
         llm._client = api
         async with TextSession(
             llm=llm, initial_node=node_record_service_area()
         ) as session:
             await session.start()
-            ambiguous = await session.send_user_turn(
-                "It happened in Franklin, Virginia."
+            ambiguous = await session.send_user_turn(initial_answer)
+            assert ambiguous.assistant_text == (
+                "Did the incident happen in Franklin City or Franklin County?",
             )
-            assert ambiguous.current_node == "record_service_area"
-            turn = await session.send_user_turn("Franklin City. Please hang up.")
+            turn = await session.send_user_turn(f"{answer} Please hang up.")
             assert session.finished
             if saved:
                 assert turn.state["service_area"]["fips_code"] == 51630
             else:
                 assert "service_area" not in turn.state
-                assert (
-                    turn.state["caller_unconfirmed_answer"]["reply"] == "Franklin City."
-                )
+                assert turn.state["caller_unconfirmed_answer"]["reply"] == answer
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("question", "answer", "proposed", "expected"),
+    ("rejected_call", "rejected_answer", "wait_first"),
     [
         (
-            "Where did the incident happen?",
-            "Raleigh, North Carolina.",
-            "North Carolina",
-            "North Carolina",
+            _locality_arguments("confirm", "North Carolina", "Sí."),
+            "Sí, pero allí vivo.",
+            False,
         ),
-        (
-            "Where did the incident happen?",
-            "It didn't happen in Raleigh, North Carolina.",
-            "North Carolina",
-            None,
-        ),
-        (
-            "Where did the incident happen?",
-            "She lives in Raleigh, North Carolina.",
-            "North Carolina",
-            None,
-        ),
-        (
-            "¿Dónde ocurrió el incidente?",
-            "Ella vive en Raleigh, Carolina del Norte.",
-            "North Carolina",
-            None,
-        ),
+        (_locality_arguments("confirm", "South Carolina", "Sí."), "Sí.", False),
+        (_locality_arguments("confirm", "North Carolina", "Sí."), "Sí.", True),
     ],
+    ids=["partial-quote", "wrong-candidate", "consumed-caller-turn"],
 )
-def test_final_service_area_rejects_negated_and_non_incident_city_state_sentences(
-    question, answer, proposed, expected
+async def test_locality_reasks_then_saves_only_a_fresh_grounded_confirmation(
+    rejected_call,
+    rejected_answer,
+    wait_first,
 ):
-    messages = [
-        {"role": "assistant", "content": question},
-        {"role": "user", "content": answer},
+    first = "Ocurrió en Raleigh, Carolina del Norte."
+    accepted = "Ese fue el lugar del incidente."
+    question = "¿Ocurrió el incidente en North Carolina?"
+    responses = [
+        spoken("¿En qué ciudad o condado ocurrió el problema?"),
+        model_call(
+            "record_service_area",
+            _locality_arguments("location", "Carolina del Norte", first),
+            "location",
+        ),
     ]
-    assert final_service_area_location(proposed, answer, messages, ()) == expected
+    if wait_first:
+        responses.append(spoken("Tómese su tiempo."))
+    responses.extend(
+        [
+            model_call("record_service_area", rejected_call, "rejected"),
+            model_call(
+                "record_service_area",
+                _locality_arguments("confirm", "North Carolina", accepted),
+                "accepted",
+            ),
+            spoken("¿Prefiere recursos por teléfono o por texto?"),
+        ]
+    )
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    async with replay_client(*responses) as (api, _):
+        llm._client = api
+        async with TextSession(
+            llm=llm, initial_node=node_record_service_area()
+        ) as session:
+            session.flow_manager.state["language"] = {"language": "Spanish"}
+            await session.start()
+            proposed = await session.send_user_turn(first)
+            assert proposed.assistant_text == (question,)
+            if wait_first:
+                await session.send_user_turn("Un momento.")
+            reasked = await session.send_user_turn(rejected_answer)
+            assert reasked.assistant_text == (question,)
+            assert "service_area" not in reasked.state
+            assert "_service_area_unresolved_count" not in reasked.state
+            confirmed = await session.send_user_turn(accepted)
+            assert confirmed.state["service_area"]["location"] == "North Carolina"
+            assert confirmed.current_node == "service_area_unserved"
 
 
 @pytest.mark.parametrize(

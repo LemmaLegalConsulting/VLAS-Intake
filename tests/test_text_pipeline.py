@@ -620,7 +620,11 @@ async def test_text_session_runs_flow_function_and_returns_next_prompt():
             ScriptedLLMResponse(
                 function_call=ScriptedFunctionCall(
                     name="record_service_area",
-                    arguments={"location": SERVICE_AREA_TURN},
+                    arguments={
+                        "decision": "location",
+                        "location": SERVICE_AREA_TURN,
+                        "caller_quote": SERVICE_AREA_TURN,
+                    },
                 )
             ),
         ]
@@ -802,7 +806,11 @@ async def test_text_session_waits_for_delayed_function_transition():
             ScriptedLLMResponse(
                 function_call=ScriptedFunctionCall(
                     name="record_service_area",
-                    arguments={"location": SERVICE_AREA_TURN},
+                    arguments={
+                        "decision": "location",
+                        "location": SERVICE_AREA_TURN,
+                        "caller_quote": SERVICE_AREA_TURN,
+                    },
                 )
             ),
         ]

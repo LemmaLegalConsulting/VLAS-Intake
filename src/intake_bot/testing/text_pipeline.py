@@ -52,7 +52,7 @@ from intake_bot.nodes.nodes import (
     end_conversation,
     node_start,
 )
-from intake_bot.nodes.readback import READBACK_COMMIT_TOOLS
+from intake_bot.nodes.readback import TURN_EVIDENCE_TOOLS
 from intake_bot.readback_turn import (
     ReadbackSpeakFrame,
     ReadbackTurns,
@@ -127,7 +127,7 @@ class ScriptedLLMService(LLMService):
         if self.caller_stop.collect(calls):
             return
         if self._readback_turns is not None:
-            self._readback_turns.remember_calls(calls, READBACK_COMMIT_TOOLS)
+            self._readback_turns.remember_calls(calls, TURN_EVIDENCE_TOOLS)
         await super().run_function_calls(calls)
         tasks = tuple(task for task in self._function_call_tasks if task is not None)
         if tasks:

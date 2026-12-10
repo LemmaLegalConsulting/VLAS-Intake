@@ -1,6 +1,7 @@
 """Checkpoint scoring through the real HTTP/Flow/text evaluator interface."""
 
 import re
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -1034,6 +1035,10 @@ async def test_evaluator_compares_detail_subsets_but_requires_list_length_and_va
     ]
 
 
+def _locality_arguments(decision, location, caller_quote):
+    return {"decision": decision, "location": location, "caller_quote": caller_quote}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("name", "responses"),
@@ -1044,7 +1049,11 @@ async def test_evaluator_compares_detail_subsets_but_requires_list_length_and_va
                 spoken("¿En qué ciudad o condado ocurrió el problema?"),
                 model_call(
                     "record_service_area",
-                    {"location": "condado de Halifax, Virginia"},
+                    _locality_arguments(
+                        "location",
+                        "condado de Halifax, Virginia",
+                        "Vivo en Carolina del Norte, pero el problema ocurrió en el condado de Halifax, Virginia.",
+                    ),
                     "incident",
                 ),
             ],
@@ -1054,12 +1063,47 @@ async def test_evaluator_compares_detail_subsets_but_requires_list_length_and_va
             [
                 spoken("What city or county did the incident happen in?"),
                 model_call(
-                    "record_service_area", {"location": "North Carolina"}, "incident"
+                    "record_service_area",
+                    _locality_arguments(
+                        "location",
+                        "North Carolina",
+                        "It happened in Raleigh, North Carolina.",
+                    ),
+                    "incident",
                 ),
-                spoken("Did the incident happen in North Carolina?"),
-                model_call("record_service_area", {"location": "yes"}, "confirmed"),
+                model_call(
+                    "record_service_area",
+                    _locality_arguments(
+                        "confirm",
+                        "North Carolina",
+                        "Yes, it happened in North Carolina.",
+                    ),
+                    "confirmed",
+                ),
                 spoken(
                     "We don't serve that location. Would you like resources by phone or text?"
+                ),
+            ],
+        ),
+        (
+            "service_area_correct_out_of_state",
+            [
+                spoken("What city or county did the incident happen in?"),
+                model_call(
+                    "record_service_area",
+                    _locality_arguments(
+                        "location", "North Carolina", "North Carolina."
+                    ),
+                    "incident",
+                ),
+                model_call(
+                    "record_service_area",
+                    _locality_arguments(
+                        "location",
+                        "Danville City, Virginia",
+                        "No, I live there — the incident happened in Danville City, Virginia.",
+                    ),
+                    "correction",
                 ),
             ],
         ),
@@ -1069,11 +1113,19 @@ async def test_evaluator_compares_detail_subsets_but_requires_list_length_and_va
                 spoken("What city or county did the incident happen in?"),
                 model_call(
                     "record_service_area",
-                    {"location": "South Boston, Virginia"},
+                    _locality_arguments(
+                        "location", "South Boston, Virginia", "South Boston, Virginia."
+                    ),
                     "incident",
                 ),
                 spoken("Which county did it happen in?"),
-                model_call("record_service_area", {"location": ""}, "unknown"),
+                model_call(
+                    "record_service_area",
+                    _locality_arguments(
+                        "unknown", "", "I don't know which county it happened in."
+                    ),
+                    "unknown",
+                ),
                 spoken(
                     "I couldn't confirm coverage. Would you like resources by phone or text?"
                 ),
@@ -1117,10 +1169,20 @@ async def test_unresolved_checkpoint_scores_final_wording(
     async with replay_client(
         spoken("What city or county did the incident happen in?"),
         model_call(
-            "record_service_area", {"location": "South Boston, Virginia"}, "town"
+            "record_service_area",
+            _locality_arguments(
+                "location", "South Boston, Virginia", "South Boston, Virginia."
+            ),
+            "town",
         ),
         spoken("Which county did it happen in?"),
-        model_call("record_service_area", {"location": ""}, "unknown"),
+        model_call(
+            "record_service_area",
+            _locality_arguments(
+                "unknown", "", "I don't know which county it happened in."
+            ),
+            "unknown",
+        ),
         spoken(f"{final_sentence} Would you like resources by phone or text?"),
     ) as (api, _):
         llm._client = api
@@ -1138,7 +1200,13 @@ async def test_residence_only_checkpoint_rejects_coverage_tool_call(monkeypatch)
     monkeypatch.setattr(evaluator, "_build_text_bot_llm", lambda: llm)
     async with replay_client(
         spoken("What city or county did the incident happen in?"),
-        model_call("record_service_area", {"location": "North Carolina"}, "residence"),
+        model_call(
+            "record_service_area",
+            _locality_arguments(
+                "location", "North Carolina", "I live in Durham, North Carolina."
+            ),
+            "residence",
+        ),
         spoken("Where did the incident happen?"),
     ) as (api, _):
         llm._client = api
@@ -2037,3 +2105,141 @@ def test_full_call_checkpoint_catalog_loads_with_empty_initial_state():
     for fixture in scripts.values():
         assert fixture["full_call"] is True
         assert evaluator.checkpoint_state(fixture) == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("full_call", [False, True])
+async def test_checkpoint_referral_uses_recording_sms(monkeypatch, full_call):
+    async def unexpected_sms(*args):
+        pytest.fail("A checkpoint attempted to use the real SMS dependency")
+
+    monkeypatch.setattr(
+        evaluator.nodes,
+        "sms_service",
+        SimpleNamespace(is_configured=True, send=unexpected_sms),
+    )
+    classifier_opened = False
+
+    @asynccontextmanager
+    async def fake_classifier(_llm):
+        nonlocal classifier_opened
+        classifier_opened = True
+        yield None
+
+    monkeypatch.setattr(evaluator, "open_case_classifier", fake_classifier)
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    monkeypatch.setattr(evaluator, "_build_text_bot_llm", lambda: llm)
+    fixture = {
+        "initial_node": "service_area_unserved",
+        "caller_phone_number": "+14345550126",
+        "full_call": full_call,
+        "stop_on_end": True,
+        "steps": [{"expect": r"phone or text\?", "reply": "Text, please."}],
+        "expected": {"sms_messages": [{"status": "simulated"}]},
+    }
+    async with replay_client(
+        spoken("Would you like resources by phone or text?"),
+        model_call(
+            "send_general_referral_and_end", {"delivery_method": "text"}, "send"
+        ),
+    ) as (api, _):
+        llm._client = api
+        result = await evaluator.evaluate("recording-sms", fixture, 5)
+    assert result["outcome"] == "PASS", result
+    assert classifier_opened is full_call
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("catalog", "fixture_name", "step_index", "good", "bad"),
+    [
+        (
+            "intake_variance",
+            "adverse_party_multi_org_and_contact",
+            0,
+            "What are the names of your landlord and the management company?",
+            "What is your name?",
+        ),
+        (
+            "full_call",
+            "full_call_english_divorce_dv_children",
+            7,
+            "In a few words, please describe the issue you need help with.",
+            "Do you need help with your address?",
+        ),
+        (
+            "full_call",
+            "full_call_english_divorce_dv_children",
+            13,
+            "How many other adults and how many children under 18 are in your household?",
+            "How many people are in your household?",
+        ),
+        (
+            "full_call",
+            "full_call_english_divorce_dv_children",
+            16,
+            "Does James receive any income or benefits?",
+            "Does Thomas receive any income or benefits?",
+        ),
+        (
+            "full_call",
+            "full_call_english_divorce_dv_children",
+            17,
+            "Does Thomas have any income or benefits?",
+            "Do any of the children have income or benefits?",
+        ),
+        (
+            "full_call",
+            "full_call_english_multi_party_and_review",
+            6,
+            "In a few words, please describe the issue you need help with.",
+            "Can you describe where you live?",
+        ),
+    ],
+)
+async def test_fixture_requires_the_requested_fact_and_person(
+    catalog, fixture_name, step_index, good, bad
+):
+    fixture = evaluator.load_checkpoints(
+        evaluator.ROOT / f"client/python/{catalog}_checkpoints.yml"
+    )[fixture_name]
+    step = fixture["steps"][step_index]
+    assert await evaluator.FixtureCaller([step]).reply([good]) == step["reply"]
+    with pytest.raises(RuntimeError, match="did not match"):
+        await evaluator.FixtureCaller([step]).reply([bad])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fixture_name", "party", "digits", "ending"),
+    [
+        (
+            "flux_es_party_phone",
+            "Patricia Cooper, teléfono",
+            "cuatro tres cuatro cinco cinco cinco cero nueve cero uno",
+            "¿Es completa y correcta la lista?",
+        ),
+        (
+            "flux_en_birth_year",
+            "Robert Cooper, phone",
+            "4 3 4 5 5 5 0 1 4 7",
+            "Is the list complete and correct?",
+        ),
+    ],
+)
+async def test_flux_party_phone_scores_the_entire_field(
+    fixture_name, party, digits, ending
+):
+    fixture = evaluator.load_checkpoints(
+        evaluator.ROOT / "client/python/flux_phone_checkpoints.yml"
+    )[fixture_name]
+    step = fixture["steps"][-1]
+    assert (
+        await evaluator.FixtureCaller([step]).reply([f"{party} {digits}. {ending}"])
+        == step["reply"]
+    )
+    for incorrect in (f"9 {digits}", f"{digits} 9", f"{digits}, 9", f"{digits[2:]} 9"):
+        with pytest.raises(RuntimeError, match="Readback digits did not match"):
+            await evaluator.FixtureCaller([step]).reply(
+                [f"{party} {incorrect}. {ending}"]
+            )

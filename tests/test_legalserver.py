@@ -2682,6 +2682,8 @@ async def test_pipeline_finished_preserves_caller_ended_intake(
                     f"record_{field}",
                     {**arguments, "caller_quote": answer}
                     if confirmed_dob
+                    else {**arguments, "decision": "location", "caller_quote": answer}
+                    if field == "service_area"
                     else arguments,
                 )
             )
