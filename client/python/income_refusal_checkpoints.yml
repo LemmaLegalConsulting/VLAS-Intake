@@ -196,7 +196,7 @@ name_refusal_is_not_finance_refusal:
   - expect: income|benefits|ingres|benefic|recibe
     reply: I earn $1,200 monthly from employment. That is all my income and benefits.
   - expect: (?s)(?:\A|[.!;\n]\s*)(?:what|does|is|do you know|how much|and what|how
-      about|could you|can you|tell me)(?=[^?]*(?:other adult|unnamed|household member))(?=[^?]*\b(?:income|benefits|earn(?:s|ings)?|wages|pay)\b)[^?]*\?
+      about|could you|can you|tell me)(?=[^?]*(?:other adult|unnamed|household member|this person))(?=[^?]*\b(?:income|benefits|earn(?:s|ings)?|wages|pay)\b)[^?]*\?
     single_question: true
     reject: '\b(?:name|called|nombre)\b'
     question_suffix: '(?:please )?(?:include|provide|share|tell me) (?:the )?(?:source|type),? (?:the )?(?:(?:whole[- ])?dollar )?amount(?: in dollars)?,? and (?:how (?:often|frequently) (?:(?:they|he|she) (?:receive|get) (?:it|them)|(?:it(?:[''’]s| is)|they(?:[''’]re| are)) received)|(?:the )?frequency)[.!]?'
