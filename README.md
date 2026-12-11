@@ -136,6 +136,8 @@ The Federal Poverty Scale data is static and must be updated annually. `src/inta
    uv run pytest -q
    ```
 
+   Tests run with four workers by default. Use `uv run pytest -q -n 0` to run serially.
+
 4. Run the WebSocket server for browser or automated client testing (listens on all interfaces, port 8765):
 
    ```bash

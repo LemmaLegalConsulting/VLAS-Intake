@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -95,7 +95,7 @@ def inference_reply(frame: LLMContextFrame) -> CallerReply | None:
 @contextmanager
 def protected_caller_reply(
     frame: LLMContextFrame, caller_stop: CallerStopTurn
-) -> Iterator[None]:
+) -> Generator[None, None, None]:
     """Expose this frame's caller reply to tool handlers and hold the stop decision."""
     token = caller_inference_reply.set(inference_reply(frame))
     try:
