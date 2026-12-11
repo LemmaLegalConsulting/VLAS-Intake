@@ -32,6 +32,11 @@ def normalize_to_ascii(v: str | None) -> str | None:
 ######################################################################
 
 
+# ADR 0002 boundary: these lists normalize a model-supplied tool argument into
+# canonical form (well-formedness), they do not interpret caller language.
+# Growth rule: unknown labels and unrecognized identifiers pass through
+# unchanged; extend these lists only for a deliberate, tested decision, never to
+# cover a newly discovered caller phrasing.
 _UNIT_LABELS = {
     "apartment": "Apartment",
     "apt": "Apt",
