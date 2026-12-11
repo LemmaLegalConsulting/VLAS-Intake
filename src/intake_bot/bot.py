@@ -1868,21 +1868,6 @@ async def run_bot(
             else:
                 await worker.stop_when_done()
 
-        @transport.event_handler("on_session_timeout")
-        async def handle_timeout(transport, participant):
-            logger.info("Call timed out; ending.")
-            language = flow_manager.state.get("language", {}).get("language", "English")
-            if language == "Spanish":
-                timeout_msg = "Gracias por llamar al servicio de ayuda legal Law-Line de Virginia. Parece que se ha desconectado. No dude en volver a llamarnos. ¡Adiós!"
-            else:
-                timeout_msg = "Thank you for calling Virginia's Law-Line Legal Help Service. It seems that you have disconnected. Please feel free to call us back. Goodbye!"
-            await worker.queue_frames(
-                [
-                    TTSSpeakFrame(timeout_msg),
-                    EndFrame(),
-                ]
-            )
-
         register_intake_persistence(worker, flow_manager, telemetry)
 
         _llm_error_count = 0

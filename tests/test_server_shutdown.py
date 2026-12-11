@@ -13,9 +13,11 @@ from unittest.mock import AsyncMock
 import pytest
 import uvicorn
 import websockets
+from loguru import logger
 from pipecat.frames.frames import EndFrame, TextFrame
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.serializers.protobuf import ProtobufFrameSerializer
+from pipecat.transports.daily.transport import DailyParams, DailyTransport
 
 import intake_bot.bot as bot_module
 import server
@@ -35,6 +37,7 @@ def _install_offline_bot(monkeypatch):
         released=asyncio.Event(),
         unblock=asyncio.Event(),
         worker=None,
+        transport=None,
         flow_manager=None,
         services=[],
     )
@@ -81,6 +84,7 @@ def _install_offline_bot(monkeypatch):
         "ENABLE_TAIL_OBSERVER",
         "ENABLE_WHISKER",
         "ENABLE_TRANSCRIPTS",
+        "LOG_TO_FILE",
     ):
         monkeypatch.setenv(name, "false")
     monkeypatch.setattr(
@@ -118,6 +122,7 @@ def _install_offline_bot(monkeypatch):
 
         async def configure_transport(transport, worker, flow_manager, call_id):
             state.worker = worker
+            state.transport = transport
             state.flow_manager = flow_manager
             await configure(transport, worker, flow_manager, call_id)
 
@@ -137,6 +142,34 @@ def _install_offline_bot(monkeypatch):
 @pytest.mark.parametrize("blocked", [False, True])
 async def test_websocket_session_cleanup(monkeypatch, offline_bot, trigger, blocked):
     await _check_session_cleanup(monkeypatch, offline_bot, trigger, blocked)
+
+
+@pytest.mark.asyncio
+async def test_daily_bot_does_not_register_websocket_session_timeout(
+    monkeypatch, offline_bot
+):
+    runner = SimpleNamespace(add_workers=AsyncMock(), run=AsyncMock())
+    monkeypatch.setattr(bot_module, "WorkerRunner", lambda **kwargs: runner)
+    transport = DailyTransport(
+        "https://example.daily.co/offline", "", "Offline", params=DailyParams()
+    )
+    warnings = []
+    sink = logger.add(warnings.append, level="WARNING")
+    try:
+        await bot_module.run_bot(transport, "offline-daily", "", False)
+    finally:
+        logger.remove(sink)
+
+    runner.run.assert_awaited_once()
+    assert not any(
+        "event handler on_session_timeout not registered" in m for m in warnings
+    )
+
+
+@pytest.mark.asyncio
+async def test_websocket_session_timeout_drains_pipeline(monkeypatch, offline_bot):
+    await _check_session_cleanup(monkeypatch, offline_bot, "session-timeout", False)
+    assert offline_bot.draining.is_set()
 
 
 @pytest.mark.asyncio
@@ -310,6 +343,8 @@ async def _check_session_cleanup(
             await asyncio.wait_for(offline_bot.draining.wait(), 2)
         if trigger == "completion":
             await offline_bot.worker.stop_when_done()
+        elif trigger == "session-timeout":
+            await offline_bot.transport._on_session_timeout(None)
         elif trigger == "disconnect":
             await client.close()
         elif trigger == "handler-cancel":

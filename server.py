@@ -8,6 +8,7 @@ from fastapi import FastAPI, WebSocket, WebSocketException
 from fastapi.middleware.cors import CORSMiddleware
 from loguru import logger
 from pipecat.audio.mixers.base_audio_mixer import BaseAudioMixer
+from pipecat.frames.frames import EndFrame, TTSSpeakFrame
 from pipecat.serializers.protobuf import ProtobufFrameSerializer
 from pipecat.transports.websocket.fastapi import (
     FastAPIWebsocketParams,
@@ -259,12 +260,26 @@ def create_app(_env: str | None = None) -> FastAPI:
             ),
         )
 
-        async def configure_websocket_transport(transport, task, flow_manager, call_id):
+        async def configure_websocket_transport(
+            transport, worker, flow_manager, call_id
+        ):
             @transport.event_handler("on_client_connected")
             async def on_client_connected(transport, client):
                 with logger.contextualize(call_id=call_id):
                     logger.info(f"""WebSocket client connected for call {call_id}""")
                 schedule_flow_initialization(flow_manager, node_start(), call_id)
+
+            @transport.event_handler("on_session_timeout")
+            async def handle_timeout(_transport, _websocket):
+                logger.info("Call timed out; ending.")
+                language = flow_manager.state.get("language", {}).get(
+                    "language", "English"
+                )
+                if language == "Spanish":
+                    timeout_msg = "Gracias por llamar al servicio de ayuda legal Law-Line de Virginia. Parece que se ha desconectado. No dude en volver a llamarnos. ¡Adiós!"
+                else:
+                    timeout_msg = "Thank you for calling Virginia's Law-Line Legal Help Service. It seems that you have disconnected. Please feel free to call us back. Goodbye!"
+                await worker.queue_frames([TTSSpeakFrame(timeout_msg), EndFrame()])
 
         await run_bot(
             transport=transport,
