@@ -61,11 +61,11 @@ class Caller(Protocol):
 
 _JOINED_QUESTION = re.compile(
     r"(?:\b(?:and|also|y|además)\s+|[;:]\s*)"
-    r"(?:what(?!\s+(?:is|are)\s+(?:the\s+)?sources?\b)|which|who|where|when|why|"
+    r"(?:what|which|who|where|when|why|"
     r"how(?!\s+(?:often|frequently)\s+(?:(?:you|they|he|she)\s+(?:receive|get|earn|are paid)|(?:it(?:['’]s| is)|they(?:['’]re| are))\s+(?:received|paid))\b)|"
     r"(?:do|are|can|could|would) you|is (?:this|that|your)|"
     r"(?:(?:please|i (?:need|want) you to) )?(?:(?:tell|give|show) me|(?:state|provide|confirm|share) your)|"
-    r"qu[eé]|cu[aá]l(?:es)?(?!\s+(?:es|son)\s+(?:la|las)\s+fuentes?\b)|d[oó]nde|cu[aá]ndo|c[oó]mo|qui[eé]n|tiene|recibe|puede|es su|"
+    r"qu[eé]|cu[aá]l(?:es)?|d[oó]nde|cu[aá]ndo|c[oó]mo|qui[eé]n|tiene|recibe|puede|es su|"
     r"(?:por favor[,]? )?(?:d[ií]game|deme|ind[ií]queme|conf[ií]rmeme))\b",
     re.IGNORECASE,
 )
@@ -315,17 +315,11 @@ def _single_question_clause(
     allowed_preface: str,
     allowed_acknowledgment: str = "",
     allowed_suffix: str = "",
-    allowed_compound: str = "",
 ) -> tuple[str, bool] | None:
     # Accept one question; any text after '?' must match allowed_suffix. Before
     # it, accept only neutral acknowledgment or fixture-defined context.
     text = text.rstrip()
-    if text.count("?") != 1 or (
-        _JOINED_QUESTION.search(text)
-        and not (
-            allowed_compound and re.fullmatch(allowed_compound, text, re.IGNORECASE)
-        )
-    ):
+    if text.count("?") != 1 or _JOINED_QUESTION.search(text):
         return None
     head, tail = text.split("?", 1)
     tail = tail.strip()
@@ -393,7 +387,6 @@ class FixtureCaller:
                         step.get("question_preface", ""),
                         step.get("question_acknowledgment", ""),
                         step.get("question_suffix", ""),
-                        step.get("compound_question", ""),
                     )
                     if parsed is None:
                         raise RuntimeError(

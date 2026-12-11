@@ -494,7 +494,7 @@ async def test_run_text_scenario_returns_final_state():
 
 
 @pytest.mark.asyncio
-async def test_fixture_caller_allows_income_and_source_single_question():
+async def test_fixture_caller_requires_one_canonical_income_question():
     caller = FixtureCaller(
         [
             {
@@ -504,10 +504,17 @@ async def test_fixture_caller_allows_income_and_source_single_question():
             }
         ]
     )
+    with pytest.raises(RuntimeError, match="one question"):
+        await caller.reply(
+            (
+                "What is the other adult's source of income or benefits, "
+                + "and what is the source?",
+            )
+        )
     reply = await caller.reply(
         (
-            "What is the other adult's current monthly income or benefits, "
-            + "and what is the source?",
+            "What is the other adult's source of income or benefits, "
+            + "how much do they receive, and how often they receive it?",
         )
     )
     assert reply == "$500 monthly from employment."

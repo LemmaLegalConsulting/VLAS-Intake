@@ -48,11 +48,11 @@ full_call_english_divorce_dv_children:
       reply: 'Yes, that is right.'
     - expect: '(?i)(?:income|benefits)[^?]*\?'
       reply: 'I do not have any income or benefits.'
-    - expect: '(?i)(?:\bdoes\s+(?:your child,?\s+)?James,?\s+(?:have|receive|get|earn)\b[^.!?\n]*\b(?:income|benefits)\b|\b(?:what|any)\s+(?:income|benefits)\b[^.!?\n]*\bdoes\s+James\s+(?:have|receive|get|earn)\b)[^.!?\n]*\?'
+    - expect: '(?i)(?:\bdoes\s+(?:your child,?\s+)?James,?\s+(?:have|receive|get|earn)\b[^.!?\n]*\b(?:income|benefits)\b|\b(?:what|any)\s+(?:income|benefits)\b[^.!?\n]*\bdoes\s+James\s+(?:have|receive|get|earn)\b|\bwhat (?:is|are)\b[^.!?\n]*\bJames\b[^.!?\n]*\b(?:income|benefits)\b)[^.!?\n]*\?'
       single_question: true
       question_suffix: &income_details '(?:If so, )?please include the source, the amount, and how often (?:it is received|they receive it)\.'
       reply: 'No, James has no income or benefits.'
-    - expect: '(?i)(?:\bdoes\s+(?:your child,?\s+)?Thomas,?\s+(?:have|receive|get|earn)\b[^.!?\n]*\b(?:income|benefits)\b|\b(?:what|any)\s+(?:income|benefits)\b[^.!?\n]*\bdoes\s+Thomas\s+(?:have|receive|get|earn)\b)[^.!?\n]*\?'
+    - expect: '(?i)(?:\bdoes\s+(?:your child,?\s+)?Thomas,?\s+(?:have|receive|get|earn)\b[^.!?\n]*\b(?:income|benefits)\b|\b(?:what|any)\s+(?:income|benefits)\b[^.!?\n]*\bdoes\s+Thomas\s+(?:have|receive|get|earn)\b|\bwhat (?:is|are)\b[^.!?\n]*\bThomas\b[^.!?\n]*\b(?:income|benefits)\b)[^.!?\n]*\?'
       single_question: true
       question_suffix: *income_details
       reply: 'No, Thomas has no income or benefits.'

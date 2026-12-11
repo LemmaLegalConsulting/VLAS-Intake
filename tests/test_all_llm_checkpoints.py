@@ -2195,8 +2195,8 @@ async def test_checkpoint_referral_uses_recording_sms(monkeypatch, full_call):
             "income_refusal",
             "name_refusal_is_not_finance_refusal",
             1,
-            "What is the other adult's current source of income or benefits, and how much do they receive per week, month, or year?",
-            "What is your current source of income or benefits, and how much do you receive per week, month, or year?",
+            "What is the other adult's source of income or benefits, how much do they receive, and how often they receive it?",
+            "What is your source of income or benefits, how much do you receive, and how often do you receive it?",
         ),
         (
             "intake_resilience",
