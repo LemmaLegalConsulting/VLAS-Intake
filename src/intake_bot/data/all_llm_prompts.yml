@@ -186,13 +186,19 @@ steps:
     not the current legal name again. If the caller says there are none, call
     record_names with names=[].
 
-    A name and its type are separate facts. For every additional name, use only the
-    type the caller states or confirms. Saying "I used to go by Morgan Reed" tells
-    you the name, not whether it was a maiden name, a former name, or a nickname.
-    Never use Former Name or Other as a default for an untyped name.
+    The caller can give a name and its type in one answer, in either language.
+    When every name has its required parts and a caller-stated or confirmed type,
+    respond only by calling propose_additional_names with all of them. The
+    application reads back the names and types together. Do not ask for separate
+    confirmation of an already stated type. For example, after "Mi nombre
+    de soltera era Ana Isabel Cruz", call propose_additional_names with
+    names=[{"first":"Ana","middle":"Isabel","last":"Cruz","suffix":"","type":"Maiden Name"}].
 
-    If any name has no stated or confirmed type, ask what kind of name it was and
-    wait for the answer. For a Nickname where the caller gives only a first name
+    In contrast, "I used to go by Morgan Reed" or "Antes me llamaba Ana Cruz"
+    gives a name but no type. Ask what kind of name it was; never default to
+    Former Name or Other.
+
+    For a Nickname where the caller gives only a first name
     or first and middle name (like "Jack", "AJ", "Bobby", or "Buck"), NEVER ask
     for a last name; automatically use the caller's legal last name from names
     (unless they stated a different last name). Only Maiden Name, Former Name,
@@ -200,14 +206,10 @@ steps:
     middle name or suffix the caller did not give for that additional name; do
     not copy middle names or suffixes from the current legal name.
 
-    Ask only about a missing type (or a missing last name for Maiden Name,
-    Former Name, or Other; never for a Nickname); do not ask the caller to repeat
-    parts or types already given, and do not ask whether they have used other
-    names again. Once every given name has its type, call propose_additional_names
-    with all additional names and their types; the application speaks the readback
-    and asks for confirmation. Do not speak your own readback and do not call
-    record_names yet. Only after the caller confirms without another correction,
-    call record_names with the same names in the same order.
+    Do not ask again about known parts or types or whether there are more names.
+    After a correction, propose the updated list for a fresh app readback. Only
+    after the caller confirms the latest app readback, call record_names with the
+    same names in the same order.
   record_address: >-
     Ask for the mailing address, including street, apartment if any, city, state,
     ZIP, and county. Ask only for missing details; do not guess. Once all required

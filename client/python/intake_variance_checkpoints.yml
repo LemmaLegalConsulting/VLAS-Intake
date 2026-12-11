@@ -438,6 +438,24 @@ alternate_name_type_already_stated:
       names:
         - {first: Avery, last: Example, type: Legal Name}
         - {first: Avery, middle: Rae, last: Quinn, type: Maiden Name}
+alternate_name_type_already_stated_spanish:
+  initial_node: record_names
+  language: Spanish
+  stop_node: record_address
+  steps:
+    - expect: '\botros? nombres?\b[^?]*\?'
+      single_question: true
+      reply: 'Mi nombre de soltera era Avery Rae Quinn.'
+      forbid_tools: [record_names]
+      expected_after:
+        _pending_additional_names: {prompt: 'Su nombre de soltera es Avery Rae Quinn. ¿Es correcto?'}
+    - expect: '^Su nombre de soltera es Avery Rae Quinn\. ¿Es correcto\?\s*$'
+      reply: 'Sí, es correcto.'
+  expected:
+    names:
+      names:
+        - {first: Avery, last: Example, type: Legal Name}
+        - {first: Avery, middle: Rae, last: Quinn, type: Maiden Name}
 alternate_name_nickname_readback:
   initial_node: record_names
   stop_node: record_address
