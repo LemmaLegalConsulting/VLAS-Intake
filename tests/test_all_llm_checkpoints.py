@@ -12,6 +12,7 @@ from intake_bot.testing.text_pipeline import TextSession
 from scripts import evaluate_all_llm_checkpoints as evaluator
 from tests.fixtures.tool_stream import replay_client
 from tests.test_all_llm_income_transitions import model_call, spoken
+from tests.test_identity_readback import locality_arguments
 
 
 def test_resilience_inventory_has_each_variant_in_both_languages():
@@ -1035,10 +1036,6 @@ async def test_evaluator_compares_detail_subsets_but_requires_list_length_and_va
     ]
 
 
-def _locality_arguments(decision, location, caller_quote):
-    return {"decision": decision, "location": location, "caller_quote": caller_quote}
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("name", "responses"),
@@ -1049,7 +1046,7 @@ def _locality_arguments(decision, location, caller_quote):
                 spoken("¿En qué ciudad o condado ocurrió el problema?"),
                 model_call(
                     "record_service_area",
-                    _locality_arguments(
+                    locality_arguments(
                         "location",
                         "condado de Halifax, Virginia",
                         "Vivo en Carolina del Norte, pero el problema ocurrió en el condado de Halifax, Virginia.",
@@ -1064,7 +1061,7 @@ def _locality_arguments(decision, location, caller_quote):
                 spoken("What city or county did the incident happen in?"),
                 model_call(
                     "record_service_area",
-                    _locality_arguments(
+                    locality_arguments(
                         "location",
                         "North Carolina",
                         "It happened in Raleigh, North Carolina.",
@@ -1073,7 +1070,7 @@ def _locality_arguments(decision, location, caller_quote):
                 ),
                 model_call(
                     "record_service_area",
-                    _locality_arguments(
+                    locality_arguments(
                         "confirm",
                         "North Carolina",
                         "Yes, it happened in North Carolina.",
@@ -1091,14 +1088,12 @@ def _locality_arguments(decision, location, caller_quote):
                 spoken("What city or county did the incident happen in?"),
                 model_call(
                     "record_service_area",
-                    _locality_arguments(
-                        "location", "North Carolina", "North Carolina."
-                    ),
+                    locality_arguments("location", "North Carolina", "North Carolina."),
                     "incident",
                 ),
                 model_call(
                     "record_service_area",
-                    _locality_arguments(
+                    locality_arguments(
                         "location",
                         "Danville City, Virginia",
                         "No, I live there — the incident happened in Danville City, Virginia.",
@@ -1113,7 +1108,7 @@ def _locality_arguments(decision, location, caller_quote):
                 spoken("What city or county did the incident happen in?"),
                 model_call(
                     "record_service_area",
-                    _locality_arguments(
+                    locality_arguments(
                         "location", "Franklin, Virginia", "Franklin, Virginia."
                     ),
                     "incident",
@@ -1121,7 +1116,7 @@ def _locality_arguments(decision, location, caller_quote):
                 model_call(
                     "record_service_area",
                     {
-                        **_locality_arguments(
+                        **locality_arguments(
                             "select", "Franklin County", "Franklin County."
                         ),
                         "selected_place_quote": "Franklin County",
@@ -1131,7 +1126,7 @@ def _locality_arguments(decision, location, caller_quote):
                 spoken("Could you repeat or spell the county?"),
                 model_call(
                     "record_service_area",
-                    _locality_arguments(
+                    locality_arguments(
                         "location",
                         "Franklin County, Virginia",
                         "Franklin County, Virginia. Franklin is spelled F R A N K L I N.",
@@ -1149,7 +1144,7 @@ def _locality_arguments(decision, location, caller_quote):
                 spoken("What city or county did the incident happen in?"),
                 model_call(
                     "record_service_area",
-                    _locality_arguments(
+                    locality_arguments(
                         "location", "South Boston, Virginia", "South Boston, Virginia."
                     ),
                     "incident",
@@ -1157,7 +1152,7 @@ def _locality_arguments(decision, location, caller_quote):
                 spoken("Which county did it happen in?"),
                 model_call(
                     "record_service_area",
-                    _locality_arguments(
+                    locality_arguments(
                         "unknown", "", "I don't know which county it happened in."
                     ),
                     "unknown",
@@ -1206,7 +1201,7 @@ async def test_unresolved_checkpoint_scores_final_wording(
         spoken("What city or county did the incident happen in?"),
         model_call(
             "record_service_area",
-            _locality_arguments(
+            locality_arguments(
                 "location", "South Boston, Virginia", "South Boston, Virginia."
             ),
             "town",
@@ -1214,7 +1209,7 @@ async def test_unresolved_checkpoint_scores_final_wording(
         spoken("Which county did it happen in?"),
         model_call(
             "record_service_area",
-            _locality_arguments(
+            locality_arguments(
                 "unknown", "", "I don't know which county it happened in."
             ),
             "unknown",
@@ -1238,7 +1233,7 @@ async def test_residence_only_checkpoint_rejects_coverage_tool_call(monkeypatch)
         spoken("What city or county did the incident happen in?"),
         model_call(
             "record_service_area",
-            _locality_arguments(
+            locality_arguments(
                 "location", "North Carolina", "I live in Durham, North Carolina."
             ),
             "residence",

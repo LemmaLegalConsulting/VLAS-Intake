@@ -24,15 +24,6 @@ from intake_bot.models.validator import normalize_address_components
 from intake_bot.readback_turn import CallerReply, quote_in_reply
 from intake_bot.services.reference_data import ReferenceDataLoader
 
-_DIGITS = {
-    word: str(value)
-    for words in (
-        "zero one two three four five six seven eight nine",
-        "cero uno dos tres cuatro cinco seis siete ocho nueve",
-    )
-    for value, word in enumerate(words.split())
-}
-
 _ENGLISH_MONTHS = (
     "January",
     "February",
@@ -83,8 +74,6 @@ _ES_PARTY_PHONE_DISPLAY = {
     "fax": "fax",
 }
 
-READBACK_DIGIT_TOKEN = rf"\b(?:[0-9]+|{'|'.join(_DIGITS)})\b"
-
 
 def _normalized_words(text: str) -> str:
     ascii_text = (
@@ -97,21 +86,6 @@ def _normalized_words(text: str) -> str:
 
 def _address_words(text: str) -> str:
     return _normalized_words(text.replace("#", " unit "))
-
-
-def _digit_tokens(text: str) -> list[str]:
-    text = re.sub(
-        r"\b(?:last (?:four|4)|[úu]ltimos (?:cuatro|4))\b", "", text.casefold()
-    )
-    return [
-        _DIGITS.get(t, t)
-        for t in re.findall(r"\w+", text)
-        if t in _DIGITS or t.isdigit()
-    ]
-
-
-def readback_digits(text: str) -> str:
-    return "".join(_digit_tokens(text))
 
 
 def _normalize_us_phone_digits(digits: str) -> str:
@@ -453,19 +427,21 @@ def _pending_address_confirmed(
 
 def _pending_adverse_parties_confirmed(
     reply: CallerReply | None,
-    parties: Sequence[Mapping[str, Any]],
     state: Mapping[str, Any],
     quote: object,
 ) -> bool:
+    from intake_bot.all_llm_flow import draft_parties, pending_party_summary
+
+    parties = draft_parties(state)
     if not parties:
-        return True
-    draft = state.get("_llm_parties")
-    if not isinstance(draft, Mapping):
-        return False
-    pending = draft.get("pending_summary")
+        # The app speaks no readback for an empty list, so the model asks for the
+        # "no other parties" confirmation in its own words and only the caller
+        # quote can be checked. Requiring a pending summary here would never pass.
+        return bool(reply and quote_in_reply(quote, reply.text))
+    pending = pending_party_summary(state)
     if not isinstance(pending, Mapping):
         return False
-    if pending.get("parties") != list(parties):
+    if pending.get("parties") != parties:
         return False
     prompt = str(pending.get("prompt") or "")
     return bool(reply and reply.confirms(prompt, quote))
@@ -967,9 +943,8 @@ def transition_readback_error(
         return _repeat_readback_error("propose_address")
 
     if name == "finish_adverse_parties" and arguments.get("confirmed") is True:
-        parties = state.get("_llm_parties", {}).get("parties", [])
         if _pending_adverse_parties_confirmed(
-            reply, parties, state, arguments.get("caller_quote")
+            reply, state, arguments.get("caller_quote")
         ):
             return None
         return _repeat_readback_error("propose_adverse_parties")

@@ -7,6 +7,7 @@ remain the persistence interface.
 
 import copy
 import json
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
@@ -1063,6 +1064,22 @@ async def _confirm_income(args: dict[str, Any], flow: FlowManager):
     if next_node is not None:
         flow.state.pop("_llm_income", None)
     return result, next_node
+
+
+def draft_parties(state: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The adverse parties recorded in the ``_llm_parties`` draft."""
+    draft = state.get("_llm_parties")
+    parties = draft.get("parties") if isinstance(draft, Mapping) else None
+    if not isinstance(parties, Sequence) or isinstance(parties, str):
+        return []
+    return [dict(party) for party in parties if isinstance(party, Mapping)]
+
+
+def pending_party_summary(state: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """The app-issued party list readback awaiting caller confirmation, if any."""
+    draft = state.get("_llm_parties")
+    pending = draft.get("pending_summary") if isinstance(draft, Mapping) else None
+    return pending if isinstance(pending, Mapping) else None
 
 
 def _party_step(state: dict[str, Any]):

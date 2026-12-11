@@ -310,6 +310,45 @@ def test_transition_readback_error_checks_each_value_and_quote(
         )
 
 
+@pytest.mark.parametrize(
+    ("quote", "expected_error"),
+    [
+        ("nobody else", None),
+        ("That is everyone.", "Nothing saved."),
+    ],
+)
+def test_empty_adverse_parties_confirmation_requires_a_quoted_caller_reply(
+    quote, expected_error
+):
+    # An empty list has no app readback, so the caller quote is the only evidence.
+    state = {"_llm_parties": {"parties": [], "phase": "more"}}
+    reply = CallerReply(None, object(), "No, nobody else, just me.")
+    error = transition_readback_error(
+        "finish_adverse_parties",
+        {"confirmed": True, "caller_quote": quote},
+        [],
+        state,
+        reply,
+    )
+    if expected_error is None:
+        assert error is None
+    else:
+        assert error is not None and error.startswith(expected_error)
+
+
+def test_empty_adverse_parties_confirmation_rejects_a_missing_caller_reply():
+    state = {"_llm_parties": {"parties": [], "phase": "more"}}
+    assert (
+        transition_readback_error(
+            "finish_adverse_parties",
+            {"confirmed": True, "caller_quote": "nobody else"},
+            [],
+            state,
+        )
+        is not None
+    )
+
+
 @pytest.mark.asyncio
 async def test_save_state_to_json_strips_pending_proposal_keys(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
@@ -563,14 +602,14 @@ async def test_late_skip_cannot_use_a_new_turns_refusal(
 # ---------------------------------------------------------------------------
 
 
-def _locality_arguments(decision, location, caller_quote):
+def locality_arguments(decision, location, caller_quote):
     return {"decision": decision, "location": location, "caller_quote": caller_quote}
 
 
 def test_verbatim_answer_does_not_ground_a_different_incident_location():
     answer = "It happened in Danville City."
     assert not service_area_decision_is_grounded(
-        _locality_arguments("location", "Amelia County", answer),
+        locality_arguments("location", "Amelia County", answer),
         {},
         CallerReply(None, object(), answer),
     )
@@ -597,7 +636,7 @@ def test_final_incident_location_requires_standalone_evidence(
     ]
     assert (
         final_service_area_is_grounded(
-            _locality_arguments("location", "Prince Edward County", answer),
+            locality_arguments("location", "Prince Edward County", answer),
             answer,
             messages,
             {},
@@ -646,13 +685,13 @@ async def test_final_locality_selection_uses_the_pending_choices(
         spoken("What city or county did the incident happen in?"),
         model_call(
             "record_service_area",
-            _locality_arguments("location", "Franklin, Virginia", initial_answer),
+            locality_arguments("location", "Franklin, Virginia", initial_answer),
             "initial",
         ),
         model_call(
             "record_service_area",
             {
-                **_locality_arguments(decision, proposed, answer),
+                **locality_arguments(decision, proposed, answer),
                 **({"selected_place_quote": span} if span else {}),
             },
             "final",
@@ -709,7 +748,7 @@ async def test_final_locality_selection_uses_the_pending_choices(
 async def test_incident_statement_at_hangup(
     question, answer, place, stop, statement, saved
 ):
-    args = _locality_arguments("location", place, answer)
+    args = locality_arguments("location", place, answer)
     if statement:
         args["explicit_incident_quote"] = answer
     llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
@@ -739,16 +778,16 @@ async def test_locality_recovery_does_not_replay_rejected_candidate():
         spoken(question),
         model_call(
             "record_service_area",
-            _locality_arguments("location", "North Carolina", first),
+            locality_arguments("location", "North Carolina", first),
             "location",
         ),
         model_call(
-            "record_service_area", _locality_arguments("reject", "", "No."), "reject"
+            "record_service_area", locality_arguments("reject", "", "No."), "reject"
         ),
         spoken(question),
         model_call(
             "record_service_area",
-            _locality_arguments("confirm", "North Carolina", "Yes."),
+            locality_arguments("confirm", "North Carolina", "Yes."),
             "late",
         ),
     ) as (api, _):
@@ -770,12 +809,12 @@ async def test_locality_recovery_does_not_replay_rejected_candidate():
     ("rejected_call", "rejected_answer", "wait_first"),
     [
         (
-            _locality_arguments("confirm", "North Carolina", "Sí."),
+            locality_arguments("confirm", "North Carolina", "Sí."),
             "Sí, pero allí vivo.",
             False,
         ),
-        (_locality_arguments("confirm", "South Carolina", "Sí."), "Sí.", False),
-        (_locality_arguments("confirm", "North Carolina", "Sí."), "Sí.", True),
+        (locality_arguments("confirm", "South Carolina", "Sí."), "Sí.", False),
+        (locality_arguments("confirm", "North Carolina", "Sí."), "Sí.", True),
     ],
     ids=["partial-quote", "wrong-candidate", "consumed-caller-turn"],
 )
@@ -791,7 +830,7 @@ async def test_locality_reasks_then_saves_only_a_fresh_grounded_confirmation(
         spoken("¿En qué ciudad o condado ocurrió el problema?"),
         model_call(
             "record_service_area",
-            _locality_arguments("location", "Carolina del Norte", first),
+            locality_arguments("location", "Carolina del Norte", first),
             "location",
         ),
     ]
@@ -802,7 +841,7 @@ async def test_locality_reasks_then_saves_only_a_fresh_grounded_confirmation(
             model_call("record_service_area", rejected_call, "rejected"),
             model_call(
                 "record_service_area",
-                _locality_arguments("confirm", "North Carolina", accepted),
+                locality_arguments("confirm", "North Carolina", accepted),
                 "accepted",
             ),
             spoken("¿Prefiere recursos por teléfono o por texto?"),
