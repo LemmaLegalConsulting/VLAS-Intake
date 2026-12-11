@@ -56,8 +56,7 @@ from intake_bot.nodes.readback import TURN_EVIDENCE_TOOLS
 from intake_bot.readback_turn import (
     ReadbackSpeakFrame,
     ReadbackTurns,
-    caller_inference_reply,
-    inference_reply,
+    protected_caller_reply,
 )
 from intake_bot.telemetry import TelemetryRecorder
 
@@ -138,14 +137,10 @@ class ScriptedLLMService(LLMService):
             await super().process_frame(frame, direction)
             await self.push_frame(frame, direction)
             return
-        token = caller_inference_reply.set(inference_reply(frame))
-        try:
-            self.caller_stop.protect(frame)
+        with protected_caller_reply(frame, self.caller_stop):
             await super().process_frame(frame, direction)
             if not frame.speculation:
                 await self.caller_stop.process(frame.context, self._respond)
-        finally:
-            caller_inference_reply.reset(token)
 
     async def _respond(self, context: LLMContext) -> None:
         tools = getattr(context.tools, "standard_tools", ())

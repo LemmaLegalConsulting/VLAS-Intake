@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from fractions import Fraction
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from pipecat.flows import ActionConfig
 from pipecat.frames.frames import (
@@ -23,6 +25,9 @@ from pipecat.frames.frames import (
 from pipecat.processors.aggregators.llm_response_universal import LLMUserAggregator
 from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.services.llm_service import FunctionCallFromLLM
+
+if TYPE_CHECKING:
+    from intake_bot.caller_stop import CallerStopTurn
 
 
 @dataclass
@@ -85,6 +90,19 @@ caller_inference_reply: ContextVar[CallerReply | None] = ContextVar(
 
 def inference_reply(frame: LLMContextFrame) -> CallerReply | None:
     return getattr(frame, "_intake_caller_reply", None)
+
+
+@contextmanager
+def protected_caller_reply(
+    frame: LLMContextFrame, caller_stop: CallerStopTurn
+) -> Iterator[None]:
+    """Expose this frame's caller reply to tool handlers and hold the stop decision."""
+    token = caller_inference_reply.set(inference_reply(frame))
+    try:
+        caller_stop.protect(frame)
+        yield
+    finally:
+        caller_inference_reply.reset(token)
 
 
 class ReadbackTurns:

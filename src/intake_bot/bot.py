@@ -126,7 +126,7 @@ from intake_bot.readback_turn import (
     READBACK_ACTION,
     ReadbackTurns,
     caller_inference_reply,
-    inference_reply,
+    protected_caller_reply,
     readback_action,
 )
 from intake_bot.services.flux_stt import FLUX_MULTILINGUAL_MODEL, IntakeFluxSTTService
@@ -160,6 +160,12 @@ from intake_bot.utils.node_prompts import NodePrompts
 
 DEFAULT_BEDROCK_MODEL = "google.gemma-4-26b-a4b"
 DEFAULT_BEDROCK_SERVICE_TIER = "default"
+
+# Evidence tools that record a single field and are only accepted while that
+# field's node is current, so a stale or guessed call is ignored.
+_NODE_BOUND_EVIDENCE_TOOLS = frozenset(
+    {"record_date_of_birth", "record_ssn_last_4", "record_service_area"}
+)
 
 TransportSetup = Callable[
     [BaseTransport, PipelineWorker, FlowManager, str], Awaitable[None]
@@ -414,9 +420,7 @@ class StateContextFlowManager(FlowManager):
                 )
                 return
             if (name in TURN_EVIDENCE_TOOLS and self._pending_transition) or (
-                name
-                in {"record_date_of_birth", "record_ssn_last_4", "record_service_area"}
-                and self.current_node != name
+                name in _NODE_BOUND_EVIDENCE_TOOLS and self.current_node != name
             ):
                 await grouped_result(
                     {"status": "ignored"},
@@ -1299,12 +1303,8 @@ class AllLLMService(OpenAILLMService):
         if not isinstance(frame, LLMContextFrame):
             await super().process_frame(frame, direction)
             return
-        token = caller_inference_reply.set(inference_reply(frame))
-        try:
-            self.caller_stop.protect(frame)
+        with protected_caller_reply(frame, self.caller_stop):
             await super().process_frame(frame, direction)
-        finally:
-            caller_inference_reply.reset(token)
 
     async def _process_context(self, context: LLMContext) -> None:
         if self._speculation_gate.is_speculating:
