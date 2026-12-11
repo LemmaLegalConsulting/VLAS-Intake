@@ -646,6 +646,10 @@ raymond:
       listing:
         - "Savings account": 4200
         - "truck": 12000
+      # The scripted caller says "an extra truck", which the intake records as a
+      # separate asset label; alias it to the listing label for this scenario only.
+      label_aliases:
+        "extra truck": "truck"
       total_value: 16200
       receives_benefits: false
     citizenship:

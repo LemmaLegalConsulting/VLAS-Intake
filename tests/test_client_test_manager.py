@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 import pytest
+import yaml
 
 
 def _load_test_manager_module():
@@ -160,13 +161,13 @@ async def test_test_runner_validates_in_memory_state(tmp_path):
     assert mismatches == []
 
 
-def test_state_validator_ignores_assets_benefits_answer_and_matches_extra_truck():
+def test_state_validator_ignores_assets_benefits_answer():
     validator = _load_test_manager_module().StateValidator()
     passed, mismatches = validator.compare_states(
         actual_state={
             "assets_benefits_answer": False,
             "assets": {
-                "listing": [{"savings account": 4200}, {"extra truck": 12000}],
+                "listing": [{"savings account": 4200}, {"truck": 12000}],
                 "total_value": 16200,
                 "receives_benefits": False,
                 "is_eligible": False,
@@ -183,3 +184,72 @@ def test_state_validator_ignores_assets_benefits_answer_and_matches_extra_truck(
     )
     assert passed is True
     assert mismatches == []
+
+
+def test_shared_asset_aliases_hold_only_language_normalization():
+    module = _load_test_manager_module()
+
+    assert "extra truck" not in module._ASSET_NAME_ALIASES
+    assert module._normalize_asset_label("Extra Truck") == "extra truck"
+    assert module._normalize_asset_label("cuenta de ahorros") == "savings account"
+    assert module._normalize_asset_label("joyas") == "jewelry"
+
+
+def test_scenario_asset_label_alias_applies_only_within_its_scenario():
+    validator = _load_test_manager_module().StateValidator()
+    actual_state = {
+        "assets": {
+            "listing": [{"savings account": 4200}, {"extra truck": 12000}],
+            "total_value": 16200,
+            "receives_benefits": False,
+            "is_eligible": False,
+        },
+    }
+
+    passed, mismatches = validator.compare_states(
+        actual_state,
+        {
+            "assets": {
+                "listing": [{"Savings account": 4200}, {"truck": 12000}],
+                "label_aliases": {"extra truck": "truck"},
+                "total_value": 16200,
+                "receives_benefits": False,
+                "is_eligible": False,
+            },
+        },
+    )
+
+    assert passed is True
+    assert mismatches == []
+
+    passed, mismatches = validator.compare_states(
+        actual_state,
+        {
+            "assets": {
+                "listing": [{"Savings account": 4200}, {"truck": 12000}],
+                "total_value": 16200,
+                "receives_benefits": False,
+                "is_eligible": False,
+            },
+        },
+    )
+
+    assert passed is False
+    assert mismatches[0]["path"] == "assets.listing"
+    assert mismatches[0]["issue"] == "list_item_missing"
+
+
+def test_raymond_scenario_declares_its_extra_truck_alias():
+    module = _load_test_manager_module()
+    scripts_path = (
+        Path(__file__).resolve().parents[1] / "client" / "python" / "scripts.yml"
+    )
+    scripts = yaml.safe_load(scripts_path.read_text(encoding="utf-8"))
+
+    expected_state = scripts["raymond"]["expected_state"]
+
+    assert expected_state["assets"]["label_aliases"] == {"extra truck": "truck"}
+    assert module._scenario_asset_label_aliases(expected_state) == {
+        "extra truck": "truck"
+    }
+    assert module._scenario_asset_label_aliases({"assets": {"listing": []}}) == {}

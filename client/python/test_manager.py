@@ -126,20 +126,42 @@ def _is_no_household_income_entry(value: Any) -> bool:
     return isinstance(value, dict) and set(value.keys()) == {"No Household Income"}
 
 
+# Language-level asset label equivalences shared by every scenario.
 _ASSET_NAME_ALIASES: dict[str, str] = {
     "joyas": "jewelry",
     "jewelry": "jewelry",
     "savings account": "savings account",
     "cuenta de ahorros": "savings account",
-    "extra truck": "truck",
 }
 
+# Scenario-scoped asset label aliases live in expected_state under this key.
+ASSET_LABEL_ALIASES_KEY = "label_aliases"
+ASSET_LABEL_ALIASES_PATH = f"assets.{ASSET_LABEL_ALIASES_KEY}"
 
-def _normalize_asset_label(label: str) -> str:
-    return _ASSET_NAME_ALIASES.get(label.strip().lower(), label.strip().lower())
+
+def _scenario_asset_label_aliases(expected_state: dict[str, Any]) -> dict[str, str]:
+    """Read the scenario-scoped asset label aliases from expected_state.assets."""
+    assets = expected_state.get("assets")
+    if not isinstance(assets, dict):
+        return {}
+    aliases = assets.get(ASSET_LABEL_ALIASES_KEY)
+    if not isinstance(aliases, dict):
+        return {}
+    return {
+        str(label).strip().lower(): str(target) for label, target in aliases.items()
+    }
 
 
-def _is_asset_entry_equivalent(actual: Any, expected: Any) -> bool:
+def _normalize_asset_label(label: str, aliases: dict[str, str] | None = None) -> str:
+    normalized = label.strip().lower()
+    if aliases:
+        normalized = aliases.get(normalized, normalized).strip().lower()
+    return _ASSET_NAME_ALIASES.get(normalized, normalized)
+
+
+def _is_asset_entry_equivalent(
+    actual: Any, expected: Any, aliases: dict[str, str] | None = None
+) -> bool:
     if not isinstance(actual, dict) or not isinstance(expected, dict):
         return False
     if len(actual) != 1 or len(expected) != 1:
@@ -148,7 +170,8 @@ def _is_asset_entry_equivalent(actual: Any, expected: Any) -> bool:
     actual_label, actual_amount = next(iter(actual.items()))
     expected_label, expected_amount = next(iter(expected.items()))
     return (
-        _normalize_asset_label(actual_label) == _normalize_asset_label(expected_label)
+        _normalize_asset_label(actual_label, aliases)
+        == _normalize_asset_label(expected_label, aliases)
         and actual_amount == expected_amount
     )
 
@@ -190,6 +213,7 @@ class StateValidator:
 
     def __init__(self):
         self.mismatches: list[dict[str, Any]] = []
+        self._asset_label_aliases: dict[str, str] = {}
 
     def _fuzzy_match_key(
         self, key: str, candidates: list[str], threshold: int = 80
@@ -236,6 +260,7 @@ class StateValidator:
             Tuple of (all_match: bool, mismatches: List[Dict])
         """
         self.mismatches = []
+        self._asset_label_aliases = _scenario_asset_label_aliases(expected_state)
         self._compare_dict(actual_state, expected_state)
         return len(self.mismatches) == 0, self.mismatches
 
@@ -249,6 +274,9 @@ class StateValidator:
         # Check for missing keys in actual
         for key, expected_value in expected.items():
             new_path = f"""{path}.{key}""" if path else key
+            if new_path == ASSET_LABEL_ALIASES_PATH:
+                # Scenario comparison metadata, not part of the intake contract.
+                continue
             # Try exact match first, then case-insensitive match
             matching_key = None
             if key in actual:
@@ -471,7 +499,9 @@ class StateValidator:
                     (
                         index
                         for index, actual_item in enumerate(unmatched_actual)
-                        if _is_asset_entry_equivalent(actual_item, expected_item)
+                        if _is_asset_entry_equivalent(
+                            actual_item, expected_item, self._asset_label_aliases
+                        )
                     ),
                     None,
                 )
