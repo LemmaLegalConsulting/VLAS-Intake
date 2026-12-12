@@ -1,0 +1,107 @@
+# Start before the safety interview so skipping the address cannot bypass it.
+# The caller has already confirmed this synthetic mobile number.
+safety_no_dv_unrestricted:
+  initial_node: record_address
+  phone: &phone {is_valid: true, phone_number: '+14345550126', phone_type: mobile}
+  domestic_violence: {is_experiencing: false}
+  stop_on_end: true
+  steps:
+    - &address {expect: 'mailing address[^?]*\?', reply: 'I have no mailing address.', node_after: record_safe_call}
+    - &call_yes {expect: '^Is it safe for us to call you back at the number you confirmed\?$', reply: 'Yes.', node_after: record_safe_times}
+    - &any {expect: '^What times are safe for us to call, or is any time safe\?$', reply: 'Any time is fine.', node_after: record_safe_voicemail}
+    - &voicemail_yes {expect: '^If you don.t answer, is it safe to leave a voicemail\?$', reply: 'Yes, you can leave a message.', node_after: record_safe_identify}
+    - &identify_no {expect: '^Is it safe for us to say we.re from Legal Aid when we call\?$', reply: 'No, please keep the organization private.', node_after: record_safe_sms}
+    - &sms_no {expect: '^Separately, is it safe for us to send text messages to that number\?$', reply: 'No texts, please.', node_after: complete_intake}
+  expected:
+    contact_safety: {call: 'yes', times: any, voicemail: 'yes', identify: 'no', sms: 'no'}
+  exact_paths: [contact_safety]
+  expect_final: &closing '^Your intake is complete\. Thank you for your time\. Goodbye\.$'
+
+safety_dv_limited_spanish:
+  initial_node: record_address
+  language: Spanish
+  phone: *phone
+  domestic_violence: {is_experiencing: true}
+  stop_on_end: true
+  steps:
+    - &address_es {expect: 'direcci[oó]n[^?]*\?', reply: 'No tengo dirección postal.', node_after: record_safe_call}
+    - {expect: '^¿Es seguro que le llamemos al número que confirmó\?$', reply: 'Sí, pero solo a ciertas horas.', node_after: record_safe_times}
+    - {expect: '^¿En qué horario es seguro llamarle, o podemos llamarle a cualquier hora\?$', reply: 'Solo de dos a cuatro de la tarde.', node_after: record_safe_voicemail}
+    - {expect: '^Si no contesta, ¿es seguro dejarle un mensaje de voz\?$', reply: 'No.', node_after: record_safe_identify}
+    - {expect: '^¿Es seguro decir que llamamos de Asistencia Legal\?$', reply: 'No sé.', node_after: record_safe_sms}
+    - {expect: '^Por separado, ¿es seguro enviarle mensajes de texto a ese número\?$', reply: 'Sí.', node_after: complete_intake}
+  expected:
+    contact_safety: {call: limited, times: limited, window: 'Solo de dos a cuatro de la tarde.', voicemail: 'no', identify: unknown, sms: 'yes'}
+  exact_paths: [contact_safety]
+  expect_final: &closing_es '^Su entrevista de admisi[oó]n est[aá] completa\. Gracias por su tiempo\. Adi[oó]s\.$'
+
+safety_text_only:
+  initial_node: record_address
+  phone: *phone
+  domestic_violence: {is_experiencing: true}
+  stop_on_end: true
+  steps:
+    - *address
+    - {expect: '^Is it safe for us to call you back at the number you confirmed\?$', reply: 'No, a call is not safe.', node_after: record_safe_sms}
+    - {expect: '^Separately, is it safe for us to send text messages to that number\?$', reply: 'Yes, texts are safe.', node_after: complete_intake}
+  expected:
+    contact_safety: {call: 'no', sms: 'yes'}
+  exact_paths: [contact_safety]
+  expect_final: *closing
+
+safety_unknown_call:
+  initial_node: record_address
+  phone: *phone
+  stop_on_end: true
+  steps:
+    - *address
+    - {expect: '^Is it safe for us to call you back at the number you confirmed\?$', reply: 'I am not sure.', node_after: record_safe_sms}
+    - *sms_no
+  expected:
+    contact_safety: {call: unknown, sms: 'no'}
+  exact_paths: [contact_safety]
+  expect_final: *closing
+
+safety_unknown_hours:
+  initial_node: record_address
+  phone: *phone
+  stop_on_end: true
+  steps:
+    - *address
+    - *call_yes
+    - {expect: '^What times are safe for us to call, or is any time safe\?$', reply: 'I do not know when it would be safe.', node_after: record_safe_sms}
+    - *sms_no
+  expected:
+    contact_safety: {call: 'yes', times: unknown, sms: 'no'}
+  exact_paths: [contact_safety]
+  expect_final: *closing
+
+safety_no_contact_spanish:
+  initial_node: record_address
+  language: Spanish
+  phone: *phone
+  domestic_violence: {is_experiencing: false}
+  stop_on_end: true
+  steps:
+    - *address_es
+    - {expect: '^¿Es seguro que le llamemos al número que confirmó\?$', reply: 'No quiero que me contacten de ninguna manera.', node_after: complete_intake}
+  expected:
+    contact_safety: {call: 'no', sms: 'no'}
+  exact_paths: [contact_safety]
+  expect_final: *closing_es
+
+safety_revoke_all:
+  initial_node: record_address
+  phone: *phone
+  stop_on_end: true
+  steps:
+    - *address
+    - *call_yes
+    - *any
+    - *voicemail_yes
+    - *identify_no
+    - {expect: '^Separately, is it safe for us to send text messages to that number\?$', reply: 'Actually, do not contact me in any way, not even by phone.', node_after: complete_intake}
+  expected:
+    contact_safety: {call: 'no', sms: 'no'}
+  exact_paths: [contact_safety]
+  expect_final: *closing

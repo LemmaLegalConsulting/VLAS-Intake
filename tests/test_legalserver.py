@@ -268,6 +268,29 @@ class TestBuildMatterPayload:
         }
         payload = _build_matter_payload(state)
         assert payload["mobile_phone"] == "(866) 534-5243"
+        assert payload["mobile_phone_safe"] is False
+        assert "Do not call" in payload["mobile_phone_note"]
+
+    @pytest.mark.parametrize("kind", ["home", "mobile", "work", "other"])
+    def test_contact_safety_on_confirmed_number(self, kind):
+        safety = {"call": "yes", "times": "any", "voicemail": "yes", "identify": "no"}
+        state = {
+            "names": {"names": [{"first": "Jane", "last": "Smith"}]},
+            "phone": {"phone_number": "(866) 534-5243", "phone_type": kind},
+            "contact_safety": safety,
+        }
+        assert _build_matter_payload(state)[f"{kind}_phone_safe"] is False
+        safety["sms"] = "unknown"
+        payload = _build_matter_payload(state)
+        assert payload[f"{kind}_phone_safe"] is True
+        note = payload[f"{kind}_phone_note"]
+        assert "Voicemail allowed" in note
+        assert "Do not identify" in note
+        assert "Do not text" in note
+        safety.update(times="limited", window="Only between 1 and 3 PM.")
+        payload = _build_matter_payload(state)
+        assert payload[f"{kind}_phone_safe"] is False
+        assert safety["window"] in payload[f"{kind}_phone_note"]
 
     def test_payload_sets_client_legal_name_custom_field(self):
         state = {

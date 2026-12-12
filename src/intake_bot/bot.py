@@ -96,6 +96,7 @@ from intake_bot.caller_stop import (
     TransitionStopInterruptionFrame,
     final_answer_call,
 )
+from intake_bot.contact_safety import CONTACT_TOOLS, whole_contact_reply
 from intake_bot.models.legalserver import LegalServerOverall
 from intake_bot.nodes import case_type
 from intake_bot.nodes.nodes import (
@@ -163,8 +164,9 @@ DEFAULT_BEDROCK_SERVICE_TIER = "default"
 
 # Evidence tools that record a single field and are only accepted while that
 # field's node is current, so a stale or guessed call is ignored.
-_NODE_BOUND_EVIDENCE_TOOLS = frozenset(
-    {"record_date_of_birth", "record_ssn_last_4", "record_service_area"}
+_NODE_BOUND_EVIDENCE_TOOLS = (
+    frozenset({"record_date_of_birth", "record_ssn_last_4", "record_service_area"})
+    | CONTACT_TOOLS
 )
 
 TransportSetup = Callable[
@@ -434,6 +436,15 @@ class StateContextFlowManager(FlowManager):
                 if name in TURN_EVIDENCE_TOOLS
                 else None
             )
+            if name in CONTACT_TOOLS and not whole_contact_reply(
+                reply, params.arguments.get("caller_quote")
+            ):
+                await self._resume_scripted_intake_prompt()
+                await grouped_result(
+                    {"status": "ignored"},
+                    properties=FunctionCallResultProperties(run_llm=False),
+                )
+                return
             if name == "record_service_area" and not service_area_decision_is_grounded(
                 params.arguments, self.state, reply
             ):
@@ -455,7 +466,7 @@ class StateContextFlowManager(FlowManager):
             if name in READBACK_INVALIDATING_TOOLS:
                 self.readback_turns.reset()
             arguments = params.arguments
-            if name in TURN_EVIDENCE_TOOLS:
+            if name in TURN_EVIDENCE_TOOLS and name not in CONTACT_TOOLS:
                 arguments = {
                     key: value
                     for key, value in arguments.items()
@@ -1566,6 +1577,7 @@ async def run_bot(
     user_idle_timeout_secs: float | None = None,
     strict_user_muting: bool = False,
     cancel_on_disconnect: bool = False,
+    deepgram_mip_opt_in: bool = False,
 ):
     """
     Main function to set up and run the VLAS intake bot.
@@ -1589,6 +1601,7 @@ async def run_bot(
         flux_model = get_ev("DEEPGRAM_STT_MODEL", FLUX_MULTILINGUAL_MODEL)
         stt = IntakeFluxSTTService(
             api_key=deepgram_api_key,
+            mip_opt_out=not deepgram_mip_opt_in,
             ttfs_p99_latency=float(get_ev("DEEPGRAM_STT_TTFS_P99_LATENCY", "0.35")),
             settings=IntakeFluxSTTService.Settings(
                 model=flux_model,
@@ -1607,6 +1620,7 @@ async def run_bot(
         tts_voice = get_deepgram_tts_voice()
         tts = IntakeFluxTTSService(
             api_key=deepgram_api_key,
+            mip_opt_out=not deepgram_mip_opt_in,
             settings=IntakeFluxTTSService.Settings(voice=tts_voice),
         )
 

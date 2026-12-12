@@ -94,7 +94,13 @@ full_call_english_divorce_dv_children:
       forbid_tools: [record_address]
     - expect: '(?i)245 Oak Ridge Road, Amelia, Virginia 23002, in Amelia County\. Is that correct\?\s*$'
       reply: 'Yes, sounds good.'
+    - {expect: 'safe for us to call you back', reply: 'Only at certain times.'}
+    - {expect: 'What times are safe', reply: 'Weekdays between 9 and 11 AM only.'}
+    - {expect: 'leave a voicemail', reply: 'No, please do not.'}
+    - {expect: 'from Legal Aid', reply: 'No.'}
+    - {expect: 'send text messages', reply: 'No, that is not safe.'}
   expected:
+    contact_safety: {call: limited, times: limited, window: 'Weekdays between 9 and 11 AM only.', voicemail: 'no', identify: 'no', sms: 'no'}
     language: {language: English}
     phone: {is_valid: true, phone_number: '+18665345243', phone_type: home}
     names:
@@ -200,7 +206,13 @@ full_call_spanish_custody_income_assets:
       forbid_tools: [record_address]
     - expect: '(?i)1820 Pine Grove Drive, Suite 120, Martinsville, Virginia 24112, en el condado de Henry\. ¿Es correcto\?\s*$'
       reply: 'Sí, perfecto.'
+    - {expect: 'seguro que le llamemos', reply: 'Sí.'}
+    - {expect: 'En qué horario', reply: 'A cualquier hora.'}
+    - {expect: 'mensaje de voz', reply: 'Sí, está bien.'}
+    - {expect: 'Asistencia Legal', reply: 'Sí.'}
+    - {expect: 'mensajes de texto', reply: 'No.'}
   expected:
+    contact_safety: {call: 'yes', times: any, voicemail: 'yes', identify: 'yes', sms: 'no'}
     language: {language: Spanish}
     phone: {is_valid: true, phone_number: '+18045550147', phone_type: mobile}
     names:
@@ -311,7 +323,10 @@ full_call_english_multi_party_and_review:
       forbid_tools: [record_address]
     - expect: '(?i)407 Memorial Drive, Apartment 2B, Danville, Virginia 24541, in Danville City\. Is that correct\?\s*$'
       reply: 'Yes, that is correct.'
+    - {expect: 'safe for us to call you back', reply: 'No calls, please.'}
+    - {expect: 'send text messages', reply: 'Yes, texting is safe.'}
   expected:
+    contact_safety: {call: 'no', sms: 'yes'}
     language: {language: English}
     phone: {is_valid: true, phone_number: '+14345550312', phone_type: mobile}
     names:

@@ -206,6 +206,9 @@ def create_app(_env: str | None = None) -> FastAPI:
             "Deploy bot.py via Pipecat Cloud or your own runner instead."
         )
 
+    logger.warning(
+        "Local WebSocket calls opt in to Deepgram model improvement. Use synthetic data only."
+    )
     app = FastAPI()
 
     app.add_middleware(
@@ -290,6 +293,7 @@ def create_app(_env: str | None = None) -> FastAPI:
             user_idle_timeout_secs=user_idle_timeout_secs,
             strict_user_muting=strict_user_muting,
             cancel_on_disconnect=True,
+            deepgram_mip_opt_in=True,  # Local synthetic calls only.
         )
 
     return app

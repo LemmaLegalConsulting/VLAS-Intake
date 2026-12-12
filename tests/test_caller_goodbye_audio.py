@@ -7,6 +7,7 @@ from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     InputAudioRawFrame,
     InterruptionFrame,
+    LLMContextAssistantTurnFrame,
     ProposedUserStartedSpeakingFrame,
     TranscriptionFrame,
     TTSAudioRawFrame,
@@ -627,6 +628,12 @@ async def test_complete_intake_plays_farewell_and_ends_pipeline_without_reply():
                     name="skip_mailing_address", arguments={"reason": "declined"}
                 )
             ),
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall(
+                    "record_safe_call",
+                    {"answer": "no_contact", "caller_quote": "No contact please."},
+                )
+            ),
         ]
     )
     context = build_context_aggregator(
@@ -646,6 +653,17 @@ async def test_complete_intake_plays_farewell_and_ends_pipeline_without_reply():
     @worker.event_handler("on_pipeline_finished")
     async def on_finished(_worker, _frame):
         finished.set()
+
+    flow.readback_turns.bind_output(output, tts=tts)
+    safety_asked = asyncio.Event()
+
+    @context.assistant().event_handler("on_before_push_frame")
+    async def track_question(_assistant, frame):
+        if (
+            isinstance(frame, LLMContextAssistantTurnFrame)
+            and "safe for us to call" in frame.text
+        ):
+            safety_asked.set()
 
     runner = WorkerRunner(handle_sigint=False, handle_sigterm=False)
     await runner.add_workers(worker)
@@ -667,6 +685,19 @@ async def test_complete_intake_plays_farewell_and_ends_pipeline_without_reply():
                     UserStoppedSpeakingFrame(),
                 ]
             )
+            await safety_asked.wait()
+            await worker.queue_frames(
+                [
+                    UserStartedSpeakingFrame(),
+                    TranscriptionFrame(
+                        text="No contact please.",
+                        user_id="test",
+                        timestamp="",
+                        finalized=True,
+                    ),
+                    UserStoppedSpeakingFrame(),
+                ]
+            )
             await finished.wait()
             await task
     finally:
@@ -674,9 +705,9 @@ async def test_complete_intake_plays_farewell_and_ends_pipeline_without_reply():
             await runner.cancel(reason="test cleanup")
             await asyncio.gather(task, return_exceptions=True)
 
-    assert len(spoken_frames) == 1
-    assert "goodbye" in spoken_frames[0][0].lower()
-    assert spoken_frames[0][1] is False
+    assert len(spoken_frames) == 2
+    assert "goodbye" in spoken_frames[-1][0].lower()
+    assert spoken_frames[-1][1] is False
 
 
 @pytest.mark.asyncio
@@ -911,7 +942,7 @@ async def test_readback_tts_say_requires_full_output_and_assistant_turn_before_u
     delivery,
 ):
     """Real Pipecat Flux/TTS/output/aggregator path; only provider and audio I/O are faked."""
-    from pipecat.frames.frames import LLMContextAssistantTurnFrame, TTSTextFrame
+    from pipecat.frames.frames import TTSTextFrame
 
     from intake_bot.nodes.nodes import node_record_date_of_birth
     from intake_bot.readback_turn import ReadbackSpeakFrame

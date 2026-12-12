@@ -14,6 +14,7 @@ The production telephony path uses Daily PSTN dial-in. Local WebSocket testing d
 - **Main conversational LLM:** AWS Bedrock Mantle OpenAI-compatible Chat Completions (`https://bedrock-mantle.<AWS_REGION>.api.aws/openai/v1`), model `google.gemma-4-26b-a4b` (`BEDROCK_LLM_MODEL`), configurable service tier (`BEDROCK_SERVICE_TIER`, default `default`) and project (`BEDROCK_PROJECT_ID`, default `default`), authenticated via `AWS_BEARER_TOKEN_BEDROCK`.
 - **Conversation architecture:** Model-owned `AllLLMService` with compact prompts (`src/intake_bot/data/all_llm_prompts.yml`) and typed incremental tools (`all_llm_flow.py`, `all_llm_household.py`, `all_llm_household_review.py`, `all_llm_income.py`). Responses are validated before speaking so empty, truncated, or malformed tool markup never reaches TTS; structural/transient errors get one bounded retry.
 - **Case-type classifier:** App-owned `GemmaCaseClassifier` (`services/gemma_classifier.py`, `nodes/case_type.py`, `data/case_classifier_catalog_v1.json`) sharing the configured Bedrock Mantle model, endpoint, credentials, and `service_tier` over a dedicated non-streaming client and clean context. At most one targeted clarification question is asked per issue; unresolved issues, potential exclusions, and classifier outages continue intake as uncoded `requires_review` intakes (`Incomplete Intake` with an `Intake Review` note in LegalServer).
+- **Speech privacy:** Daily and Pipecat Cloud opt out of Deepgram’s Model Improvement Program for both STT and TTS. The local WebSocket server (`server.py`), Python audio client and Flux transcription probe always opt in for both services. **Use only synthetic data with these development tools.**
 - **Speech-to-text (STT):** Deepgram Flux (`DeepgramFluxSTTService`) starting on `flux-general-multi` with `[EN, ES]` hints. After language selection:
   - English switches to `flux-general-en` (controlled by `DEEPGRAM_STT_SWITCH_TO_ENGLISH_ONLY`, default `true`) or narrows hints to `[EN]` when disabled.
   - Spanish stays on `flux-general-multi` with narrowed `[ES]` hints.
@@ -86,7 +87,15 @@ flowchart TD
     ssn --> dob[Confirm Date of Birth or Skip if Declined or Unknown]
     dob --> addl_names[Ask About Additional Names]
     addl_names --> address[Confirm Mailing Address or Skip if Declined or None]
-    address --> closing[Speak Standard or Review Closing]
+    address --> safe_call{Safe to Call the Confirmed Number?}
+    safe_call -->|Yes or limited times| safe_times[Ask When Calls Are Safe]
+    safe_times -->|Any or specific times| voicemail[Ask if Voicemail Is Safe]
+    safe_times -->|None or unsure| texts
+    voicemail --> identify[Ask if Staff Can Identify as Legal Aid]
+    identify --> texts
+    safe_call -->|No or unsure| texts[Ask Separately if Texts Are Safe]
+    safe_call & safe_times & voicemail & identify -->|No contact at all| closing
+    texts --> closing[Speak Standard or Review Closing]
     closing --> end_call[End Conversation]
 
     unserved --> delivery
@@ -109,6 +118,8 @@ flowchart TD
         persist --> log_result["Log Result: Complete, Degraded, Skipped, or Failed"]
     end
 ```
+
+Contact safety is separate from eligibility and does not enqueue a callback or send a text. A request for no contact ends the safety questions immediately. LegalServer receives the selected phone’s safety flag and note. Only an unrestricted call window with explicit permission sets the flag to true. Restricted hours go in the note for staff review; incomplete safety interviews default to no contact.
 
 ## Federal Poverty Scale
 
@@ -156,10 +167,9 @@ The Federal Poverty Scale data is static and must be updated annually. `src/inta
    mise run dev:client --validate
    ```
 
-7. Deploy to Pipecat Cloud:
+7. Manage production secrets manually in the Pipecat Cloud UI, then deploy:
 
    ```bash
-   mise run set-secrets
    mise run deploy
    ```
 
@@ -215,6 +225,7 @@ uv run python scripts/summarize_all_llm_run.py logs/intake-checkpoints
 Checkpoint fixture catalogs in `client/python/`:
 
 - `intake_checkpoints.yml`
+- [`contact_safety_checkpoints.yml`](client/python/contact_safety_checkpoints.yml) — English and Spanish callback permissions with and without a domestic violence disclosure, restricted hours, uncertainty, text-only contact and revocation. Run with `--fixtures client/python/contact_safety_checkpoints.yml`. The offline suite also checks the diagram against the actual safety transitions.
 - `caller_stop_clarification_checkpoints.yml` — ambiguous stop requests with fixed yes/no replies in the sequential text runner, in English and Spanish. On a phone call, where prompt playout and speech onset cannot be verified, the bot instead asks the caller to say “Please hang up” / “Cuelgue, por favor” to end the call, or “No” to continue.
 - `off_topic_answer_checkpoints.yml` — DOB and phone-type recovery after a caller answers a different question. Check that the active step and saved state do not change, that a brief acknowledgment precedes one relevant re-ask, and that the subsequent on-topic answer saves and advances intake.
 - `income_refusal_checkpoints.yml`

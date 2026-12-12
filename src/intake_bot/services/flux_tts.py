@@ -49,8 +49,8 @@ class SelectFluxVoiceFrame(TTSUpdateSettingsFrame):
 
 
 class IntakeFluxTTSService(DeepgramFluxTTSService):
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
+    def __init__(self, *, mip_opt_out: bool = True, **kwargs):
+        super().__init__(mip_opt_out=mip_opt_out, **kwargs)
         self._default_voice: str = (
             self._settings.voice if isinstance(self._settings.voice, str) else ""
         )

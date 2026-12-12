@@ -19,6 +19,7 @@ from datetime import date
 from typing import Any
 
 from intake_bot.caller_stop import answer_before_caller_stop
+from intake_bot.contact_safety import CONTACT_TOOLS
 from intake_bot.models.intake_names import normalize_additional_names
 from intake_bot.models.validator import normalize_address_components
 from intake_bot.readback_turn import CallerReply, quote_in_reply
@@ -815,7 +816,7 @@ READBACK_COMMIT_TOOLS = frozenset(
     }
 )
 
-TURN_EVIDENCE_TOOLS = READBACK_COMMIT_TOOLS | {"record_service_area"}
+TURN_EVIDENCE_TOOLS = READBACK_COMMIT_TOOLS | {"record_service_area"} | CONTACT_TOOLS
 
 READBACK_INVALIDATING_TOOLS = frozenset(
     {

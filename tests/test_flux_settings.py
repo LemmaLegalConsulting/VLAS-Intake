@@ -1,8 +1,31 @@
 import os
+from urllib.parse import parse_qs
 
 import pytest
 
 from intake_bot.bot import _get_flux_settings
+from intake_bot.services.flux_stt import IntakeFluxSTTService
+from intake_bot.services.flux_tts import IntakeFluxTTSService
+
+
+@pytest.mark.parametrize(
+    ("service", "settings"),
+    [
+        (
+            IntakeFluxSTTService,
+            IntakeFluxSTTService.Settings(model="flux-general-multi"),
+        ),
+        (IntakeFluxSTTService, IntakeFluxSTTService.Settings(model="flux-general-en")),
+        (IntakeFluxTTSService, IntakeFluxTTSService.Settings(voice="flux-alexis-en")),
+        (IntakeFluxTTSService, IntakeFluxTTSService.Settings(voice="flux-carmen-es")),
+    ],
+)
+@pytest.mark.parametrize(
+    "options, expected", [({}, "true"), ({"mip_opt_out": False}, "false")]
+)
+def test_intake_flux_mip_query(service, settings, options, expected):
+    client = service(api_key="test", settings=settings, **options)
+    assert parse_qs(client._build_query_string())["mip_opt_out"] == [expected]
 
 
 @pytest.fixture(autouse=True)

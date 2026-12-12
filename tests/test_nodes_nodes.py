@@ -829,13 +829,11 @@ async def test_record_address_valid(flow_manager, prompt_loader):
     assert result["address"]["zip"] == "23219"
     assert result["address"]["county"] == "Richmond"
     assert flow_manager.state["address"] is not None
-    assert next_node["pre_actions"][0]["text"] == prompt_loader.get_spoken_prompt(
-        "complete_intake_thanks", "English"
-    )
-    assert next_node["post_actions"] == [{"type": "end_conversation"}]
+    assert next_node["name"] == "record_safe_call"
+    assert next_node["post_context_actions"][0][
+        "text"
+    ] == prompt_loader.get_spoken_prompt("record_safe_call", "English")
     assert next_node["respond_immediately"] is False
-    assert "intake is complete" in next_node["pre_actions"][0]["text"].lower()
-    assert next_node["pre_actions"][0]["text"].endswith("Goodbye.")
 
 
 @pytest.mark.asyncio
@@ -869,6 +867,10 @@ async def test_record_address_valid_no_street_2(
     assert result["address"]["state"] == "VA"
     assert result["address"]["zip"] == "22201"
     assert result["address"]["county"] == "Arlington"
+    assert next_node["name"] == "record_safe_call"
+    _, next_node = await next_node["functions"][0].handler(
+        {"answer": "no_contact", "caller_quote": "Don't contact me."}, flow_manager
+    )
     assert next_node["name"] == "complete_intake"
     assert next_node["pre_actions"][0]["text"] == prompt_loader.get_spoken_prompt(
         closing_prompt, "English"

@@ -23,6 +23,7 @@ from pipecat.transcriptions.language import Language
 from pydantic import ValidationError
 
 from intake_bot.caller_stop import CALLER_ENDED_NODE, CALLER_ENDED_REASON
+from intake_bot.contact_safety import contact_node
 from intake_bot.models.intake_flow_result import (
     AddressResult,
     AdversePartiesResult,
@@ -2747,7 +2748,7 @@ async def record_address(
 
     result = AddressResult(status=Status.SUCCESS, address=address_validated)
     flow_manager.state.pop("_pending_address", None)
-    next_node = _intake_completion_node(flow_manager)
+    next_node = contact_node(flow_manager, _intake_completion_node)
     return result, next_node
 
 
@@ -2761,8 +2762,8 @@ async def skip_mailing_address(
             error="Skip the mailing address only if the caller declined or has no address.",
         ), None
     flow_manager.state.pop("_pending_address", None)
-    return AddressResult(status=Status.SUCCESS, address=None), _intake_completion_node(
-        flow_manager
+    return AddressResult(status=Status.SUCCESS, address=None), contact_node(
+        flow_manager, _intake_completion_node
     )
 
 

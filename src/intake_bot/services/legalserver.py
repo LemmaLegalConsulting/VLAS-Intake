@@ -19,6 +19,7 @@ from loguru import logger
 from pydantic import ValidationError
 
 from intake_bot.caller_stop import CALLER_ENDED_REASON
+from intake_bot.contact_safety import phone_safety
 from intake_bot.models.legalserver import (
     AdditionalNamePayload,
     AdversePartyPayload,
@@ -1471,7 +1472,11 @@ def _build_matter_payload(state: dict[str, Any]) -> dict[str, Any] | None:
         phone_number = state["phone"].get("phone_number")
         phone_type = state["phone"].get("phone_type", "mobile")
         if phone_number and phone_type:
-            payload[f"""{phone_type}_phone"""] = phone_number
+            field = f"{phone_type}_phone"
+            payload[field] = phone_number
+            safe, note = phone_safety(state.get("contact_safety", {}))
+            payload[f"{field}_safe"] = safe
+            payload[f"{field}_note"] = note
 
     case_type = state.get("case_type")
     if isinstance(case_type, dict) and not case_type.get("requires_review"):

@@ -45,6 +45,7 @@ async def probe(text: str, language: str):
             headers={"Authorization": f"Token {key}"},
             params={
                 "model": voice,
+                "mip_opt_out": "false",
                 "encoding": "linear16",
                 "sample_rate": str(rate),
                 "container": "none",
@@ -58,6 +59,7 @@ async def probe(text: str, language: str):
     # filter and distinction between interim and committed frames.
     stt = IntakeFluxSTTService(
         api_key=key,
+        mip_opt_out=False,
         settings=IntakeFluxSTTService.Settings(
             model=model,
             language_hints=[Language(language)]

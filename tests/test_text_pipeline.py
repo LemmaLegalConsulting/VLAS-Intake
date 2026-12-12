@@ -935,7 +935,9 @@ async def test_mailing_address_schema_and_completion(
                 )
                 assert "address" not in readback.state
             turn = await session.send_user_turn(reply)
-            assert session.finished == finished
+            assert not session.finished
+            if finished:
+                assert turn.current_node == "record_safe_call"
 
     tools = {
         t["function"]["name"]: t["function"]["parameters"] for t in requests[1]["tools"]
@@ -987,6 +989,17 @@ async def test_text_session_returns_when_terminal_node_ends_pipeline():
                     arguments={**address_args, "caller_quote": "Yes, that is correct."},
                 )
             ),
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall(
+                    "record_safe_call", {"answer": "no", "caller_quote": "No calls."}
+                )
+            ),
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall(
+                    "record_safe_sms",
+                    {"answer": "yes", "caller_quote": "Texts are fine."},
+                )
+            ),
         ]
     )
 
@@ -1002,6 +1015,11 @@ async def test_text_session_returns_when_terminal_node_ends_pipeline():
         assert not session.finished
         assert "245 Oak Ridge Road, Apartment 3" in readback.assistant_text[0]
         turn = await session.send_user_turn("Yes, that is correct.")
+        assert turn.current_node == "record_safe_call"
+        turn = await session.send_user_turn("No calls.")
+        assert turn.current_node == "record_safe_sms"
+        turn = await session.send_user_turn("Texts are fine.")
+        assert turn.state["contact_safety"] == {"call": "no", "sms": "yes"}
 
     assert initial.assistant_text == ("What is your mailing address?",)
     assert turn.state["address"]["address"]["street"] == "245 Oak Ridge Road"
@@ -1011,6 +1029,61 @@ async def test_text_session_returns_when_terminal_node_ends_pipeline():
     assert recorder is not None
     assert recorder.snapshot()["completed"] is True
     assert session.finished
+
+
+@pytest.mark.asyncio
+async def test_spanish_contact_safety_requires_whole_reply_and_keeps_limits():
+    def answer(field, value, quote):
+        return ScriptedLLMResponse(
+            function_call=ScriptedFunctionCall(
+                f"record_safe_{field}", {"answer": value, "caller_quote": quote}
+            )
+        )
+
+    limited = "Sí, pero solo a ciertas horas."
+    window = "Solo de dos a cuatro de la tarde."
+    llm = ScriptedLLMService(
+        [
+            ScriptedLLMResponse(text="¿Cuál es su dirección postal?"),
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall(
+                    "skip_mailing_address", {"reason": "declined"}
+                )
+            ),
+            answer("call", "yes", "Sí"),
+            answer("call", "limited", limited),
+            answer("times", "limited", window),
+            answer("voicemail", "no", "No."),
+            answer("identify", "unknown", "No sé."),
+            answer("sms", "no", "No, gracias."),
+        ]
+    )
+    async with TextSession(llm=llm, initial_node=node_record_address()) as session:
+        session.flow_manager.state["language"] = {"language": "Spanish"}
+        await session.start()
+        question = await session.send_user_turn("Prefiero no dar mi dirección.")
+        assert "seguro que le llamemos" in question.assistant_text[0]
+        retry = await session.send_user_turn(limited)
+        assert retry.assistant_text == question.assistant_text
+        assert "contact_safety" not in retry.state
+        for reply, prompt in [
+            (limited, "En qué horario"),
+            (window, "mensaje de voz"),
+            ("No.", "Asistencia Legal"),
+            ("No sé.", "mensajes de texto"),
+        ]:
+            turn = await session.send_user_turn(reply)
+            assert prompt in turn.assistant_text[0]
+        turn = await session.send_user_turn("No, gracias.")
+        assert session.finished
+        assert turn.state["contact_safety"] == {
+            "call": "limited",
+            "times": "limited",
+            "window": window,
+            "voicemail": "no",
+            "identify": "unknown",
+            "sms": "no",
+        }
 
 
 @pytest.mark.asyncio

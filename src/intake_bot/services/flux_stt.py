@@ -23,6 +23,9 @@ def committed_flux_transcription(frame: Frame) -> Frame:
 
 
 class IntakeFluxSTTService(DeepgramFluxSTTService):
+    def __init__(self, *, mip_opt_out: bool = True, **kwargs):
+        super().__init__(mip_opt_out=mip_opt_out, **kwargs)
+
     async def push_frame(
         self, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM
     ) -> None:

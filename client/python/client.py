@@ -332,6 +332,7 @@ async def run_client(
     )
     stt = DeepgramFluxSTTService(
         api_key=deepgram_api_key,
+        mip_opt_out=False,
         settings=DeepgramFluxSTTService.Settings(
             model=deepgram_stt_model,
             language_hints=(
@@ -354,6 +355,7 @@ async def run_client(
 
     tts = DeepgramFluxTTSService(
         api_key=deepgram_api_key,
+        mip_opt_out=False,
         settings=DeepgramFluxTTSService.Settings(voice=client_tts_voice),
     )
 

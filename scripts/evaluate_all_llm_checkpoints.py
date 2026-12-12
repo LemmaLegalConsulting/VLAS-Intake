@@ -65,6 +65,9 @@ def checkpoint_state(fixture: dict[str, Any]) -> dict[str, Any]:
             "case_description": fixture.get("case_description", "A family legal issue.")
         },
     }
+    for key in ("phone", "domestic_violence"):
+        if key in fixture:
+            state[key] = copy.deepcopy(fixture[key])
     if fixture.get("initial_node") != "record_language" or "language" in fixture:
         state["language"] = {"language": fixture.get("language", "English")}
     return state

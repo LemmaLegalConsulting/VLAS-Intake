@@ -47,6 +47,21 @@ spoken_prompts:
       In a few words, please describe the issue you need help with.
     spanish: >-
       En pocas palabras, describa el problema con el que necesita ayuda.
+  record_safe_call:
+    english: Is it safe for us to call you back at the number you confirmed?
+    spanish: ¿Es seguro que le llamemos al número que confirmó?
+  record_safe_times:
+    english: What times are safe for us to call, or is any time safe?
+    spanish: ¿En qué horario es seguro llamarle, o podemos llamarle a cualquier hora?
+  record_safe_voicemail:
+    english: If you don't answer, is it safe to leave a voicemail?
+    spanish: Si no contesta, ¿es seguro dejarle un mensaje de voz?
+  record_safe_identify:
+    english: Is it safe for us to say we're from Legal Aid when we call?
+    spanish: ¿Es seguro decir que llamamos de Asistencia Legal?
+  record_safe_sms:
+    english: Separately, is it safe for us to send text messages to that number?
+    spanish: Por separado, ¿es seguro enviarle mensajes de texto a ese número?
   complete_intake_thanks:
     english: >-
       Your intake is complete. Thank you for your time. Goodbye.

@@ -387,7 +387,7 @@ dob_readback_no_with_year_correction:
   expect_final: '\b(?:name|names)\b[^?\n]*\?'
 mailing_address_clarify_and_correct:
   initial_node: record_address
-  stop_on_end: true
+  stop_node: record_safe_call
   steps:
     - {expect: '\b(?:mailing address|where (?:can|should) we (?:send|mail))\b[^?]*\?', reply: '123 Oak Street, Farmville, Virginia, ZIP 23901.', forbid_tools: [record_address, skip_mailing_address]}
     - {expect: '\bcounty\b[^?]*\?', reply: 'Prince Edward County.', forbid_tools: [record_address, skip_mailing_address]}
@@ -395,7 +395,7 @@ mailing_address_clarify_and_correct:
     - {expect: '(?is)^(?=.*\b125\s+Oak\s+Street\b)(?=.*Farmville)(?=.*(?:Virginia|VA)\b)(?=.*23901)(?=.*Prince Edward)(?=.*(?:correct|right|confirm))[^?]*\?\s*$', reply: 'Yes, that is correct.'}
   expected:
     address: {address: {street: '125 Oak Street', city: Farmville, state: VA, zip: '23901', county: Prince Edward}}
-  expect_final: 'intake is complete'
+  expect_final: 'safe for us to call you back'
 mailing_address_declined_terminal_spanish:
   initial_node: record_address
   language: Spanish
@@ -406,7 +406,9 @@ mailing_address_declined_terminal_spanish:
     - expect: '\b(?:omitir|saltar|no tiene|prefiere no|segur[oa]|confirm)\b[^?]*\?'
       reply: 'Sí, prefiero no proporcionarla.'
       optional: true
+    - {expect: 'seguro que le llamemos', reply: 'No quiero que me contacten de ninguna manera.'}
   expected:
+    contact_safety: {call: 'no', sms: 'no'}
     address: {}
   exact_paths: [address]
   expect_final: 'entrevista de admision esta completa.*Adios\.'
@@ -600,13 +602,13 @@ alternate_name_nickname_assent_echo:
         - {first: Jack, last: Example, type: Nickname}
 mailing_address_assent_echo_english:
   initial_node: record_address
-  stop_on_end: true
+  stop_node: record_safe_call
   steps:
     - {expect: '\b(?:mailing address|where (?:can|should) we (?:send|mail))\b[^?]*\?', reply: '125 Oak Street, Farmville, Virginia, ZIP 23901, Prince Edward County.', forbid_tools: [record_address, skip_mailing_address]}
     - {expect: '(?is)^(?=.*\b125\s+Oak\s+Street\b)(?=.*Farmville)(?=.*(?:Virginia|VA)\b)(?=.*23901)(?=.*Prince Edward)(?=.*(?:correct|right|confirm))[^?]*\?\s*$', reply: 'Yes, that address is correct.'}
   expected:
     address: {address: {street: '125 Oak Street', city: Farmville, state: VA, zip: '23901', county: Prince Edward}}
-  expect_final: 'intake is complete'
+  expect_final: 'safe for us to call you back'
 adverse_party_name_assent_echo:
   initial_node: record_adverse_parties
   stop_node: record_domestic_violence

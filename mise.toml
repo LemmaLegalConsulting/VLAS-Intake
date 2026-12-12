@@ -105,6 +105,3 @@
 
 [tasks.pre-commit]
     depends = ["check"]
-
-[tasks.set-secrets]
-    run = "pipecat cloud secrets set vlas-intake-bot-secrets-lemma --file .env --organization incredible-limpet-fuchsia-927"

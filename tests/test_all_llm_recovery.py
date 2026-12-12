@@ -591,6 +591,11 @@ async def test_unresolved_information_ending_does_not_claim_completed_eligibilit
             {**address, "caller_quote": "Yes, that address is correct."},
             "address",
         ),
+        native_call(
+            "record_safe_call",
+            {"answer": "no_contact", "caller_quote": "No contact at all."},
+            "safety",
+        ),
     ) as (api, _):
         llm._client = api
         async with TextSession(
@@ -605,6 +610,8 @@ async def test_unresolved_information_ending_does_not_claim_completed_eligibilit
                 "123 Example Street, Amelia, VA 23002, Amelia County."
             )
             turn = await session.send_user_turn("Yes, that address is correct.")
+            assert turn.current_node == "record_safe_call"
+            turn = await session.send_user_turn("No contact at all.")
             assert session.finished
     ending = " ".join(turn.assistant_text).lower()
     assert "needs review" in ending
