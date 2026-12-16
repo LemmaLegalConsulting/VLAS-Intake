@@ -584,16 +584,18 @@ def node_record_name() -> NodeConfig:
                 name="propose_legal_name",
                 description=(
                     "Speak a spelled-out legal name readback for caller confirmation "
-                    "without saving. Call this for every complete legal name or correction."
+                    "without saving. Use for a complete name or a supplied correction. "
+                    "If a part is rejected without a replacement, ask how to spell it instead."
                 ),
                 properties={
                     "caller_spellings": {
                         "type": "array",
                         "items": {"type": "string"},
                         "description": (
-                            "Copy verbatim each letter-by-letter spelling the caller "
-                            "gave for their legal name in this turn with spaces between "
-                            'letters (e.g. "b r i a n"). Empty list [] if none.'
+                            "Copy ONLY letters the caller explicitly spelled this turn, "
+                            "verbatim through the final letter. Never generate spellings "
+                            "from spoken names. Exclude rejected spellings. One string "
+                            'per spelled name, e.g. ["b r i a n", "l e e"]. Use [] if none.'
                         ),
                     },
                     "first": {
@@ -606,8 +608,9 @@ def node_record_name() -> NodeConfig:
                     "middle": {
                         "type": "string",
                         "description": (
-                            "Middle name as a word (using the matching value from "
-                            'caller_spellings if applicable), or "" if absent.'
+                            "All middle names in order, separated by spaces. Preserve "
+                            'separate initials ("A B C"). Write each spelled name as '
+                            'a word ("Mae" for "M A E"). Use "" if absent.'
                         ),
                     },
                     "last": {
@@ -1441,8 +1444,8 @@ async def propose_legal_name(
     caller_spellings: list[str] | None = None,
 ):
     """Prepare a new spelled-out legal name readback without recording the name."""
+    # Don't collapse middle names: spaced letters can be separate legal initials.
     first = _collapse_spelled_name(first or "")
-    middle = _collapse_spelled_name(middle or "")
     last = _collapse_spelled_name(last or "")
     suffix = (suffix or "").strip()
     try:
@@ -1493,6 +1496,22 @@ async def propose_legal_name(
                     letters_only = "".join(ch for ch in piece if ch.isalpha())
                     if letters_only:
                         folded_tokens.add(letters_only)
+        # Some tool calls encode one spelling as ["h", "a", "r", "t", "e"].
+        # Keep separate initials when they already match individual name parts.
+        if (
+            len(caller_spellings) > 1
+            and all(
+                isinstance(item, str)
+                and len(item.strip()) == 1
+                and item.strip().isalpha()
+                for item in caller_spellings
+            )
+            and not all(
+                fold_name(item.strip()).casefold() in folded_tokens
+                for item in caller_spellings
+            )
+        ):
+            caller_spellings = [" ".join(caller_spellings)]
         for raw_spelling in caller_spellings:
             if not isinstance(raw_spelling, str) or not raw_spelling.strip():
                 continue

@@ -58,18 +58,15 @@ steps:
     acknowledge or repeat a clear choice in speech. For an uncertain reply,
     ask one short clarification and do not record a type yet.
   record_name: |-
-    1. Ask for the caller's full legal name, including any middle name and suffix.
-    2. For every complete name or correction, call propose_legal_name with the full
-       updated name (pass "" for absent middle or suffix); the application speaks
-       the spelled-out readback and asks for confirmation. Do not speak your own
-       readback.
-       Match each caller-spelled sequence to the name part it resembles, including
-       corrections across turns: "Bryan Lee Reed, b r i a n" means Brian Lee Reed.
-       Use every letter exactly, not the STT guess. Ask which part only if unclear.
-    3. Call record_name only after a clear confirmation of the latest readback with no
-       new correction. A correction even after "yes" requires a fresh
-       propose_legal_name call, not record_name. Pass "" for absent middle. Do not
-       save nicknames as part of the legal name; handle those at the additional-name step.
+    First ask only: What is your full legal name, including any middle names and suffix?
+    Combine continuations across turns. Preserve compound surnames; clarify unclear splits.
+    Space-separate middle names in order; use "" for absent middle or suffix.
+    Rejection without replacement: ask how to spell just the rejected part, or which
+    part is wrong if unspecified. No tool or readback then.
+    Match spellings by resemblance and use exact letters: Bryan Lee Reed, b r i a n
+    means Brian Lee Reed. Change only corrected parts.
+    Call propose_legal_name with the full updated name; only the app reads it back.
+    Call record_name only after clear confirmation without correction. Omit nicknames.
   record_service_area: >-
     Ask what city or county the legal issue happened in. Only the incident location
     matters; ignore the caller's home, mailing address, and any other mentioned places.

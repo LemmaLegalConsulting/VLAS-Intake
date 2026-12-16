@@ -412,6 +412,10 @@ class NameTypeValue(str, Enum):
     OTHER = "Other"
 
 
+def normalize_middle_name(value: str) -> str:
+    return " ".join(value.split())
+
+
 class CallerName(BaseModel):
     first: str
     middle: str | None = None
@@ -444,7 +448,7 @@ class CallerName(BaseModel):
     @field_validator("middle", mode="before")
     def strip_and_normalize_middle(cls, v):
         if isinstance(v, str):
-            v = v.strip() or None
+            v = normalize_middle_name(v) or None
         return v
 
     @field_validator("suffix", mode="before")

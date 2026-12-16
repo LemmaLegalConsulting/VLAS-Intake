@@ -715,6 +715,72 @@ async def test_propose_legal_name_speaks_confirmed_readback_english_and_spanish(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("language", ["English", "Spanish"])
+@pytest.mark.parametrize(
+    "middle, spellings, readback, expected",
+    [
+        (
+            "Marie  Parton",
+            ["m a r i e", "p a r t o n"],
+            "Marie, M A R I E. Parton, P A R T O N.",
+            "Marie Parton",
+        ),
+        ("A B C", [], "A, A. B, B. C, C.", "A B C"),
+        ("A B C", ["A", "B", "C"], "A, A. B, B. C, C.", "A B C"),
+    ],
+)
+async def test_multiple_middle_names_spoken_separately_saved_together(
+    flow_manager, language, middle, spellings, readback, expected
+):
+    flow_manager.state["language"] = {"language": language}
+    name = {"first": "Dolly", "middle": middle, "last": "Rogers"}
+    result, node = await propose_legal_name(
+        flow_manager, **name, caller_spellings=spellings
+    )
+    assert result["status"] == "pending"
+    spoken = node["post_context_actions"][0]["text"]
+    assert readback in spoken
+    assert flow_manager.state["_pending_legal_name"]["middle"] == expected
+    answer = "Sí." if language == "Spanish" else "Yes."
+    reply = CallerReply(
+        _Readback(ReadbackSpeakFrame(spoken), "record_name"), object(), answer
+    )
+    arguments = {**name, "caller_quote": answer}
+    assert transition_readback_error(
+        "record_name",
+        {**arguments, "middle": " ".join(reversed(expected.split()))},
+        [],
+        flow_manager.state,
+        reply,
+    )
+    assert (
+        transition_readback_error(
+            "record_name", arguments, [], flow_manager.state, reply
+        )
+        is None
+    )
+    await record_name(flow_manager, **name)
+    assert flow_manager.state["names"]["names"][0]["middle"] == expected
+
+
+@pytest.mark.asyncio
+async def test_legal_name_correction_with_one_tool_item_per_letter(flow_manager):
+    await propose_legal_name(flow_manager, "Joel", "Mason", "Hart")
+    spelling = ["h", "a", "r", "t", "e"]
+    rejected, node = await propose_legal_name(
+        flow_manager, "Joel", "Mason", "Hart", caller_spellings=spelling
+    )
+    assert rejected["status"] == "error"
+    assert node is None
+    corrected, node = await propose_legal_name(
+        flow_manager, "Joel", "Mason", "Harte", caller_spellings=spelling
+    )
+    assert corrected["status"] == "pending"
+    assert "Harte, H A R T E." in node["post_context_actions"][0]["text"]
+    assert flow_manager.state["_pending_legal_name"]["last"] == "Harte"
+
+
+@pytest.mark.asyncio
 async def test_propose_legal_name_rejects_unapplied_caller_spelling(flow_manager):
     result, next_node = await propose_legal_name(
         flow_manager,

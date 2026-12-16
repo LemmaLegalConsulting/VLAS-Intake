@@ -21,7 +21,10 @@ from typing import Any
 from intake_bot.caller_stop import answer_before_caller_stop
 from intake_bot.contact_safety import CONTACT_TOOLS
 from intake_bot.models.intake_names import normalize_additional_names
-from intake_bot.models.validator import normalize_address_components
+from intake_bot.models.validator import (
+    normalize_address_components,
+    normalize_middle_name,
+)
 from intake_bot.readback_turn import CallerReply, quote_in_reply
 from intake_bot.services.reference_data import ReferenceDataLoader
 
@@ -121,7 +124,7 @@ def legal_name_prompt(
 ) -> str:
     """Build a deterministic spelled-out readback for the caller's legal name."""
     parts = []
-    for raw in (first, middle, last, suffix):
+    for raw in (first, *middle.split(), last, suffix):
         part = raw.strip()
         if not part:
             continue
@@ -308,8 +311,10 @@ def _latest_readback_exchange(messages: Sequence[object]) -> tuple[str, str] | N
 
 def _canonical_legal_name(args: Mapping[str, object]) -> dict[str, str]:
     return {
-        key: str(args.get(key) or "").strip()
-        for key in ("first", "middle", "last", "suffix")
+        "first": str(args.get("first") or "").strip(),
+        "middle": normalize_middle_name(str(args.get("middle") or "")),
+        "last": str(args.get("last") or "").strip(),
+        "suffix": str(args.get("suffix") or "").strip(),
     }
 
 
@@ -321,11 +326,7 @@ def _pending_legal_name_confirmed(
     pending = state.get("_pending_legal_name")
     if not isinstance(pending, Mapping):
         return False
-    expected = {
-        key: str(pending.get(key) or "").strip()
-        for key in ("first", "middle", "last", "suffix")
-    }
-    if _canonical_legal_name(arguments) != expected:
+    if _canonical_legal_name(arguments) != _canonical_legal_name(pending):
         return False
     prompt = str(pending.get("prompt") or "")
     return bool(reply and reply.confirms(prompt, arguments.get("caller_quote")))

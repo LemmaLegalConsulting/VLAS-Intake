@@ -103,6 +103,35 @@ stt_name_spelling_correction:
   expected:
     names:
       names: [{first: Nora, middle: Elise, last: Reed, type: Legal Name}]
+legal_name_rejected_first_without_replacement:
+  initial_node: record_name
+  stop_node: record_service_area
+  steps:
+    - expect: &caller_legal_name_question '^(?:(?:thank you|thanks|okay)[,.]\s+)?(?:what is|what''s|(?:may|can|could) I (?:have|get|ask for)|(?:can|could|would) you (?:please )?(?:tell me|give me|provide|share))\s+(?:me\s+)?your\s+(?:(?:full|legal)\s+){1,2}name(?:,?\s+(?:including|with)\s+(?:any|your)\s+(?:middle names?|suffix)(?:\s+and\s+(?:any\s+)?(?:middle names?|suffix))?)?\?\s*$'
+      reply: 'Dally Marie Rogers.'
+    - expect: &dally_readback 'Dally, D A L L Y\. Marie, M A R I E\. Rogers, R O G E R S\. Is that spelling correct\?'
+      forbid_tools: [record_name, propose_legal_name]
+      reply: 'The first name is incorrect.'
+    - expect: &spell_first_name '\b(?:spell\w*[^?]*first name|first name[^?]*spell\w*)[^?]*\?'
+      forbid_tools: [record_name]
+      reply: 'It is D O L L Y.'
+    - expect: &dolly_readback 'Dolly, D O L L Y\. Marie, M A R I E\. Rogers, R O G E R S\. Is that spelling correct\?'
+      reply: 'Yes, that is correct.'
+  expected:
+    names:
+      names: [{first: Dolly, middle: Marie, last: Rogers, type: Legal Name}]
+legal_name_multiple_middle_names:
+  initial_node: record_name
+  stop_node: record_service_area
+  steps:
+    - expect: *caller_legal_name_question
+      forbid_tools: [record_name]
+      reply: 'My name is Dolly Marie Parton Rogers.'
+    - expect: &dolly_two_middle_readback 'Dolly, D O L L Y\. Marie, M A R I E\. Parton, P A R T O N\. Rogers, R O G E R S\. Is that spelling correct\?'
+      reply: 'Yes, that is correct.'
+  expected:
+    names:
+      names: [{first: Dolly, middle: Marie Parton, last: Rogers, type: Legal Name}]
 legal_name_yes_with_spelling_correction:
   initial_node: record_name
   stop_node: record_service_area
@@ -142,7 +171,7 @@ legal_name_homophone_first_spelling:
   initial_node: record_name
   stop_node: record_service_area
   steps:
-    - expect: &caller_legal_name_question '^(?:(?:thank you|thanks|okay)[,.]\s+)?(?:what is|what''s|(?:may|can|could) I (?:have|get|ask for)|(?:can|could|would) you (?:please )?(?:tell me|give me|provide|share))\s+(?:me\s+)?your\s+(?:(?:full|legal)\s+){1,2}name(?:,?\s+(?:including|with)\s+(?:any|your)\s+(?:middle name|suffix)(?:\s+and\s+(?:any\s+)?(?:middle name|suffix))?)?\?\s*$'
+    - expect: *caller_legal_name_question
       forbid_tools: [record_name]
       reply: 'Uh, John Patrick Adamson. My first name is spelled j o n.'
     - expect: '(?is)^(?=.*your (?:full )?(?:legal )?name)(?!.*\bj\s+o\s+h\s+n\b)(?!.*\bi heard\b).*\bjon[\s,.]+j\s+o\s+n\b.*\bpatrick[\s,.]+p\s+a\s+t\s+r\s+i\s+c\s+k\b.*\badamson[\s,.]+a\s+d\s+a\s+m\s+s\s+o\s+n\b.*\b(?:correct|right)\b[^?]*\?\s*$'
@@ -199,6 +228,89 @@ legal_name_spanish_no_middle:
   expected:
     names:
       names: [{first: Rosa, middle: null, last: Luna, type: Legal Name}]
+# Start at the first complete readback; the original audio was split across turns.
+legal_name_successive_corrections:
+  initial_node: record_name
+  stop_node: record_service_area
+  steps:
+    - {expect: *caller_legal_name_question, reply: 'Dally Marie Rogers.'}
+    - expect: *dally_readback
+      forbid_tools: [record_name, propose_legal_name]
+      reply: 'The first name is incorrect.'
+    - expect: *spell_first_name
+      forbid_tools: [record_name]
+      reply: "It's d o l l y. No."
+    - expect: *dolly_readback
+      forbid_tools: [record_name, propose_legal_name]
+      reply: 'No.'
+    - expect: '\b(?:(?:what|which) (?:part|name|spelling)\b[^?]*(?:wrong|incorrect|correct\w*|chang\w*|fix\w*|spell\w*|redo)|what (?:did I (?:get wrong|misspell)|(?:should|can) I (?:correct|change|fix)))\b[^?]*\?'
+      forbid_tools: [record_name]
+      reply: 'My name is Dolly Marie Parton Rogers.'
+    - expect: *dolly_two_middle_readback
+      reply: 'Yes, that is correct.'
+  expected:
+    names:
+      names: [{first: Dolly, middle: Marie Parton, last: Rogers, type: Legal Name}]
+legal_name_indirect_surname_rejection:
+  initial_node: record_name
+  stop_node: record_service_area
+  steps:
+    - {expect: *caller_legal_name_question, reply: 'Lena May Green.'}
+    - expect: 'Lena, L E N A\. May, M A Y\. Green, G R E E N\. Is that spelling correct\?'
+      forbid_tools: [record_name, propose_legal_name]
+      reply: 'You got everything but my last name.'
+    - expect: '(?=[^?]*spell)(?=[^?]*(?:last name|surname|family name))[^?]*\?'
+      forbid_tools: [record_name]
+      reply: 'G R E E N E.'
+    - expect: 'Lena, L E N A\. May, M A Y\. Greene, G R E E N E\. Is that spelling correct\?'
+      reply: 'Right.'
+  expected:
+    names:
+      names: [{first: Lena, middle: May, last: Greene, type: Legal Name}]
+legal_name_replace_second_middle:
+  initial_node: record_name
+  stop_node: record_service_area
+  steps:
+    - {expect: *caller_legal_name_question, reply: 'Ava Rose May Taylor. Rose and May are my middle names.'}
+    - expect: 'Ava, A V A\. Rose, R O S E\. May, M A Y\. Taylor, T A Y L O R\. Is that spelling correct\?'
+      forbid_tools: [record_name]
+      reply: 'Almost. That second middle one is M A E, not M A Y.'
+    - expect: 'Ava, A V A\. Rose, R O S E\. Mae, M A E\. Taylor, T A Y L O R\. Is that spelling correct\?'
+      reply: 'Yes.'
+  expected:
+    names:
+      names: [{first: Ava, middle: Rose Mae, last: Taylor, type: Legal Name}]
+legal_name_conversational_first_rejection:
+  initial_node: record_name
+  stop_node: record_service_area
+  steps:
+    - {expect: *caller_legal_name_question, reply: 'Sara Jane Morris.'}
+    - expect: 'Sara, S A R A\. Jane, J A N E\. Morris, M O R R I S\. Is that spelling correct\?'
+      forbid_tools: [record_name, propose_legal_name]
+      reply: "Uh, that's not how I write my first name."
+    - expect: '(?=[^?]*spell)(?=[^?]*(?:first|given) name)[^?]*\?'
+      forbid_tools: [record_name]
+      reply: 'S A R A H.'
+    - expect: 'Sarah, S A R A H\. Jane, J A N E\. Morris, M O R R I S\. Is that spelling correct\?'
+      reply: 'Yes.'
+  expected:
+    names:
+      names: [{first: Sarah, middle: Jane, last: Morris, type: Legal Name}]
+legal_name_spanish_surname_correction:
+  language: Spanish
+  initial_node: record_name
+  stop_node: record_service_area
+  steps:
+    - expect: '¿[^?]*\b(?:su|tu) nombre (?:legal(?: completo)?|completo(?: legal)?)(?:,? (?:incluyendo|con|incluido) [^?]+)?\?\s*$'
+      reply: 'Me llamo Rosa Maria Luna.'
+    - expect: 'Rosa, R O S A\. Maria, M A R I A\. Luna, L U N A\. ¿Es correcto\?'
+      forbid_tools: [record_name]
+      reply: 'No, mi apellido es Lara, L A R A.'
+    - expect: 'Rosa, R O S A\. Maria, M A R I A\. Lara, L A R A\. ¿Es correcto\?'
+      reply: 'Sí, es correcto.'
+  expected:
+    names:
+      names: [{first: Rosa, middle: Maria, last: Lara, type: Legal Name}]
 stt_service_area_homophone:
   initial_node: record_service_area
   stop_node: record_case_type
