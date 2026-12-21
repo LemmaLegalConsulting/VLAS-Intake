@@ -3074,6 +3074,207 @@ async def test_record_address_normalizes_accented_state_consistently(flow_manage
 
 
 @pytest.mark.asyncio
+async def test_propose_address_enforces_caller_spellings(flow_manager):
+    from intake_bot.nodes.nodes import propose_address
+
+    base = {
+        "street": "210 Mapleton Drive",
+        "city": "Farmville",
+        "state": "Virginia",
+        "zip": "23901",
+        "county": "Prince Edward",
+    }
+    rejected, node = await propose_address(
+        flow_manager, base, caller_spellings=["m a p l e f i e l d"]
+    )
+    assert rejected["status"] == "error"
+    assert "Maplefield" in rejected["error"]
+    assert node is None
+
+    # One-letter-per-item spelling and multi-word street matching both succeed.
+    accepted, node = await propose_address(
+        flow_manager,
+        {**base, "street": "210 Maplefield Drive"},
+        caller_spellings=["m", "a", "p", "l", "e", "f", "i", "e", "l", "d"],
+    )
+    assert accepted["status"] == "pending"
+    assert "210 Maplefield Drive" in node["post_context_actions"][0]["text"]
+
+    split_accepted, _ = await propose_address(
+        flow_manager,
+        {**base, "street": "210 Maple Field Drive"},
+        caller_spellings=["m a p l e f i e l d"],
+    )
+    assert split_accepted["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_propose_additional_names_enforces_caller_spellings(flow_manager):
+    from intake_bot.nodes.nodes import propose_additional_names
+
+    flow_manager.state["names"] = {
+        "names": [{"first": "Jordan", "last": "Example", "type": "Legal Name"}]
+    }
+    rejected, node = await propose_additional_names(
+        flow_manager,
+        [
+            {
+                "first": "Avery",
+                "middle": "",
+                "last": "Quim",
+                "suffix": "",
+                "type": "Maiden Name",
+            }
+        ],
+        caller_spellings=["q u i n n"],
+    )
+    assert rejected["status"] == "error"
+    assert "Quinn" in rejected["error"]
+    assert node is None
+
+    accepted, node = await propose_additional_names(
+        flow_manager,
+        [
+            {
+                "first": "Avery",
+                "middle": "",
+                "last": "Quinn",
+                "suffix": "",
+                "type": "Maiden Name",
+            }
+        ],
+        caller_spellings=["q u i n n"],
+    )
+    assert accepted["status"] == "pending"
+    assert "Avery Quinn" in node["post_context_actions"][0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_adverse_party_and_household_member_tools_enforce_caller_spellings(
+    flow_manager,
+):
+    from intake_bot.all_llm_flow import (
+        _correct_party,
+        _record_individual_party,
+        _record_organization_party,
+    )
+    from intake_bot.all_llm_household import _correct_member, _record_member
+
+    flow_manager.state["_llm_parties"] = {
+        "parties": [],
+        "phase": "identify",
+        "details_pending": [],
+    }
+    rejected, _ = await _record_individual_party(
+        {"first": "Clare", "last": "Reid", "caller_spellings": ["c l a i r e"]},
+        flow_manager,
+    )
+    assert rejected["status"] == "error"
+    assert "Claire" in rejected["error"]
+
+    accepted, _ = await _record_individual_party(
+        {"first": "Claire", "last": "Reid", "caller_spellings": ["c l a i r e"]},
+        flow_manager,
+    )
+    assert accepted["status"] == "success"
+
+    org_rejected, _ = await _record_organization_party(
+        {
+            "organization_name": "Mapleton Rentals LLC",
+            "caller_spellings": ["m a p l e f i e l d"],
+        },
+        flow_manager,
+    )
+    assert org_rejected["status"] == "error"
+
+    party_edit_rejected, _ = await _correct_party(
+        {
+            "party_number": 1,
+            "remove": False,
+            "last": "Reid",
+            "caller_spellings": ["r e e d"],
+        },
+        flow_manager,
+    )
+    assert party_edit_rejected["status"] == "error"
+
+    party_edit_accepted, _ = await _correct_party(
+        {
+            "party_number": 1,
+            "remove": False,
+            "last": "Reed",
+            "caller_spellings": ["r e e d"],
+        },
+        flow_manager,
+    )
+    assert party_edit_accepted["status"] == "success"
+    assert flow_manager.state["_llm_parties"]["parties"][0]["last"] == "Reed"
+
+    flow_manager.state["_llm_household"] = [
+        {"name": "Jordan Example", "relationship": "self", "is_caller": True}
+    ]
+    member_rejected, _ = await _record_member(
+        {
+            "name": "Sara Example",
+            "relationship": "child",
+            "caller_spellings": ["s a r a h"],
+        },
+        flow_manager,
+    )
+    assert member_rejected["status"] == "error"
+
+    member_accepted, _ = await _record_member(
+        {
+            "name": "Sarah Example",
+            "relationship": "child",
+            "caller_spellings": ["s a r a h"],
+        },
+        flow_manager,
+    )
+    assert member_accepted["status"] == "success"
+
+    edit_rejected, _ = await _correct_member(
+        {
+            "old_name": "Sarah Example",
+            "name": "Sarah Example",
+            "remove": False,
+            "caller_spellings": ["s a r a"],
+        },
+        flow_manager,
+    )
+    assert edit_rejected["status"] == "error"
+
+    edit_accepted, _ = await _correct_member(
+        {
+            "old_name": "Sarah Example",
+            "name": "Sara Example",
+            "remove": False,
+            "caller_spellings": ["s a r a"],
+        },
+        flow_manager,
+    )
+    assert edit_accepted["status"] == "success"
+    assert flow_manager.state["_llm_household"][1]["name"] == "Sara Example"
+
+
+@pytest.mark.asyncio
+async def test_record_service_area_resolves_spaced_letter_locality(flow_manager):
+    from intake_bot.nodes.nodes import NodeDependencies, sms_service
+    from intake_bot.nodes.validator import IntakeValidator
+
+    flow_manager._node_dependencies = NodeDependencies(
+        validator=IntakeValidator(), sms_service=sms_service
+    )
+    result, next_node = await record_service_area(
+        flow_manager, "N O T T O W A Y County."
+    )
+    assert result["status"] == Status.SUCCESS
+    assert result["location"] == "Nottoway County"
+    assert result["fips_code"] == 51135
+    assert next_node is not None and next_node["name"] == "record_case_type"
+
+
+@pytest.mark.asyncio
 async def test_propose_callback_number_invalid_clears_existing_pending(
     flow_manager, patch_validator
 ):

@@ -413,7 +413,6 @@ async def test_identical_model_readback_does_not_reopen_a_spent_proposal():
         model_call("propose_date_of_birth", pending, "propose"),
         spoken(dob_prompt(pending["date_of_birth"])),
         model_call("record_date_of_birth", {**pending, "caller_quote": text}, "fake"),
-        model_call("propose_date_of_birth", pending, "repeat"),
         model_call("record_date_of_birth", {**pending, "caller_quote": text}, "real"),
         spoken("Have you used any other names?"),
     ) as (api, _):
@@ -429,6 +428,158 @@ async def test_identical_model_readback_does_not_reopen_a_spent_proposal():
             assert repeated.assistant_text == (dob_prompt(pending["date_of_birth"]),)
             saved = await session.send_user_turn(text)
             assert saved.state["date_of_birth"] == pending
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    (
+        "step_name",
+        "propose_tool",
+        "propose_args",
+        "record_tool",
+        "record_args",
+        "expected_prompt",
+        "state_key",
+        "seed_state",
+    ),
+    [
+        (
+            "record_phone_number",
+            "propose_callback_number",
+            {"phone_number": "4345550148"},
+            "record_phone_number",
+            {"phone_number": "4345550148"},
+            callback_prompt("+14345550148"),
+            "phone",
+            {},
+        ),
+        (
+            "record_name",
+            "propose_legal_name",
+            {"first": "Avery", "middle": "", "last": "Example", "caller_spellings": []},
+            "record_name",
+            {"first": "Avery", "middle": "", "last": "Example"},
+            legal_name_prompt(first="Avery", last="Example"),
+            "names",
+            {},
+        ),
+        (
+            "record_names",
+            "propose_additional_names",
+            {"names": _names, "caller_spellings": []},
+            "record_names",
+            {"names": _names},
+            additional_names_prompt(_names),
+            "names",
+            {
+                "names": {
+                    "names": [
+                        {
+                            "first": "Jordan",
+                            "middle": "",
+                            "last": "Example",
+                            "suffix": "",
+                            "type": "Legal Name",
+                        }
+                    ]
+                }
+            },
+        ),
+        (
+            "record_ssn_last_4",
+            "propose_ssn_last_4",
+            {"ssn_last_4": "0409"},
+            "record_ssn_last_4",
+            {"ssn_last_4": "0409"},
+            ssn_prompt("0409"),
+            "ssn_last_4",
+            {},
+        ),
+        (
+            "record_date_of_birth",
+            "propose_date_of_birth",
+            {"date_of_birth": "1986-04-09"},
+            "record_date_of_birth",
+            {"date_of_birth": "1986-04-09"},
+            dob_prompt("1986-04-09"),
+            "date_of_birth",
+            {},
+        ),
+        (
+            "record_address",
+            "propose_address",
+            {**_address, "caller_spellings": []},
+            "record_address",
+            _address,
+            address_prompt(_address),
+            "address",
+            {},
+        ),
+        (
+            "record_adverse_parties",
+            "propose_adverse_parties",
+            {},
+            "finish_adverse_parties",
+            {"confirmed": True},
+            adverse_parties_prompt(_parties),
+            "adverse_parties",
+            {
+                "_llm_parties": {
+                    "parties": _parties,
+                    "phase": "more",
+                    "details_pending": [],
+                }
+            },
+        ),
+    ],
+)
+async def test_rejected_matching_readback_reissues_app_readback_without_deadlock(
+    step_name,
+    propose_tool,
+    propose_args,
+    record_tool,
+    record_args,
+    expected_prompt,
+    state_key,
+    seed_state,
+):
+    """After a spent/model-spoken readback, the app re-issues the readback on all 7 steps."""
+    from intake_bot.nodes.nodes import (
+        _intake_node_builders,
+        node_record_phone_number,
+    )
+
+    builder = (
+        node_record_phone_number
+        if step_name == "record_phone_number"
+        else _intake_node_builders()[step_name]
+    )
+    llm = AllLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
+    confirm = "Yes, that is correct."
+    async with replay_client(
+        spoken("Opening question?"),
+        model_call(propose_tool, propose_args, "propose"),
+        spoken(expected_prompt),
+        model_call(record_tool, {**record_args, "caller_quote": confirm}, "rejected"),
+        model_call(record_tool, {**record_args, "caller_quote": confirm}, "confirmed"),
+        spoken("Next step question?"),
+    ) as (api, _):
+        llm._client = api
+        async with TextSession(llm=llm, initial_node=builder()) as session:
+            session.flow_manager.state.update(seed_state)
+            await session.start()
+            proposed = await session.send_user_turn("Here is my answer.")
+            assert proposed.assistant_text == (expected_prompt,)
+            # Caller asks to repeat; model wrongly speaks the readback in plain text.
+            await session.send_user_turn("Could you repeat that?")
+            # Caller confirms the model-spoken readback -> rejected, app re-issues real readback.
+            reissued = await session.send_user_turn(confirm)
+            assert reissued.current_node == step_name
+            assert reissued.assistant_text == (expected_prompt,)
+            # Caller confirms the app-issued readback -> commits immediately (no loop).
+            saved = await session.send_user_turn(confirm)
+            assert saved.current_node != step_name
+            assert state_key in saved.state
 
 
 @pytest.mark.asyncio
@@ -612,6 +763,50 @@ def test_verbatim_answer_does_not_ground_a_different_incident_location():
         locality_arguments("location", "Amelia County", answer),
         {},
         CallerReply(None, object(), answer),
+    )
+
+
+@pytest.mark.parametrize(
+    ("location", "answer", "expected"),
+    [
+        ("Nottoway", "N O T T O W A Y.", True),
+        ("Nottoway County", "Not away, spelled N O T T O W A Y County.", True),
+        ("Prince Edward", "P R I N C E E D W A R D.", True),
+        ("Amelia", "N O T T O W A Y.", False),
+    ],
+)
+def test_spelled_incident_location_is_grounded_without_allowing_inventions(
+    location, answer, expected
+):
+    assert (
+        service_area_decision_is_grounded(
+            locality_arguments("location", location, answer),
+            {},
+            CallerReply(None, object(), answer),
+        )
+        is expected
+    )
+
+
+def test_final_incident_location_accepts_standalone_spelled_locality():
+    answer = "N O T T O W A Y County."
+    messages = [
+        {"role": "assistant", "content": "Where did the legal issue happen?"},
+        {"role": "user", "content": answer},
+    ]
+    assert final_service_area_is_grounded(
+        locality_arguments("location", "Nottoway County", answer),
+        answer,
+        messages,
+        {},
+        None,
+    )
+    assert final_service_area_is_grounded(
+        locality_arguments("location", "N O T T O W A Y County", answer),
+        answer,
+        messages,
+        {},
+        None,
     )
 
 

@@ -63,6 +63,7 @@ from intake_bot.nodes.readback import (
     additional_names_prompt,
     address_prompt,
     callback_prompt,
+    collapse_spelled_words,
     dob_prompt,
     legal_name_prompt,
     service_area_question,
@@ -566,6 +567,18 @@ def node_record_phone_type(phone_number: str | None = None) -> NodeConfig:
     return _build_step_node("record_phone_type", [record_phone_type])
 
 
+CALLER_SPELLINGS_PROPERTY = {
+    "type": "array",
+    "items": {"type": "string"},
+    "description": (
+        "Copy ONLY letters the caller explicitly spelled this turn, "
+        "verbatim through the final letter. Never generate spellings "
+        "from spoken words. Exclude rejected spellings. One string "
+        'per spelled word, e.g. ["b r i a n", "l e e"]. Use [] if none.'
+    ),
+}
+
+
 def node_record_name() -> NodeConfig:
     async def propose(args: FlowArgs, flow_manager: FlowManager):
         return await propose_legal_name(
@@ -588,16 +601,7 @@ def node_record_name() -> NodeConfig:
                     "If a part is rejected without a replacement, ask how to spell it instead."
                 ),
                 properties={
-                    "caller_spellings": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": (
-                            "Copy ONLY letters the caller explicitly spelled this turn, "
-                            "verbatim through the final letter. Never generate spellings "
-                            "from spoken names. Exclude rejected spellings. One string "
-                            'per spelled name, e.g. ["b r i a n", "l e e"]. Use [] if none.'
-                        ),
-                    },
+                    "caller_spellings": CALLER_SPELLINGS_PROPERTY,
                     "first": {
                         "type": "string",
                         "description": (
@@ -781,7 +785,11 @@ def node_record_date_of_birth() -> NodeConfig:
 
 def node_record_names() -> NodeConfig:
     async def propose(args: FlowArgs, flow_manager: FlowManager):
-        return await propose_additional_names(flow_manager, args["names"])
+        return await propose_additional_names(
+            flow_manager,
+            args["names"],
+            caller_spellings=args.get("caller_spellings"),
+        )
 
     async def record(args: FlowArgs, flow_manager: FlowManager):
         return await record_names(flow_manager, args["names"])
@@ -830,8 +838,11 @@ def node_record_names() -> NodeConfig:
                     "caller-stated types for confirmation without saving. Call this "
                     "once every additional name has its type, or after any correction."
                 ),
-                required=["names"],
-                properties=names_schema,
+                required=["caller_spellings", "names"],
+                properties={
+                    "caller_spellings": CALLER_SPELLINGS_PROPERTY,
+                    **names_schema,
+                },
                 handler=propose,
             ),
             FlowsFunctionSchema(
@@ -860,7 +871,11 @@ def node_record_address() -> NodeConfig:
     }
 
     async def propose(args: FlowArgs, flow_manager: FlowManager):
-        return await propose_address(flow_manager, args)
+        return await propose_address(
+            flow_manager,
+            args,
+            caller_spellings=args.get("caller_spellings"),
+        )
 
     async def record(args: FlowArgs, flow_manager: FlowManager):
         return await record_address(flow_manager, args)
@@ -876,10 +891,14 @@ def node_record_address() -> NodeConfig:
                 description=(
                     "Speak a full mailing address readback for caller confirmation "
                     "without saving. Call this once all required fields are known "
-                    "or after any correction."
+                    "or after any correction. If a part is rejected without a "
+                    "replacement, ask which part is wrong or how to spell it instead."
                 ),
-                properties=address_properties,
-                required=required,
+                properties={
+                    "caller_spellings": CALLER_SPELLINGS_PROPERTY,
+                    **address_properties,
+                },
+                required=["caller_spellings", *required],
                 handler=propose,
             ),
             FlowsFunctionSchema(
@@ -1435,6 +1454,61 @@ def _collapse_spelled_name(value: str, *, min_letters: int = 3) -> str:
     return stripped
 
 
+def unapplied_caller_spelling(
+    caller_spellings: list[str] | None, proposed_parts: list[str]
+) -> str | None:
+    """Return the first caller-spelled word missing from proposed_parts, if any."""
+    if not isinstance(caller_spellings, list):
+        return None
+    folded_tokens: set[str] = set()
+    for part in proposed_parts:
+        folded_part = fold_name(part.strip()).casefold()
+        raw_pieces = [piece for piece in re.split(r"[\s\-–—]+", folded_part) if piece]
+        word_letters: list[str] = []
+        for piece in (folded_part, *raw_pieces):
+            folded_tokens.add(piece)
+            letters_only = "".join(ch for ch in piece if ch.isalpha())
+            if letters_only:
+                folded_tokens.add(letters_only)
+        for piece in raw_pieces:
+            letters_only = "".join(ch for ch in piece if ch.isalpha())
+            if letters_only:
+                word_letters.append(letters_only)
+        for start in range(len(word_letters)):
+            joined = ""
+            for end in range(start, len(word_letters)):
+                joined += word_letters[end]
+                folded_tokens.add(joined)
+    # Some tool calls encode one spelling as ["h", "a", "r", "t", "e"].
+    # Keep separate initials when they already match individual parts.
+    if (
+        len(caller_spellings) > 1
+        and all(
+            isinstance(item, str) and len(item.strip()) == 1 and item.strip().isalpha()
+            for item in caller_spellings
+        )
+        and not all(
+            fold_name(item.strip()).casefold() in folded_tokens
+            for item in caller_spellings
+        )
+    ):
+        caller_spellings = [" ".join(caller_spellings)]
+    for raw_spelling in caller_spellings:
+        if not isinstance(raw_spelling, str) or not raw_spelling.strip():
+            continue
+        spelled = _collapse_spelled_name(raw_spelling, min_letters=2)
+        folded_spelling = fold_name(spelled.strip()).casefold()
+        spelled_letters = "".join(ch for ch in folded_spelling if ch.isalpha())
+        if not spelled_letters:
+            continue
+        if (
+            folded_spelling not in folded_tokens
+            and spelled_letters not in folded_tokens
+        ):
+            return spelled
+    return None
+
+
 async def propose_legal_name(
     flow_manager: FlowManager,
     first: str | None,
@@ -1476,64 +1550,27 @@ async def propose_legal_name(
                 "error": "Name parts must contain letters, not digits. Ask the caller to clarify their legal name.",
             }, None
 
-    if isinstance(caller_spellings, list):
-        proposed_parts = [
-            part
-            for part in (
-                validated.first,
-                validated.middle,
-                validated.last,
-                validated.suffix,
-            )
-            if part
-        ]
-        folded_tokens: set[str] = set()
-        for part in proposed_parts:
-            folded_part = fold_name(part.strip()).casefold()
-            for piece in (folded_part, *re.split(r"[\s\-–—]+", folded_part)):
-                if piece:
-                    folded_tokens.add(piece)
-                    letters_only = "".join(ch for ch in piece if ch.isalpha())
-                    if letters_only:
-                        folded_tokens.add(letters_only)
-        # Some tool calls encode one spelling as ["h", "a", "r", "t", "e"].
-        # Keep separate initials when they already match individual name parts.
-        if (
-            len(caller_spellings) > 1
-            and all(
-                isinstance(item, str)
-                and len(item.strip()) == 1
-                and item.strip().isalpha()
-                for item in caller_spellings
-            )
-            and not all(
-                fold_name(item.strip()).casefold() in folded_tokens
-                for item in caller_spellings
-            )
-        ):
-            caller_spellings = [" ".join(caller_spellings)]
-        for raw_spelling in caller_spellings:
-            if not isinstance(raw_spelling, str) or not raw_spelling.strip():
-                continue
-            spelled = _collapse_spelled_name(raw_spelling, min_letters=2)
-            folded_spelling = fold_name(spelled.strip()).casefold()
-            spelled_letters = "".join(ch for ch in folded_spelling if ch.isalpha())
-            if not spelled_letters:
-                continue
-            if (
-                folded_spelling not in folded_tokens
-                and spelled_letters not in folded_tokens
-            ):
-                full_name = " ".join(proposed_parts)
-                return {
-                    "status": "error",
-                    "error": (
-                        f'Caller spelled "{spelled}", which is not used in "{full_name}". '
-                        f'Replace the matching name part with "{spelled}" and call '
-                        "propose_legal_name again (or ask which part it belongs to if "
-                        "it does not resemble any part)."
-                    ),
-                }, None
+    proposed_parts = [
+        part
+        for part in (
+            validated.first,
+            validated.middle,
+            validated.last,
+            validated.suffix,
+        )
+        if part
+    ]
+    if spelled := unapplied_caller_spelling(caller_spellings, proposed_parts):
+        full_name = " ".join(proposed_parts)
+        return {
+            "status": "error",
+            "error": (
+                f'Caller spelled "{spelled}", which is not used in "{full_name}". '
+                f'Replace the matching name part with "{spelled}" and call '
+                "propose_legal_name again (or ask which part it belongs to if "
+                "it does not resemble any part)."
+            ),
+        }, None
 
     language = flow_manager.state.get("language", {}).get("language", "English")
     question = legal_name_prompt(
@@ -1650,6 +1687,12 @@ async def record_service_area(
     resolved = await _node_dependencies(flow_manager).validator.check_service_area(
         location=location
     )
+    if resolved.get("outcome") in ("unresolved_service_area", "unknown"):
+        collapsed = collapse_spelled_words(re.sub(r"[.,]+", " ", location))
+        if collapsed != location:
+            resolved = await _node_dependencies(
+                flow_manager
+            ).validator.check_service_area(location=collapsed)
     _clear_service_area_pending(flow_manager)
     outcome = resolved.get("outcome", "unknown")
     if decision in {"confirm", "select"} and outcome in {"exact_match", "unserved"}:
@@ -2627,7 +2670,11 @@ async def record_date_of_birth(
     return result, next_node
 
 
-async def propose_additional_names(flow_manager: FlowManager, names: list[dict]):
+async def propose_additional_names(
+    flow_manager: FlowManager,
+    names: list[dict],
+    caller_spellings: list[str] | None = None,
+):
     """Speak a readback of non-empty additional names and types without saving."""
     flow_manager.state.pop("_pending_additional_names", None)
     if not isinstance(names, list) or not names:
@@ -2662,6 +2709,26 @@ async def propose_additional_names(flow_manager: FlowManager, names: list[dict])
         for item in normalized
         if isinstance(item, dict)
     ]
+    proposed_parts = [
+        item[key]
+        for item in canonical
+        for key in ("first", "middle", "last", "suffix")
+        if item[key]
+    ]
+    if spelled := unapplied_caller_spelling(caller_spellings, proposed_parts):
+        joined_names = ", ".join(
+            " ".join(item[k] for k in ("first", "middle", "last", "suffix") if item[k])
+            for item in canonical
+        )
+        return {
+            "status": "error",
+            "error": (
+                f'Caller spelled "{spelled}", which is not used in "{joined_names}". '
+                f'Replace the matching name part with "{spelled}" and call '
+                "propose_additional_names again (or ask which part it belongs to if "
+                "it does not resemble any part)."
+            ),
+        }, None
     language = flow_manager.state.get("language", {}).get("language", "English")
     question = additional_names_prompt(canonical, language)
     flow_manager.state["_pending_additional_names"] = {
@@ -2724,7 +2791,11 @@ def _normalize_address_fields(address: Mapping[str, Any]) -> Address:
     return Address.model_validate({**fields, "street_2": unit})
 
 
-async def propose_address(flow_manager: FlowManager, address: Mapping[str, Any]):
+async def propose_address(
+    flow_manager: FlowManager,
+    address: Mapping[str, Any],
+    caller_spellings: list[str] | None = None,
+):
     """Speak a full mailing address readback without saving."""
     flow_manager.state.pop("_pending_address", None)
     try:
@@ -2739,6 +2810,28 @@ async def propose_address(flow_manager: FlowManager, address: Mapping[str, Any])
 
     canonical = address_validated.model_dump()
     canonical["street_2"] = address_validated.street_2 or ""
+    spellings = (
+        caller_spellings
+        if caller_spellings is not None
+        else address.get("caller_spellings")
+    )
+    proposed_parts = [
+        str(canonical[key])
+        for key in ("street", "street_2", "city", "state", "county")
+        if canonical.get(key)
+    ]
+    if spelled := unapplied_caller_spelling(spellings, proposed_parts):
+        summary = ", ".join(proposed_parts)
+        return {
+            "status": "error",
+            "error": (
+                f'Caller spelled "{spelled}", which is not used in "{summary}". '
+                f'Replace the matching address part with "{spelled}" (keeping all '
+                "unchanged parts such as house number and street type) and call "
+                "propose_address again (or ask which part it belongs to if it does "
+                "not resemble any part)."
+            ),
+        }, None
     language = flow_manager.state.get("language", {}).get("language", "English")
     question = address_prompt(canonical, language)
     flow_manager.state["_pending_address"] = {

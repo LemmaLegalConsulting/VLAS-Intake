@@ -114,6 +114,7 @@ from intake_bot.nodes.readback import (
     TURN_EVIDENCE_TOOLS,
     final_answer_error,
     final_service_area_is_grounded,
+    matching_pending_readback_prompt,
     service_area_decision_is_grounded,
     service_area_question,
     transition_readback_error,
@@ -363,7 +364,9 @@ class StateContextFlowManager(FlowManager):
             stop = getattr(params.llm, "caller_stop", None)
             messages = params.context.get_messages()
 
-            async def grouped_result(result, *, properties=None):
+            async def grouped_result(
+                result, *, properties=None, after_context_updated=None
+            ):
                 properties = properties or FunctionCallResultProperties()
                 if stop is not None and stop.ending:
                     # A result from the previous turn cannot advance a call that is ending.
@@ -380,9 +383,17 @@ class StateContextFlowManager(FlowManager):
                     properties = replace(
                         properties, run_llm=last and not self._pending_transition
                     )
-                properties = replace(
-                    properties, on_context_updated=self._check_and_execute_transition
-                )
+                if after_context_updated is not None:
+
+                    async def on_updated() -> None:
+                        await self._check_and_execute_transition()
+                        if stop is None or not stop.ending:
+                            await after_context_updated()
+
+                    on_context_updated = on_updated
+                else:
+                    on_context_updated = self._check_and_execute_transition
+                properties = replace(properties, on_context_updated=on_context_updated)
                 if (
                     self._pending_transition
                     and (transition_mute := getattr(self, "_transition_mute", None))
@@ -439,28 +450,48 @@ class StateContextFlowManager(FlowManager):
             if name in CONTACT_TOOLS and not whole_contact_reply(
                 reply, params.arguments.get("caller_quote")
             ):
-                await self._resume_scripted_intake_prompt()
                 await grouped_result(
                     {"status": "ignored"},
                     properties=FunctionCallResultProperties(run_llm=False),
+                    after_context_updated=self._resume_scripted_intake_prompt,
                 )
                 return
             if name == "record_service_area" and not service_area_decision_is_grounded(
                 params.arguments, self.state, reply
             ):
                 # Do not spend a locality retry on an unsupported model decision.
-                await self._resume_scripted_intake_prompt()
                 await grouped_result(
                     {
                         "status": "ignored",
                         "error": "No grounded incident-location decision.",
                     },
                     properties=FunctionCallResultProperties(run_llm=False),
+                    after_context_updated=self._resume_scripted_intake_prompt,
                 )
                 return
             if error := transition_readback_error(
                 name, params.arguments, messages, self.state, reply
             ):
+                if (
+                    prompt := matching_pending_readback_prompt(
+                        name, params.arguments, self.state
+                    )
+                ) and (
+                    reply is not None
+                    and (reply.readback is None or reply.readback.frame.text != prompt)
+                ):
+                    node = self.current_node
+
+                    async def reissue_readback() -> None:
+                        if self.current_node == node:
+                            await self._readback_say(readback_action(prompt), self)
+
+                    await grouped_result(
+                        {"status": "ignored", "error": error},
+                        properties=FunctionCallResultProperties(run_llm=False),
+                        after_context_updated=reissue_readback,
+                    )
+                    return
                 await grouped_result({"status": "error", "error": error})
                 return
             if name in READBACK_INVALIDATING_TOOLS:

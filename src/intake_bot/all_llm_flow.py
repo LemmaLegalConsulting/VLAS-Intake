@@ -1086,6 +1086,8 @@ def pending_party_summary(state: Mapping[str, Any]) -> Mapping[str, Any] | None:
 
 
 def _party_step(state: dict[str, Any]):
+    from intake_bot.nodes.nodes import CALLER_SPELLINGS_PROPERTY
+
     draft = state.setdefault(
         "_llm_parties", {"parties": [], "phase": "identify", "details_pending": []}
     )
@@ -1119,15 +1121,19 @@ def _party_step(state: dict[str, Any]):
     individual_tool = _tool(
         "record_individual_party",
         "Record one named individual on the other side.",
-        person_fields,
-        ["first", "last"],
+        {"caller_spellings": CALLER_SPELLINGS_PROPERTY, **person_fields},
+        ["caller_spellings", "first", "last"],
         _record_individual_party,
     )
     organization_tool = _tool(
         "record_organization_party",
         "Record one organization on the other side, separately from its contacts.",
-        {"organization_name": text, **phone_fields},
-        ["organization_name"],
+        {
+            "caller_spellings": CALLER_SPELLINGS_PROPERTY,
+            "organization_name": text,
+            **phone_fields,
+        },
+        ["caller_spellings", "organization_name"],
         _record_organization_party,
     )
     if draft["phase"] == "details" and draft["details_pending"]:
@@ -1192,6 +1198,7 @@ def _party_step(state: dict[str, Any]):
         opening
         + "Record individuals with record_individual_party and organizations with record_organization_party using flat fields (one tool call at a time; if the caller named multiple parties, record each one before asking for details). "
         "Separate supplied name parts: Jane Marie Doe means first Jane, middle Marie, last Doe. Never put the supplied middle name into first. Ask if a compound name is unclear. "
+        "Match caller-spelled words by resemblance and use exact letters (copying spelled letters into caller_spellings). "
         "Do not assume relationships. If there are no parties, confirm that before finish_adverse_parties.",
         [
             individual_tool,
@@ -1200,6 +1207,7 @@ def _party_step(state: dict[str, Any]):
                 "correct_party",
                 "Correct or remove one existing party, then reconfirm the full list.",
                 {
+                    "caller_spellings": CALLER_SPELLINGS_PROPERTY,
                     "party_number": {
                         "type": "integer",
                         "minimum": 1,
@@ -1209,7 +1217,7 @@ def _party_step(state: dict[str, Any]):
                     "organization_name": text,
                     **person_fields,
                 },
-                ["party_number", "remove"],
+                ["caller_spellings", "party_number", "remove"],
                 _correct_party,
             ),
             _tool(
@@ -1297,12 +1305,27 @@ async def _record_organization_party(args: dict[str, Any], flow: FlowManager):
 
 
 async def _record_party(args: dict[str, Any], flow: FlowManager):
+    from intake_bot.nodes.nodes import unapplied_caller_spelling
+
     try:
         party = AdverseParty.model_validate(_party_payload(args)).model_dump(
             exclude_none=True, mode="json"
         )
     except ValidationError as exc:
         return _error(clean_pydantic_error_message(exc))
+    proposed_parts = [
+        str(party[key])
+        for key in ("organization_name", "first", "middle", "last", "suffix")
+        if party.get(key)
+    ]
+    if spelled := unapplied_caller_spelling(
+        args.get("caller_spellings"), proposed_parts
+    ):
+        summary = " ".join(proposed_parts)
+        return _error(
+            f'Caller spelled "{spelled}", which is not used in "{summary}". '
+            f'Replace the matching name part with "{spelled}" and retry.'
+        )
     draft = flow.state["_llm_parties"]
     draft.setdefault("details_pending", [])
     if party in draft["parties"]:
@@ -1366,6 +1389,8 @@ async def _correct_party(args: dict[str, Any], flow: FlowManager):
             idx - 1 if idx > removed else idx for idx in pending if idx != removed
         ]
     else:
+        from intake_bot.nodes.nodes import unapplied_caller_spelling
+
         updates = _party_payload(
             {
                 key: value
@@ -1378,9 +1403,21 @@ async def _correct_party(args: dict[str, Any], flow: FlowManager):
             validated = AdverseParty.model_validate(candidate)
         except ValidationError as exc:
             return _error(clean_pydantic_error_message(exc))
-        draft["parties"][number - 1] = validated.model_dump(
-            exclude_none=True, mode="json"
-        )
+        dumped = validated.model_dump(exclude_none=True, mode="json")
+        proposed_parts = [
+            str(dumped[key])
+            for key in ("organization_name", "first", "middle", "last", "suffix")
+            if dumped.get(key)
+        ]
+        if spelled := unapplied_caller_spelling(
+            args.get("caller_spellings"), proposed_parts
+        ):
+            summary = " ".join(proposed_parts)
+            return _error(
+                f'Caller spelled "{spelled}", which is not used in "{summary}". '
+                f'Replace the matching name part with "{spelled}" and call correct_party again.'
+            )
+        draft["parties"][number - 1] = dumped
     return {"status": "success"}, _next_party_node(flow)
 
 

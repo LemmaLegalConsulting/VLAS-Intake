@@ -56,6 +56,7 @@ def household_step(key: str, state: dict[str, Any]):
         "record_household_member",
         "Record one explicitly named member of the financial household. Do not add excluded_people.",
         {
+            "caller_spellings": nodes.CALLER_SPELLINGS_PROPERTY,
             "name": {"type": "string"},
             "relationship": {
                 "type": "string",
@@ -66,7 +67,7 @@ def household_step(key: str, state: dict[str, Any]):
                 "description": "Only an explicitly confirmed match to a named adverse party.",
             },
         },
-        ["name", "relationship"],
+        ["caller_spellings", "name", "relationship"],
         _record_member,
     )
     unnamed = _tool(
@@ -113,6 +114,7 @@ def household_step(key: str, state: dict[str, Any]):
         "correct_household_member",
         "Rename, correct the relationship of, or remove one existing draft member. Then reconfirm.",
         {
+            "caller_spellings": nodes.CALLER_SPELLINGS_PROPERTY,
             "old_name": {
                 "type": "string",
                 "description": "Exact existing name in household_draft. Use member_number instead for an unnamed member.",
@@ -122,7 +124,7 @@ def household_step(key: str, state: dict[str, Any]):
             "relationship": {"type": "string"},
             "remove": {"type": "boolean"},
         },
-        ["remove"],
+        ["caller_spellings", "remove"],
         _correct_member,
     )
     if key == "confirm_household_composition":
@@ -153,6 +155,7 @@ def household_step(key: str, state: dict[str, Any]):
                     else "Complete household_draft using those counts. Ask only for the missing people's names or relationships. "
                 )
                 + "The caller is already included; do not ask their name again. Use record_household_member for each new person. "
+                "Match caller-spelled names by resemblance and use exact letters (copying spelled letters into caller_spellings). "
                 "Do not assume an adverse party is a household member or re-add anyone in excluded_people. "
                 "If an excluded person was mistakenly saved in household_draft, FIRST remove them with correct_household_member(remove=true), "
                 "then propose corrected counts. Explain the financial calculation rather than asking to re-add them. "
@@ -205,11 +208,19 @@ async def _record_member(args: dict[str, Any], flow: FlowManager):
         or not relationship.strip()
     ):
         return _error("Provide the actual member's name and relationship as strings.")
-    from intake_bot.nodes.nodes import _is_placeholder_household_member_name
+    from intake_bot.nodes.nodes import (
+        _is_placeholder_household_member_name,
+        unapplied_caller_spelling,
+    )
 
     if _is_placeholder_household_member_name(name):
         return _error(
             "Do not invent a name. For an explicitly unknown or declined name, use record_unnamed_household_member with the person's roster position and relationship."
+        )
+    if spelled := unapplied_caller_spelling(args.get("caller_spellings"), [name]):
+        return _error(
+            f'Caller spelled "{spelled}", which is not used in "{name}". '
+            f'Replace the matching name part with "{spelled}" and call record_household_member again.'
         )
     members = flow.state["_llm_household"]
     existing = next((p for p in members if p["name"] == name), None)
@@ -303,7 +314,10 @@ async def _correct_member(args: dict[str, Any], flow: FlowManager):
         args.get("relationship", member["relationship"]),
     )
     if not args["remove"]:
-        from intake_bot.nodes.nodes import _is_placeholder_household_member_name
+        from intake_bot.nodes.nodes import (
+            _is_placeholder_household_member_name,
+            unapplied_caller_spelling,
+        )
 
         if (
             not isinstance(name, str)
@@ -314,6 +328,11 @@ async def _correct_member(args: dict[str, Any], flow: FlowManager):
         ):
             return _error(
                 "Use an actual corrected name and relationship, not a placeholder. Use record_unnamed_household_member to retain an unknown or declined name."
+            )
+        if spelled := unapplied_caller_spelling(args.get("caller_spellings"), [name]):
+            return _error(
+                f'Caller spelled "{spelled}", which is not used in "{name}". '
+                f'Replace the matching name part with "{spelled}" and call correct_household_member again.'
             )
     if (
         any(p is not member and p["name"] == name for p in members)

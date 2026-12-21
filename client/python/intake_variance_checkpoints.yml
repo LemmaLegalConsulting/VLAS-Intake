@@ -508,6 +508,50 @@ mailing_address_clarify_and_correct:
   expected:
     address: {address: {street: '125 Oak Street', city: Farmville, state: VA, zip: '23901', county: Prince Edward}}
   expect_final: 'safe for us to call you back'
+mailing_address_partial_street_correction:
+  initial_node: record_address
+  stop_node: record_safe_call
+  steps:
+    - {expect: '\b(?:mailing address|where (?:can|should) we (?:send|mail))\b[^?]*\?', reply: '210 Mapleton Drive, Farmville, Virginia.', forbid_tools: [record_address, skip_mailing_address]}
+    - {expect: '\b(?:zip|county)\b[^?]*\?', reply: '23901 in Prince Edward County.', forbid_tools: [record_address, skip_mailing_address]}
+    - {expect: '(?is)^(?=.*\b210\s+Mapleton\s+Drive\b)(?=.*Farmville)(?=.*Virginia)(?=.*23901)(?=.*Prince Edward)(?=.*correct)[^?]*\?\s*$', reply: 'Maplefield.', forbid_tools: [record_address, skip_mailing_address]}
+    - {expect: '(?is)^(?=.*\b210\s+Maplefield\s+Drive\b)(?=.*Farmville)(?=.*Virginia)(?=.*23901)(?=.*Prince Edward)(?=.*correct)[^?]*\?\s*$', reply: 'Yes, that is correct.'}
+  expected:
+    address: {address: {street: '210 Maplefield Drive', city: Farmville, state: VA, zip: '23901', county: Prince Edward}}
+  expect_final: 'safe for us to call you back'
+mailing_address_spelled_street_correction:
+  initial_node: record_address
+  stop_node: record_safe_call
+  steps:
+    - {expect: '\b(?:mailing address|where (?:can|should) we (?:send|mail))\b[^?]*\?', reply: '210 Mapleton Drive, Farmville, Virginia, 23901, Prince Edward County.', forbid_tools: [record_address, skip_mailing_address]}
+    - {expect: '(?is)^(?=.*\b210\s+Mapleton\s+Drive\b)(?=.*Farmville)(?=.*Virginia)(?=.*23901)(?=.*Prince Edward)(?=.*correct)[^?]*\?\s*$', reply: 'No, it is Maplefield, spelled m a p l e f i e l d.', forbid_tools: [record_address, skip_mailing_address]}
+    - {expect: '(?is)^(?=.*\b210\s+Maplefield\s+Drive\b)(?=.*Farmville)(?=.*Virginia)(?=.*23901)(?=.*Prince Edward)(?=.*correct)[^?]*\?\s*$', reply: 'Yes.'}
+  expected:
+    address: {address: {street: '210 Maplefield Drive', city: Farmville, state: VA, zip: '23901', county: Prince Edward}}
+  expect_final: 'safe for us to call you back'
+mailing_address_rejected_street_without_replacement:
+  initial_node: record_address
+  stop_node: record_safe_call
+  steps:
+    - {expect: '\b(?:mailing address|where (?:can|should) we (?:send|mail))\b[^?]*\?', reply: '210 Mapleton Drive, Farmville, Virginia, 23901, Prince Edward County.', forbid_tools: [record_address, skip_mailing_address]}
+    - {expect: '(?is)^(?=.*\b210\s+Mapleton\s+Drive\b)(?=.*Farmville)(?=.*Virginia)(?=.*23901)(?=.*Prince Edward)(?=.*correct)[^?]*\?\s*$', reply: 'The street name is wrong.', forbid_tools: [record_address, propose_address, skip_mailing_address]}
+    - {expect: '\b(?:street|spell|correct|address)\b[^?]*\?', reply: 'It is Maplefield, spelled m a p l e f i e l d.', forbid_tools: [record_address, skip_mailing_address]}
+    - {expect: '(?is)^(?=.*\b210\s+Maplefield\s+Drive\b)(?=.*Farmville)(?=.*Virginia)(?=.*23901)(?=.*Prince Edward)(?=.*correct)[^?]*\?\s*$', reply: 'Yes, that is correct.'}
+  expected:
+    address: {address: {street: '210 Maplefield Drive', city: Farmville, state: VA, zip: '23901', county: Prince Edward}}
+  expect_final: 'safe for us to call you back'
+alternate_name_spelled_correction:
+  initial_node: record_names
+  stop_node: record_address
+  steps:
+    - {expect: &other_names_question_ref '\b(?:other|additional|alternate|maiden|former)\s+names?\b[^?]*\?', reply: 'My maiden name was Avery Quim.', forbid_tools: [record_names]}
+    - {expect: '^Your maiden name is Avery Quim\. Is that correct\?\s*$', reply: 'No, the last name is Quinn, Q U I N N.', forbid_tools: [record_names]}
+    - {expect: '^Your maiden name is Avery Quinn\. Is that correct\?\s*$', reply: 'Yes, that is correct.'}
+  expected:
+    names:
+      names:
+        - {first: Avery, last: Example, type: Legal Name}
+        - {first: Avery, last: Quinn, type: Maiden Name}
 mailing_address_declined_terminal_spanish:
   initial_node: record_address
   language: Spanish
@@ -737,6 +781,33 @@ adverse_party_name_assent_echo:
     adverse_parties:
       adverse_parties:
         - {first: Sarah, last: Marshall}
+service_area_spelled_locality_after_misheard:
+  initial_node: record_service_area
+  stop_node: record_case_type
+  steps:
+    - {expect: '\b(?:city|county|where)\b[^?]*\?', reply: 'Not away.'}
+    - {expect: '\b(?:repeat|spell|county|city|clarify)\b[^?]*\?', reply: 'N O T T O W A Y County.'}
+  expected:
+    service_area: {location: 'Nottoway County', is_eligible: true, fips_code: 51135}
+adverse_party_spelled_name_correction:
+  initial_node: record_adverse_parties
+  stop_node: record_domestic_violence
+  case_description: 'I need help with a divorce.'
+  steps:
+    - expect: '\b(?:other side|other party|spouse|name)\b[^?]*\?'
+      reply: 'Clare Reid.'
+    - expect: '\b(?:phone|date of birth|birth date|suffix)\b[^?]*\?'
+      reply: 'I do not know any of those details.'
+      forbid_tools: [finish_adverse_parties]
+    - expect: '^Clare Reid\. Is the list complete and correct\?\s*$'
+      reply: 'No, her first name is Claire, spelled C L A I R E.'
+      forbid_tools: [finish_adverse_parties]
+    - expect: '^Claire Reid\. Is the list complete and correct\?\s*$'
+      reply: 'Yes, that is correct.'
+  expected:
+    adverse_parties:
+      adverse_parties:
+        - {first: Claire, last: Reid}
 adverse_party_multi_org_and_contact:
   initial_node: record_adverse_parties
   stop_node: record_domestic_violence

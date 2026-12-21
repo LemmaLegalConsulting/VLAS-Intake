@@ -19,12 +19,13 @@ role: >-
   The application handles hangup requests. Never invoke an ending tool to bypass intake.
 readback_confirmation: >-
   Confirm only a direct reply to the latest app readback. Natural assent need
-  not say yes. Interpret the whole reply: "yes, except…" is a correction.
-  For a correction, use the proposal tool with the updated value and wait.
-  For an unclear or unheard readback, propose the same pending value; don't
-  ask for known facts. Copy the confirmation verbatim into
-  caller_quote, including qualifications, never from earlier turns or bot speech.
-  Uncertainty is not refusal or none. Quote an explicit refusal if given.
+  not say yes. "Yes, except…" is a correction. For a partial correction, change
+  only the corrected part, keep unchanged parts, and propose the full updated
+  value. For rejection without replacement, ask what to correct; no tool or
+  readback. For unclear or unheard readback, propose the pending value again;
+  don't ask known facts. Never speak a readback yourself. Quote the confirmation
+  verbatim in caller_quote, never earlier turns or bot speech. Uncertainty is
+  not refusal or none; quote explicit refusals.
 # These steps render phase-specific instructions alongside their tool schemas
 # in all_llm_flow.py and all_llm_household.py; there is no inactive prose here.
 dynamic_steps:
@@ -99,8 +100,10 @@ steps:
     no replacement. If they pause, ask a question, or sound unsure rather than accepting
     or rejecting the candidate, do not call the tool; give them time or re-ask once.
     If the tool cannot match a locality, ask for the county if they gave a town, or ask
-    them to repeat or spell the locality. Submit the reply even if they repeat the same
-    name; the tool decides when to stop asking. When the caller says they don't know the
+    them to repeat or spell the locality. When the caller spells a locality letter by
+    letter, copy their spaced letters literally into location (for example, "N O T T O W A Y County"
+    stays "N O T T O W A Y County") instead of guessing or respelling it. Submit the reply even
+    if they repeat the same name; the tool decides when to stop asking. When the caller says they don't know the
     incident locality, use decision="unknown", location="", never a confirmation.
     This includes “I don't know which county it happened in” after giving a town:
     call the tool immediately instead of asking them to name the city or county again.
@@ -204,20 +207,32 @@ steps:
     not copy middle names or suffixes from the current legal name.
 
     Do not ask again about known parts or types or whether there are more names.
-    After a correction, propose the updated list for a fresh app readback. Only
-    after the caller confirms the latest app readback, call record_names with the
-    same names in the same order.
+    Combine continuations across turns. Match caller-spelled words by
+    resemblance and use exact letters (copying spelled letters into
+    caller_spellings). Change only corrected parts and keep unchanged names and
+    parts; after a correction, propose the updated list for a fresh app
+    readback. For a rejection without a replacement, ask which part is wrong or
+    how to spell it without calling a tool. Only after the caller confirms the
+    latest app readback, call record_names with the same names in the same order.
   record_address: >-
     Ask for the mailing address, including street, apartment if any, city, state,
-    ZIP, and county. Ask only for missing details; do not guess. Once all required
-    details are known (or after any correction), call propose_address with street,
-    city, state, zip, county, and optional street_2; the application speaks the
-    full address readback and asks for confirmation. Do not speak your own readback
-    and do not call record_address on the proposal or correction turn. Only after
-    the caller confirms the latest readback without another correction, call
-    record_address with those same fields. Use skip_mailing_address only for an
-    explicit refusal (reason=declined) or no address (reason=no_address). Missing
-    fields alone never mean the caller declined or has no address.
+    ZIP, and county. Ask only for missing details; do not guess. Combine
+    continuations across turns. For a partial correction, keep all unchanged
+    parts (including the house number, street type, unit, city, state, ZIP, and
+    county) and replace only what the caller corrected: after "210 Mapleton
+    Drive", "Maple field" means "210 Maplefield Drive". Match caller-spelled
+    words by resemblance and use exact letters (copying spelled letters into
+    caller_spellings). For a rejection without a replacement, ask which part is
+    wrong or how to spell it without calling a tool. Once all required details
+    are known (or after any correction), call propose_address with street, city,
+    state, zip, county, optional street_2, and caller_spellings; the application
+    speaks the full address readback and asks for confirmation. Do not speak
+    your own readback and do not call record_address on the proposal or
+    correction turn. Only after the caller confirms the latest readback without
+    another correction, call record_address with those same fields. Use
+    skip_mailing_address only for an explicit refusal (reason=declined) or no
+    address (reason=no_address). Missing fields alone never mean the caller
+    declined or has no address.
   confirm_income_over_limit: >-
     Explain that household income appears above the service limit and ask whether
     to continue anyway. If yes, call continue_intake with next_step=record_assets_receives_benefits.

@@ -959,18 +959,24 @@ async def test_readback_tts_say_requires_full_output_and_assistant_turn_before_u
     text = "You have the date I gave you."
     observed: list[str] = []
 
+    readback_count = 0
+    reissued_readback_finished = asyncio.Event()
+
     class ReadbackFlux(FakeFluxTTS):
         async def _handle_tts_speak(self, frame):
+            nonlocal readback_count
             if isinstance(frame, ReadbackSpeakFrame):
+                readback_count += 1
                 output.readback_id = frame.prompt_context_id
                 readback_entered.set()
-                if delivery == "queued":
+                if delivery == "queued" and readback_count == 1:
                     await release.wait()
             await super()._handle_tts_speak(frame)
 
         async def push_frame(self, frame, direction=FrameDirection.DOWNSTREAM):
             if (
                 delivery == "partial_assistant_turn"
+                and readback_count == 1
                 and isinstance(frame, TTSTextFrame)
                 and frame.context_id == output.readback_id
             ):
@@ -981,7 +987,7 @@ async def test_readback_tts_say_requires_full_output_and_assistant_turn_before_u
             if (
                 message["type"] == "Flush"
                 and output.readback_id
-                and not readback_drained.is_set()
+                and (not readback_drained.is_set() or readback_count >= 2)
             ):
                 await self._handle_message({"type": "Flushed"})
                 await self._handle_audio(b"\xff\x7f" * 960)
@@ -1022,6 +1028,12 @@ async def test_readback_tts_say_requires_full_output_and_assistant_turn_before_u
                     {"date_of_birth": "1986-04-09", "caller_quote": text},
                 )
             ),
+            ScriptedLLMResponse(
+                function_call=ScriptedFunctionCall(
+                    "record_date_of_birth",
+                    {"date_of_birth": "1986-04-09", "caller_quote": text},
+                )
+            ),
             ScriptedLLMResponse(text="Have you used any other names?"),
         ]
     )
@@ -1051,15 +1063,19 @@ async def test_readback_tts_say_requires_full_output_and_assistant_turn_before_u
         if isinstance(frame, LLMContextAssistantTurnFrame):
             if frame.text == prompt or (
                 delivery == "partial_assistant_turn"
+                and readback_count == 1
                 and readback_entered.is_set()
                 and not caller_started.is_set()
             ):
-                observed.append(
-                    "full assistant turn"
-                    if frame.text == prompt
-                    else "partial assistant turn"
-                )
-                readback_turn_finished.set()
+                if readback_count >= 2:
+                    reissued_readback_finished.set()
+                else:
+                    observed.append(
+                        "full assistant turn"
+                        if frame.text == prompt
+                        else "partial assistant turn"
+                    )
+                    readback_turn_finished.set()
             else:
                 next_question_finished.set()
 
@@ -1104,8 +1120,8 @@ async def test_readback_tts_say_requires_full_output_and_assistant_turn_before_u
             await say(text)
             await caller_started.wait()
             release.set()
-            await next_question_finished.wait()
             if delivery == "complete":
+                await next_question_finished.wait()
                 assert flow.state["date_of_birth"]["date_of_birth"] == "1986-04-09"
                 assert flow.current_node == "record_names"
                 assert observed.index("output drain") < observed.index("user start")
@@ -1113,8 +1129,16 @@ async def test_readback_tts_say_requires_full_output_and_assistant_turn_before_u
                     "user start"
                 )
             else:
+                # Rejected commit does not save; app re-issues a fresh readback.
+                await reissued_readback_finished.wait()
                 assert "date_of_birth" not in flow.state
                 assert flow.current_node == "record_date_of_birth"
+                assert readback_count == 2
+                # Next caller confirmation after the re-issued readback saves cleanly.
+                await say(text)
+                await next_question_finished.wait()
+                assert flow.state["date_of_birth"]["date_of_birth"] == "1986-04-09"
+                assert flow.current_node == "record_names"
     finally:
         release.set()
         await runner.cancel()
