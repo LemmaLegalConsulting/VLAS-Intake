@@ -55,7 +55,7 @@ def block_outbound_network(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
     # Neutralise .env loading so tests never read the real .env file.
-    monkeypatch.setattr(dotenv, "load_dotenv", lambda **kw: None)
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda *args, **kw: None)
 
     # ---- aiohttp ----
     def _blocked_aiohttp_session(*args, **kwargs):

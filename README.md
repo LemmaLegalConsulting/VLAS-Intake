@@ -173,6 +173,12 @@ The Federal Poverty Scale data is static and must be updated annually. `src/inta
    mise run deploy
    ```
 
+### Recording synthetic calls in Pipecat Cloud
+
+For test calls only, set `ENABLE_AUDIO_RECORDING=true` in the agent secret set and redeploy. Daily PSTN supplies the API key; WebRTC sandbox sessions need `DAILY_API_KEY` for the room's Daily domain. The bot requests [Daily cloud audio-only recording](https://docs.daily.co/docs/guides/features/recording/index#cloud-audio-only) on first participant join and stops it before leaving. Daily recording is billable and requires an eligible account. Recording failures do not stop intake.
+
+After a test call, check **Sessions → session → Daily recordings** for playback. A start request is not confirmation; check session logs for `Daily recording started` or errors. For conversation text in logs, set `ENABLE_TRANSCRIPTS=true`, `LOG_LEVEL=DEBUG`, and `PIPECAT_LOG_LEVEL=DEBUG`. [Cloud logs](https://docs.pipecat.ai/pipecat-cloud/fundamentals/logging) expire after 30 days by default; this does not delete Daily recordings. Disable both flags, restore normal log levels, and redeploy before real calls.
+
 ## Household, Income, and Review Policies
 
 - A household member whose name is unknown or declined keeps a stable identity and remains in household counts and the income interview; no personal name is invented. Unresolved identity is flagged in an `Intake Review` LegalServer note. See [docs/adr/0001-unnamed-household-members.md](docs/adr/0001-unnamed-household-members.md).

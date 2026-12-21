@@ -249,7 +249,7 @@ def mock_daily_transport(monkeypatch):
     """Prevent real DailyTransport / run_bot from being instantiated."""
     import intake_bot.bot as bot_mod
 
-    captured = {"transport_calls": [], "run_bot_calls": []}
+    captured = {"transport_calls": [], "run_bot_calls": [], "handlers": {}}
 
     async def fake_run_bot(
         transport,
@@ -282,6 +282,7 @@ def mock_daily_transport(monkeypatch):
 
         def event_handler(self, event):
             def decorator(fn):
+                captured["handlers"][event] = fn
                 return fn
 
             return decorator
@@ -334,6 +335,71 @@ async def test_bot_takes_sandbox_path_for_empty_body(mock_daily_transport):
     assert len(calls) == 1
     assert calls[0]["call_id"] == "sandbox-session"
     assert calls[0]["caller_phone_number"] == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sandbox", [False, True])
+async def test_daily_recording_lifecycle(
+    mock_daily_transport, monkeypatch, sandbox, fake_aiohttp_session
+):
+    from intake_bot.bot import bot
+
+    monkeypatch.setenv("ENABLE_AUDIO_RECORDING", "true")
+    monkeypatch.setenv("DAILY_API_KEY", "sandbox-key")
+    monkeypatch.setattr(_FAKE_RUNNER_ARGS, "body", {} if sandbox else _VALID_PAYLOAD)
+    fake_aiohttp_session.return_value.__aenter__.return_value = (
+        fake_aiohttp_session.return_value
+    )
+    post = fake_aiohttp_session.return_value.post
+    post.return_value.__aenter__.return_value.status = 200
+    await bot(_FAKE_RUNNER_ARGS)
+    handlers = mock_daily_transport["handlers"]
+    post.assert_not_called()
+    for _ in range(2):
+        await handlers["on_first_participant_joined"](None, {})
+    key = "sandbox-key" if sandbox else "daily-key"
+    base = "https://api.daily.co/v1/rooms/room/recordings"
+    post.assert_called_once_with(
+        f"{base}/start",
+        headers={"Authorization": f"Bearer {key}"},
+        json={"type": "cloud-audio-only"},
+        allow_redirects=False,
+    )
+    await handlers["on_before_leave"](None)
+    assert post.call_count == 2
+    assert post.call_args.args == (f"{base}/stop",)
+
+
+@pytest.mark.asyncio
+async def test_daily_recording_disabled_by_default(mock_daily_transport, monkeypatch):
+    from intake_bot.bot import bot
+
+    monkeypatch.delenv("ENABLE_AUDIO_RECORDING", raising=False)
+    monkeypatch.setattr(_FAKE_RUNNER_ARGS, "body", _VALID_PAYLOAD)
+    await bot(_FAKE_RUNNER_ARGS)
+    assert "on_before_leave" not in mock_daily_transport["handlers"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [None, TimeoutError()])
+async def test_daily_recording_failure_is_nonfatal(
+    mock_daily_transport, monkeypatch, failure, fake_aiohttp_session
+):
+    from intake_bot.bot import bot
+
+    monkeypatch.setenv("ENABLE_AUDIO_RECORDING", "true")
+    monkeypatch.setattr(_FAKE_RUNNER_ARGS, "body", _VALID_PAYLOAD)
+    fake_aiohttp_session.return_value.__aenter__.return_value = (
+        fake_aiohttp_session.return_value
+    )
+    post = fake_aiohttp_session.return_value.post
+    post.side_effect = failure
+    post.return_value.__aenter__.return_value.status = 403
+    await bot(_FAKE_RUNNER_ARGS)
+    handlers = mock_daily_transport["handlers"]
+    await handlers["on_first_participant_joined"](None, {})
+    await handlers["on_before_leave"](None)
+    assert post.call_count == 1
 
 
 def _capture_loguru_logs():

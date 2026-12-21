@@ -148,6 +148,7 @@ from intake_bot.utils.daily_dialin import (
     looks_like_daily_dialin_body,
     normalize_daily_dialin_body,
 )
+from intake_bot.utils.daily_recording import configure_daily_recording
 from intake_bot.utils.ev import (
     ev_is_true,
     get_bedrock_mantle_base_url,
@@ -1064,6 +1065,10 @@ async def bot(runner_args: RunnerArguments):
                 audio_out_enabled=True,
             ),
         )
+        if ev_is_true("ENABLE_AUDIO_RECORDING"):
+            configure_daily_recording(
+                transport, getattr(runner_args, "room_url", ""), get_ev("DAILY_API_KEY")
+            )
         await run_bot(
             transport,
             call_id="sandbox-session",
@@ -1103,6 +1108,11 @@ async def bot(runner_args: RunnerArguments):
             audio_out_enabled=True,
         ),
     )
+
+    if ev_is_true("ENABLE_AUDIO_RECORDING"):
+        configure_daily_recording(
+            transport, getattr(runner_args, "room_url", ""), request.daily_api_key
+        )
 
     configure_daily_transport = build_daily_participant_initializer(
         "First PSTN participant joined call {call_id}"
