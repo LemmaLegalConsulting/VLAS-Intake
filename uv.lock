@@ -2308,7 +2308,7 @@ wheels = [
 
 [[package]]
 name = "pipecatcloud"
-version = "1.7.0"
+version = "1.8.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -2321,9 +2321,9 @@ dependencies = [
     { name = "typer" },
     { name = "uvicorn" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/50/30/1869bee81794506f31147917232201c48c0236ab2e3f22c6b474688640da/pipecatcloud-1.7.0.tar.gz", hash = "sha256:7141651cb630e7e56b75936e6b9a573525f4c2ec4ad40c2f759d130b09c194c7", size = 459424, upload-time = "2026-12-03T16:31:50.759Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b1/19/95adcdfbd43e4e9298fc61b73528f3fa33b27b155e23c9b9302fdf8efb9c/pipecatcloud-1.8.0.tar.gz", hash = "sha256:0835f68d8979b9e74ab63fa39d485d73a0e5a57227856a6eba623d9c80a1f09a", size = 483877, upload-time = "2026-12-09T14:53:42.14Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/8a/e4/9bcaf6dffecf20c61431e58148e239335376e29818e55bf6a1cf1482d696/pipecatcloud-1.7.0-py3-none-any.whl", hash = "sha256:58457036d2ce979121bc1a3877342ff58461f9365b2712ca497e9dcb78c05266", size = 147799, upload-time = "2026-12-03T16:31:49.194Z" },
+    { url = "https://files.pythonhosted.org/packages/53/c7/b04160a59f5b22273166a691630783766a9be9131e9601275b1b24cdd800/pipecatcloud-1.8.0-py3-none-any.whl", hash = "sha256:b4831864f24b17968777785727f7465e686f321297beadb71a1f4db8bac02b7a", size = 157518, upload-time = "2026-12-09T14:53:40.896Z" },
 ]
 
 [[package]]
